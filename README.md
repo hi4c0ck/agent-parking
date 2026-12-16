@@ -44,6 +44,39 @@ theme vars resolved off the canvas element).
 - Ambient critters (cats/dog/birds) stroll the lot with a
   walk -> sit -> scratch/peck -> walk-elsewhere state machine.
 
+## Drive mode
+
+Header **DRIVE** button (spoiler-car glyph; the dot at its left is a radio
+toggle) switches the whole pane — header included — to a full-window
+monochrome 8-bit driving scene. Only chrome left is the small down-arrow
+in the top-right corner, which returns to the parking lot.
+
+- **Palette (3 flat tones):** one accent fill (car, scenery silhouettes),
+  near-black (road, car shadow details, tyres), cream only for tiny
+  sparkle (centre dashes, lights, plate, stars). Default accent is the
+  art-deco dark-goldenrod set (`#D4AF37` on `#0F172A`); toggling the
+  radio dot off rebuilds the ramp from the current profile's paint.
+- **Road** enters wide from the **left border** under the car, crosses
+  the centre at half width and tapers to the vanishing point
+  (3/4 width, 1/3 height), diving behind a crest hill just before it;
+  centre dashes stream toward the viewer with speed.
+- **Car** is a rear three-quarter sports car (dark rear panel with
+  wrap taillights + plate, two-row spoiler wing, cabin offset right,
+  bigger/lower rear wheel) pinned to the left edge, drawn in vertical
+  strips with a travelling block-shift wave; bumps lift the rear first,
+  periodic surges/lane wander keep the cruise alive. Wing variants
+  (big wing / ducktail / lower wing + roof box) cycle while driving.
+- **Backgrounds cycle** every ~16 s as **local clusters** rising from
+  behind the horizon on the right third: tower cluster with comic
+  diagonal shadows, striped synthwave sun, two-row pine cluster,
+  aurora contour bands + stepped clouds. Sparse pixel tufts and speed
+  streaks rush past on the roadside.
+
+Deploy note: keep the deployed folder **standalone** (no
+`.hermes-package.json` marker) — a marker makes the loader treat it as
+an opt-in package half and reloads stop activating new incarnations
+(see `tools/deploy.sh`).
+
 ## Status / honesty
 
 Scaffold: slot state is real and persisted via `ctx.storage`, but
