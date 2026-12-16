@@ -2001,7 +2001,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const camY = roadYAt(carZ) + 0.9 // pitched camera: car ground lands in-frame (horizon stays at VP.y)
   const project = (X, Y, Z) => {
     const dz = Z - camZ
-    const s = FOCAL / Math.max(dz, 1.2) // clamp behind-camera: near quads stay huge, never pop in
+    const s = FOCAL / Math.max(dz, 2.2) // clamp behind-camera: near quads stay huge, never pop in
     return { x: VP.x + (X - camX) * s, y: VP.y - (Y - camY) * s, s, z: Z }
   }
   const roadHalfW = 4.1
@@ -2075,7 +2075,8 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       const at = (zz, lat) => project(roadXAt(zz) + lat, roadYAt(zz), zz)
       const L0 = at(z0, -roadHalfW), R0 = at(z0, roadHalfW), L1 = at(z1, -roadHalfW), R1 = at(z1, roadHalfW)
       if (!L0 || !R0 || !L1 || !R1) continue
-      const GL0 = at(z0, -roadHalfW - 40), GL1 = at(z1, -roadHalfW - 40), GR0 = at(z0, roadHalfW + 40), GR1 = at(z1, roadHalfW + 40)
+      const latExt = clamp(9000 / Math.max(1, L0.s), 14, 170) // quad coords stay < ~12k px (rasterizer limit)
+      const GL0 = at(z0, -roadHalfW - latExt), GL1 = at(z1, -roadHalfW - latExt), GR0 = at(z0, roadHalfW + latExt), GR1 = at(z1, roadHalfW + latExt)
       if (GL0 && GL1) quad(GL1, L1, L0, GL0, pal.accent)
       if (GR0 && GR1) quad(R1, GR1, GR0, R0, pal.accent)
       quad(L1, R1, R0, L0, pal.dark)
