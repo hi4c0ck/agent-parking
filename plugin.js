@@ -1513,12 +1513,9 @@ function buildDriveCarSprite(pal, variant, tiltDeg) {
     ['p', [[0.36, 0.46], [0.41, 0.445], [0.405, 0.60], [0.355, 0.62]], 'base'],
     ['l', [[0.36, 0.51], [0.41, 0.495]]],
     ['l', [[0.358, 0.56], [0.408, 0.545]]],
-    ['l', [[0.43, 0.385], [0.435, 0.66]]],
-    ['l', [[0.55, 0.36], [0.555, 0.59]]],
     ['p', [[0.10, 0.24], [0.36, 0.19], [0.51, 0.36], [0.28, 0.43], [0.04, 0.45]], 'base'],
-    ['p', [[0.11, 0.27], [0.27, 0.24], [0.26, 0.40], [0.07, 0.42]], 'base'],
-    ['p', [[0.31, 0.23], [0.36, 0.22], [0.48, 0.34], [0.30, 0.40]], 'base'],
-    ['l', [[0.38, 0.25], [0.38, 0.375]]],
+    ['p', [[0.11, 0.27], [0.27, 0.24], [0.26, 0.40], [0.07, 0.42]], 'ink'],
+    ['p', [[0.31, 0.23], [0.36, 0.22], [0.48, 0.34], [0.30, 0.40]], 'ink'],
     ['p', [[0.08, 0.15], [0.10, 0.145], [0.09, 0.245], [0.07, 0.25]], 'base', 'wing'],
     ['p', [[0.24, 0.125], [0.26, 0.12], [0.25, 0.215], [0.23, 0.22]], 'base', 'wing'],
     ['p', [[0.03, 0.10], [0.30, 0.06], [0.31, 0.10], [0.02, 0.14]], 'base', 'wing'],
@@ -1629,32 +1626,10 @@ function buildDriveCarSprite(pal, variant, tiltDeg) {
       c.fillStyle = cols[sh[0] === 'e' ? sh[5] : sh[2]]
       c.fill()
     }
-    c.setLineDash([1.7, 1.7]) // contour marked by separate pixels only
-    c.stroke()
-    c.setLineDash([])
+    c.stroke() // clean solid 1-cell perimeter (NES), no dash noise
   }
   for (const sh of SH) if (!isDetail(sh)) drawOne(sh)
-  // Ordered Bayer dither: shadow deepens toward the lower middle of
-  // the body (light from above) — explains the form/contour with the
-  // fewest blocks, no random specks.
-  const imgData = c.getImageData(0, 0, COLS, ROWS)
-  const px = imgData.data
-  const dk = [parseInt(pal.dark.slice(1, 3), 16), parseInt(pal.dark.slice(3, 5), 16), parseInt(pal.dark.slice(5, 7), 16)]
-  const BAYER = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]
-  for (let y = 0; y < ROWS; y++) {
-    const strength = clamp((y / ROWS - 0.55) * 1.6, 0, 0.30)
-    if (strength <= 0) continue
-    for (let x = 0; x < COLS; x++) {
-      const i = (y * COLS + x) * 4
-      if (px[i + 3] > 0 && BAYER[y & 3][x & 3] / 16 < strength) {
-        px[i] = dk[0]
-        px[i + 1] = dk[1]
-        px[i + 2] = dk[2]
-        px[i + 3] = 150
-      }
-    }
-  }
-  c.putImageData(imgData, 0, 0)
+  // clean flat fills: shadow lives in the ink underside shape only (no dither dirt)
   // details on top, crisp: wheels, exhaust, lights, plate, facet lines
   for (const sh of SH) if (isDetail(sh)) drawOne(sh)
   return spr
@@ -1718,7 +1693,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     const srcY0 = Math.max(0, ty - ovY)
     const srcY1 = Math.min(spr.height, ty + th + ovY)
     // whole-band sideways drift, re-stepped every 3 frames (4 Hz)
-    const rowShiftBase = (blkHash(tileRow, Math.floor(blkFrame / 3), 7, 1) - 0.5) * 2 * tileWpx * scale * 0.3
+    const rowShiftBase = (blkHash(tileRow, Math.floor(blkFrame / 3), 7, 1) - 0.5) * 2 * tileWpx * scale * 0.08
     let tileCol = 0
     for (let sx = 0; sx < spr.width; sx += tileWpx, tileCol++) {
       const tw = Math.min(tileWpx, spr.width - sx)
@@ -1734,7 +1709,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
       const damp = tileBotV > cv - 0.18 ? 1 - 0.85 * wheelProx : 1
       const rowShift = Math.round(rowShiftBase * (tileBotV > cv - 0.18 ? 1 - 0.5 * wheelProx : 1))
       // per-brick wobble re-stepped every 2 frames (6 Hz), whole px
-      const wob = Math.round((blkHash(tileCol, tileRow, blkFrame >> 1, 3) - 0.5) * 2 * tileHpx * (dh / spr.height) * 0.35) * damp
+      const wob = Math.round((blkHash(tileCol, tileRow, blkFrame >> 1, 3) - 0.5) * 2 * tileHpx * (dh / spr.height) * 0.06) * damp
       const destX = Math.round(left + srcX0 * scale) + rowShift
       const destY = Math.round(gy + dy + wob - cv * dh + (srcY0 / spr.height) * dh)
       ctx.drawImage(spr, srcX0, srcY0, srcX1 - srcX0, srcY1 - srcY0, destX, destY, Math.ceil((srcX1 - srcX0) * scale) + 1, Math.ceil(((srcY1 - srcY0) / spr.height) * dh) + 1)
@@ -1992,7 +1967,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // under the car), crosses the centre at half width, and tapers to the
   // vanishing point (3/4 W, 1/3 H). Drawn as vertical stepped columns,
   // CONTINUOUS at every phase — hills never cross it.
-  const carW = clamp(Math.min(W * 0.8, H * 3.9), 300, 980)
+  const carW = clamp(Math.min(W * 0.8, H * 3.3), 300, 980)
   const carCx = carW * 0.40 + lane * W * 0.018
   const roadPt = (x) => {
     const ue = x / Math.max(1, VP.x) // unclamped: ribbon extends past both ends
@@ -2104,7 +2079,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // --- sparse echo dashes dissolving the right field (reference texture)
   for (let ey = 12; ey < H - 8; ey += 9) {
     for (let ex = W * 0.45; ex < W - 8; ex += 13) {
-      if (fract(Math.sin(ex * 12.9898 + ey * 78.233) * 43758.5453) > 0.965) pxRect(ctx, ex, ey, 3, 2, pal.dark, 0.5)
+      if (fract(Math.sin(ex * 12.9898 + ey * 78.233) * 43758.5453) > 0.982) pxRect(ctx, ex, ey, 3, 2, pal.dark, 0.35)
     }
   }
 
