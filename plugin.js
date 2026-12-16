@@ -1576,11 +1576,11 @@ function buildDriveCarSprite(pal, variant) {
   for (let y = 1; y < ROWS; y += 2) {
     for (let x = 0; x < COLS; x++) {
       const i = (y * COLS + x) * 4
-      if (px[i + 3] > 0 && cellNoise(x, y) < 0.84) {
+      if (px[i + 3] > 0 && cellNoise(x, y) < 0.18) {
         px[i] = dk[0]
         px[i + 1] = dk[1]
         px[i + 2] = dk[2]
-        px[i + 3] = 224
+        px[i + 3] = 175
       }
     }
   }
@@ -1603,15 +1603,14 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   const wheelMask = (u) => clamp(Math.min(Math.abs(u - 0.19), Math.abs(u - 0.79)) / 0.16, 0, 1)
   const squash = clamp(1 + pitchPx * 0.004, 0.95, 1.05)
   const destH = carH * squash
-  const rowQ = (2 * carH) / spr.height // two interlace rows: deformation quantum
   for (let sx = 0; sx < spr.width; sx += strip) {
     const u = sx / spr.width
     let dy = bumpPx * (0.3 + 0.7 * (1 - u) * (1 - u)) - pitchPx * (u - 0.4)
     dy *= 0.25 + 0.75 * wheelMask(u)
     dy += carH * 0.055 * (1 - u) * (1 - u) // fisheye sag: rear sits lower
-    dy = Math.round(dy / rowQ) * rowQ // deformation in whole interlace pairs
+    dy = Math.round(dy) // smooth deformation (texture moves with the strip)
     const bulge = 1 + 0.10 * Math.exp(-Math.pow(u - 0.3, 2) / 0.045)
-    const dh = Math.max(rowQ, Math.round((destH * bulge) / rowQ) * rowQ)
+    const dh = destH * bulge
     ctx.drawImage(spr, sx, 0, strip, spr.height, Math.round(left + sx * scale), Math.round(baseY - dh + dy), Math.ceil(strip * scale) + 1, dh)
   }
   ctx.restore()
@@ -1773,6 +1772,16 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const surgePh = el % 11
   const surge = surgePh < 1.8 ? Math.sin((surgePh / 1.8) * Math.PI) : 0
   const speedN = clamp(0.68 + 0.18 * Math.sin(el * 0.31) + 0.38 * surge, 0.35, 1.25)
+  // Integral of speedN: phases must accumulate speed, never multiply
+  // elapsed time by the CURRENT speed (that jumps as speed oscillates).
+  const surgeIntegral = (tt) => {
+    const full = Math.floor(tt / 11)
+    const rem = tt - full * 11
+    const pulse = (2 * 1.8) / Math.PI
+    const part = rem < 1.8 ? (1.8 / Math.PI) * (1 - Math.cos((Math.PI * rem) / 1.8)) : pulse
+    return full * pulse + part
+  }
+  const speedPhase = 0.68 * el + 0.58 * (1 - Math.cos(el * 0.31)) + 0.38 * surgeIntegral(el)
   const lane = (Math.sin(el * 0.13) + 0.6 * Math.sin(el * 0.047 + 2)) / 1.6
   // Suspension as a damped spring: each ground bump fires an analytic
   // oscillator response (deterministic in el, no accumulated state).
@@ -1784,13 +1793,13 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       const dt = tt - (k * period + driveRnd(k, 77) * 0.7)
       if (dt < 0 || dt > 2.4) continue
       const amp = (0.5 + driveRnd(k, 78) * 0.5) * (k % 2 ? 1 : -0.6)
-      s += amp * Math.sin(13 * dt) * Math.exp(-0.16 * 13 * dt)
+      s += amp * Math.sin(10 * dt) * Math.exp(-0.2 * 10 * dt)
     }
     return s
   }
-  const heavePx = springAt(el) * H * 0.05
-  const pitchPx = (springAt(el + 0.07) - springAt(el - 0.07)) * H * 0.16 + surge * H * 0.012 * hs
-  const hillOff = el * 24 * (0.6 + speedN * 0.5)
+  const heavePx = springAt(el) * H * 0.038
+  const pitchPx = (springAt(el + 0.07) - springAt(el - 0.07)) * H * 0.12 + surge * H * 0.012 * hs
+  const hillOff = speedPhase * 24 * 1.03
 
   // --- sky: ONE flat tone = the accent darkened by time of day (per
   // scene; ground below is the full accent, like the car body — the
@@ -1849,13 +1858,13 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     }
   }
   // Far hill = accent ground mass against the tinted sky, dark contour on top.
-  hillLayer(H * 0.42, H * 0.035, pal.accent, 1, 1.7, pal.dark, (x, top) => {
-    // horizon shelf at the vanishing point: distant terrain rises to
-    // meet the road end, so the far segment lands ON the ground
-    const d = Math.abs(x - VP.x) / (W * 0.13)
+  const farTopAt = (x) => {
+    const top = terrainTopAt(x, H * 0.42, H * 0.035, 1.7)
+    const d = Math.abs(x - VP.x) / (W * 0.2)
     if (d >= 1) return top
-    return Math.min(top, VP.y + 2 + d * d * H * 0.07)
-  })
+    return Math.min(top, VP.y + 2 + d * d * H * 0.1)
+  }
+  hillLayer(H * 0.42, H * 0.035, pal.accent, 1, 1.7, pal.dark, (x) => farTopAt(x))
 
   // --- road geometry: the road ENTERS FROM THE LEFT BORDER (wide there,
   // under the car), crosses the centre at half width, and tapers to the
@@ -1875,7 +1884,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       const u = clamp((x - W * 0.5) / Math.max(1, W * 0.25), 0, 1)
       cy = H * 0.5 + (VP.y - H * 0.5) * smoothstep(0, 1, u)
     }
-    cy += lane * H * 0.02 * (1 - uAll) // near end breathes with the maneuver
+    cy += lane * H * 0.01 * (1 - uAll) // near end breathes with the maneuver
     return { cy, hw }
   }
   // World model along the road: s=0 at the vanishing point, s=1 at the
@@ -1892,7 +1901,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const ds = (worldS(x) - crestS) / crestHalfS
     const prof = Math.pow(Math.max(0, 1 - ds * ds), 0.75)
     const rp = roadPt(clamp(x, 0, VP.x))
-    return rp.cy - Math.min(H * 0.5, 3.1 * rp.hw * prof) + Math.sin(x * 0.05 + hillOff * 0.02) * 1.6
+    return rp.cy - Math.min(H * 0.42, 2.1 * rp.hw * prof) + Math.sin(x * 0.05 + hillOff * 0.02) * 1.6
   }
   for (let x = crestX0; x < crestX1; x += 6) {
     if (x < -8 || x > W + 8) continue
@@ -1900,8 +1909,8 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const rpC = roadPt(clamp(x, 0, VP.x))
     const bot = rpC.cy + rpC.hw + 8
     if (bot <= top) continue
-    pxRect(ctx, x, snap3(top), 6, bot - top, mixHex(pal.accent, pal.dark, 0.22))
-    pxRect(ctx, x, snap3(top), 6, 3, pal.dark) // crest contour line
+    pxRect(ctx, x, snap3(top), 6, bot - top, mixHex(pal.accent, pal.dark, 0.12))
+    pxRect(ctx, x, snap3(top), 6, 2, pal.dark, 0.8) // crest contour line
   }
   // near ground layer (ink, one step lighter than the road) then road
   // columns from the left border to the vanishing point; columns whose
@@ -1910,6 +1919,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   for (let x = 0; x <= VP.x; x += 4) {
     const { cy, hw } = roadPt(x)
     if (x >= crestX0 && x <= crestX1 && cy > humpTopAt(x) - 2) continue
+    if (cy < farTopAt(x) - 3) continue // far segment lands on the shelf, never floats past it
     const occFade = x >= crestX0 && x <= crestX1 ? clamp((humpTopAt(x) - cy) / 12, 0, 1) : 1
     if (hw > 9) {
       pxRect(ctx, x, cy - hw, 4, hw * 2, pal.dark, occFade)
@@ -1923,7 +1933,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       pxRect(ctx, x, cy - 1, 4, 2, pal.accent, 0.9 * occFade)
     }
     // centre dashes streaming left toward the viewer with speed
-    const dashPh = fract(x / Math.max(20, W * 0.085) + el * (0.35 + speedN * 0.45))
+    const dashPh = fract(x / Math.max(20, W * 0.085) + speedPhase * 0.8)
     if (dashPh < 0.42 && hw > 5) pxRect(ctx, x, cy - 1, 4, Math.max(2, hw * 0.14), pal.cream, 0.9 * occFade)
   }
 
@@ -1968,7 +1978,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   }
   // --- speed streaks (right / bottom field, before the car)
   for (let i = 0; i < 10; i++) {
-    const ph = fract(el * (0.35 + driveRnd(i, 51) * 0.4) * speedN + driveRnd(i, 52))
+    const ph = fract(speedPhase * (0.35 + driveRnd(i, 51) * 0.4) * 0.85 + driveRnd(i, 52))
     const sx = W * (1.05 - ph * 1.25)
     const sy = H * (0.48 + driveRnd(i, 53) * 0.5)
     const len = (6 + ph * 26) * speedN * hs
