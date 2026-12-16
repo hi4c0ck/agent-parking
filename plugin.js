@@ -1734,7 +1734,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     const gy = cA.gy // screen-space contact line (axle-exact at wheels): true per-strip projection pushed the rear half below frame
     const dy = springDyAt(u)
     const dh = destH
-    ctx.drawImage(spr, sx, 0, stw, spr.height, Math.round(left + sx * scale), Math.round(gy + dy - cv * dh) + 5 + 5 * clamp((rearW.u - u) / Math.max(0.05, rearW.u), 0, 1), Math.ceil(stw * scale) + 1, dh)
+    ctx.drawImage(spr, sx, 0, stw, spr.height, Math.round(left + sx * scale), Math.round(gy + dy - cv * dh) + 7 + 11 * clamp((rearW.u - u) / Math.max(0.05, rearW.u), 0, 1), Math.ceil(stw * scale) + 1, dh)
   }
   ctx.restore()
   return carH
@@ -2000,7 +2000,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const carXW = roadXAt(carZ) + carLatOff
   const FOCAL = H * 3.4
   const camX = carXW + (VP.x - W * 0.26) * 6.4 / FOCAL // camera right-behind: car lands left-of-frame, rear protrudes
-  const camY = roadYAt(carZ) + 0.9 // pitched camera: car ground lands in-frame (horizon stays at VP.y)
+  const camY = roadYAt(carZ - 6) + 0.9 // camera rides terrain 6m behind the car: crests/dips pitch and bob the sprite (owner: ландшафт) // pitched camera: car ground lands in-frame (horizon stays at VP.y)
   const project = (X, Y, Z) => {
     const dz = Z - camZ
     const s = FOCAL / Math.max(dz, 2.2) // clamp behind-camera: near quads stay huge, never pop in
