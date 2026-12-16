@@ -2001,8 +2001,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const camY = roadYAt(carZ) + 0.9 // pitched camera: car ground lands in-frame (horizon stays at VP.y)
   const project = (X, Y, Z) => {
     const dz = Z - camZ
-    if (dz < 1.2) return null
-    const s = FOCAL / dz
+    const s = FOCAL / Math.max(dz, 1.2) // clamp behind-camera: near quads stay huge, never pop in
     return { x: VP.x + (X - camX) * s, y: VP.y - (Y - camY) * s, s, z: Z }
   }
   const roadHalfW = 4.1
@@ -2070,23 +2069,22 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const segLen = 3
     const drawDist = 150
     const zTop = Math.ceil((camZ + drawDist) / segLen) * segLen // world-anchored grid (dashes stream toward camera)
-    for (let z = zTop; z > camZ + 2; z -= segLen) {
+    for (let z = zTop; z > camZ - 2; z -= segLen) {
       const z1 = z
       const z0 = z - segLen
       const at = (zz, lat) => project(roadXAt(zz) + lat, roadYAt(zz), zz)
       const L0 = at(z0, -roadHalfW), R0 = at(z0, roadHalfW), L1 = at(z1, -roadHalfW), R1 = at(z1, roadHalfW)
       if (!L0 || !R0 || !L1 || !R1) continue
-      const fade = clamp((z0 - camZ - 1.2) / 3, 0, 1) // near-plane fade-in (no popping stripes)
       const GL0 = at(z0, -roadHalfW - 40), GL1 = at(z1, -roadHalfW - 40), GR0 = at(z0, roadHalfW + 40), GR1 = at(z1, roadHalfW + 40)
-      if (GL0 && GL1) quad(GL1, L1, L0, GL0, pal.accent, fade)
-      if (GR0 && GR1) quad(R1, GR1, GR0, R0, pal.accent, fade)
-      quad(L1, R1, R0, L0, pal.dark, fade)
+      if (GL0 && GL1) quad(GL1, L1, L0, GL0, pal.accent)
+      if (GR0 && GR1) quad(R1, GR1, GR0, R0, pal.accent)
+      quad(L1, R1, R0, L0, pal.dark)
       const e0 = at(z0, -roadHalfW + 0.18), e1 = at(z1, -roadHalfW + 0.18), e2 = at(z1, roadHalfW - 0.18), e3 = at(z0, roadHalfW - 0.18)
-      if (e0 && e1) quad(L1, e1, e0, L0, pal.accent, 0.85 * fade)
-      if (e2 && e3) quad(e3, e2, R1, R0, pal.accent, 0.85 * fade)
+      if (e0 && e1) quad(L1, e1, e0, L0, pal.accent)
+      if (e2 && e3) quad(e3, e2, R1, R0, pal.accent)
       if (Math.floor(z0 / segLen) % 2 === 0) {
         const c0 = at(z0, -0.09), c1 = at(z1, -0.09), c2 = at(z1, 0.09), c3 = at(z0, 0.09)
-        if (c0 && c1 && c2 && c3) quad(c1, c2, c3, c0, pal.cream, 0.9 * fade)
+        if (c0 && c1 && c2 && c3) quad(c1, c2, c3, c0, pal.cream)
       }
       while (tuftIdx < tufts.length && !tufts[tuftIdx].afterCar && tufts[tuftIdx].zAbs > z0) {
         tufts[tuftIdx].draw(false)
@@ -2242,6 +2240,18 @@ function ParkingPane() {
   // React state only reconciles slots on the 15s poll cadence).
   const gwRef = useRef(null)
   const pendingRef = useRef(new Set())
+  // Toggle queue: FIFO of profile ids awaiting park/wake. ONE worker
+  // processes items sequentially (REST call -> drive animation ->
+  // finalize) so clicks are never dropped mid-flight and bulk parks
+  // cascade one car at a time instead of stampeding the backend.
+  // Direction (park vs wake) is resolved at DEQUEUE time from the
+  // slot's then-current state, so a click queued behind its own
+  // inverse correctly toggles back. animWaiters resolve from the
+  // rAF loop's finalize() when that car's animation lands.
+  const toggleQueueRef = useRef([])
+  const queueWorkerRef = useRef(false)
+  const queueRunningIdRef = useRef(null)
+  const animWaitersRef = useRef(new Map())
   const refreshStatus = async () => {
     const st = await park_rest('/status')
     if (!st || !st.profiles) return null
@@ -2251,10 +2261,15 @@ function ParkingPane() {
       const merge = (name) => {
         const p = st.profiles[name]
         const old = byId.get(name)
+        // A slot with a queued/running toggle keeps its UI state: the
+        // backend truth flips the moment its REST call lands, ~1-2s
+        // BEFORE the drive animation finishes — reconciling mid-flight
+        // pops the car pose. The queue worker re-syncs after landing.
+        const busy = pendingRef.current.has(name) || animsRef.current.has(name)
         return {
           ...(old || {}),
           id: name,
-          state: p.parked ? 'parked' : 'active',
+          state: busy && old ? old.state : p.parked ? 'parked' : 'active',
           mode: p.mode || 'multiplex',
           autoStart: old ? old.autoStart : false,
           rssMB: p.rssMB || 0,
@@ -2275,12 +2290,14 @@ function ParkingPane() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Park/wake runs the NATIVE lifecycle through the backend
-  // (hermes -p <profile> gateway stop/start) and only animates on a
-  // verified ok. Without a backend it refuses honestly — no fake park.
-  const startToggle = async (id, delay) => {
-    const anims = animsRef.current
-    if (anims.has(id) || pendingRef.current.has(id)) return
+  // Park/wake queue: clicks ENQUEUE instead of being dropped while a
+  // REST call (up to ~45s) or animation is in flight. One worker runs
+  // strictly sequentially: native lifecycle via the backend
+  // (hermes -p <profile> gateway stop/start) -> drive animation ->
+  // finalize -> next. A second click on a still-QUEUED id cancels it
+  // (park+unpark pair nets to zero); a click on the RUNNING id queues
+  // its inverse, resolved from fresh state when dequeued.
+  const runToggle = async (id) => {
     const slot = slotsRef.current.find((s) => s.id === id)
     if (!slot || slot.placeholder) return
     if (gwDown || slot.health === 'down') {
@@ -2292,14 +2309,12 @@ function ParkingPane() {
       host.notify({ kind: 'warning', message: `parking: backend unavailable (ctx.rest missing — enable the agent-parking backend in plugins.enabled) — ${id} NOT ${leaving ? 'parked' : 'woken'}` })
       return
     }
-    pendingRef.current.add(id)
     // NOTE: the field is named `target`, NOT `profile` — the native
     // dashboard ticket gate rejects any request whose body.profile
     // differs from the ticket's own profile (403 profile_scope_mismatch),
     // and this pane legitimately acts on OTHER profiles. Our route's
     // parameter is a parking target, not a scope selector.
     const res = leaving ? await park_rest('/park', { target: id }) : await park_rest('/wake', { target: id })
-    pendingRef.current.delete(id)
     if (!res || !res.ok) {
       const why = (res && (res.error || res.refused)) || 'backend unreachable'
       host.notify({ kind: 'warning', message: `parking: ${leaving ? 'park' : 'wake'} ${id} failed — ${why}` })
@@ -2308,9 +2323,61 @@ function ParkingPane() {
     }
     const phase = leaving ? 'leaving' : 'arriving'
     const dur = leaving ? LEAVE_MS : ARRIVE_MS
-    anims.set(id, { phase, t0: performance.now(), dur, delay: delay || 0 })
+    const landed = new Promise((resolve) => animWaitersRef.current.set(id, resolve))
+    animsRef.current.set(id, { phase, t0: performance.now(), dur, delay: 0 })
+    // Settle when the rAF loop's finalize lands this car. The safety
+    // timeout covers a paused rAF (hidden pane): the queue must never
+    // stall forever — a stale anim entry finalizes on the next frame.
+    await Promise.race([landed, new Promise((r) => setTimeout(r, dur + 2500))])
+    animWaitersRef.current.delete(id)
     // re-sync slot truth from the backend right after the animation lands
-    setTimeout(refreshStatus, (delay || 0) + dur + 500)
+    setTimeout(refreshStatus, 500)
+  }
+
+  const pumpQueue = async () => {
+    if (queueWorkerRef.current) return
+    queueWorkerRef.current = true
+    try {
+      while (toggleQueueRef.current.length) {
+        const id = toggleQueueRef.current.shift()
+        queueRunningIdRef.current = id
+        try {
+          await runToggle(id)
+        } catch (e) {
+          /* runToggle notifies on its own failures; a throw must never stall the queue */
+        }
+        queueRunningIdRef.current = null
+        if (!toggleQueueRef.current.includes(id)) pendingRef.current.delete(id)
+      }
+    } finally {
+      queueWorkerRef.current = false
+      queueRunningIdRef.current = null
+    }
+  }
+
+  const startToggle = (id) => {
+    const slot = slotsRef.current.find((s) => s.id === id)
+    if (!slot || slot.placeholder) return
+    if (gwDown || slot.health === 'down') {
+      host.notify({ kind: 'warning', message: `parking: ${id} unavailable — backend down, operation blocked` })
+      return
+    }
+    if (!REST) {
+      const leaving = slot.state === 'active'
+      host.notify({ kind: 'warning', message: `parking: backend unavailable (ctx.rest missing — enable the agent-parking backend in plugins.enabled) — ${id} NOT ${leaving ? 'parked' : 'woken'}` })
+      return
+    }
+    const q = toggleQueueRef.current
+    const qi = q.indexOf(id)
+    if (qi >= 0) {
+      // still waiting (not running): second click cancels the pair
+      q.splice(qi, 1)
+      pendingRef.current.delete(id)
+      return
+    }
+    q.push(id)
+    pendingRef.current.add(id)
+    pumpQueue()
   }
 
   const parkIdle = () => {
@@ -2335,12 +2402,12 @@ function ParkingPane() {
         !animsRef.current.has(s.id) &&
         !pendingRef.current.has(s.id),
     )
-    targets.forEach((s, i) => startToggle(s.id, i * 140))
+    targets.forEach((s) => startToggle(s.id))
     host.notify({
       kind: 'info',
       message:
         targets.length > 0
-          ? `parking: ${targets.length} idle (>24h) profile(s) driving out`
+          ? `parking: ${targets.length} idle (>24h) profile(s) queued`
           : 'parking: nothing idle >24h',
     })
   }
@@ -2532,6 +2599,12 @@ function ParkingPane() {
                 : s,
             ),
           )
+          // release the toggle queue worker waiting on this landing
+          const resolveAnim = animWaitersRef.current.get(id)
+          if (resolveAnim) {
+            animWaitersRef.current.delete(id)
+            resolveAnim()
+          }
         }
       }
       for (const [id, f] of Array.from(fadesRef.current.entries())) {
