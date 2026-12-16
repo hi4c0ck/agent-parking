@@ -1676,17 +1676,6 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
       }
     }
     c.putImageData(img, 0, 0)
-    // Bottom profile (last opaque row per column, v fraction): the painter
-    // anchors each strip's actual content bottom on the road surface, so
-    // shadow/splitter/wheels never float or sink between the hubs.
-    const bp = new Array(COLS).fill(0)
-    for (let y = 0; y < ROWS; y++) {
-      const base = y * COLS * 4
-      for (let x = 0; x < COLS; x++) {
-        if (d[base + x * 4 + 3] > 0) bp[x] = (y + 1) / ROWS
-      }
-    }
-    spr.__bottomProfile = bp
     spr.__wheels = DRIVE_CAR_WHEELS
     return spr
   }
@@ -1721,7 +1710,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   const wheelMask = (u) => clamp(Math.min(Math.abs(u - rearW.u), Math.abs(u - frontW.u)) / 0.14, 0, 1)
   const destH = carH // no squash/bulge: pixel matrix stays rigid (old polygon-era distortions removed)
   const springDyAt = (u) => {
-    let dy = (bumpPx * (0.3 + 0.7 * (1 - u) * (1 - u)) - pitchPx * (u - 0.4)) * 0.07
+    let dy = (bumpPx * (0.3 + 0.7 * (1 - u) * (1 - u)) - pitchPx * (u - 0.4)) * 0.0 // rigid matrix: no strip shear
     dy *= 0.12 + 0.88 * wheelMask(u)
     return Math.round(dy)
   }
@@ -1732,8 +1721,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     const stw = Math.min(strip, spr.width - sx)
     const u = (sx + stw / 2) / spr.width
     const cA = contactAt(u)
-    const prof = spr.__bottomProfile
-    const cv = prof ? prof[Math.min(spr.width - 1, Math.floor(u * spr.width))] : cA.cv
+    const cv = cA.cv // rigid sprite on the contact line (per-strip profile anchoring warped columns — owner: "камаз проехал")
     const gy = cA.gy // screen-space contact line (axle-exact at wheels): true per-strip projection pushed the rear half below frame
     const dy = springDyAt(u)
     const dh = destH
@@ -1997,11 +1985,11 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const roadYAt = (z) => 2.1 * Math.sin(z * 0.021) + 1.05 * Math.sin(z * 0.047 + 1.7) + 0.45 * Math.sin(z * 0.11 + 0.6)
   const roadXAt = (z) => 5.0 * Math.sin(z * 0.0085 + 0.4) + 2.2 * Math.sin(z * 0.021 + 2.1)
   const camZ = speedPhase * 6.5
-  const carZ = camZ + 5.4
-  const carLatOff = 1.9 + lane * 0.35 // right lane (owner): centre dashes stay left of the car
+  const carZ = camZ + 7.2 // farther: rear axle (dz 5.85) projects inside the frame, wheels plant on the road
+  const carLatOff = 1.35 + lane * 0.3 // right lane (owner), clear of the near edge so road continues below the tyres
   const carXW = roadXAt(carZ) + carLatOff
   const FOCAL = H * 3.4
-  const camX = carXW + (VP.x - W * 0.26) * 5.4 / FOCAL // camera right-behind: car lands left-of-frame, rear protrudes
+  const camX = carXW + (VP.x - W * 0.26) * 7.2 / FOCAL // camera right-behind: car lands left-of-frame, rear protrudes
   const camY = roadYAt(carZ) + 0.9 // pitched camera: car ground lands in-frame (horizon stays at VP.y)
   const project = (X, Y, Z) => {
     const dz = Z - camZ
@@ -2065,7 +2053,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
         pxRect(ctx, vx - sz * 0.7, vy - sz * 0.45, sz * 1.4, 2, pal.accent, alpha * 0.9)
       }
     }
-    tufts.push({ zAbs, afterCar: rel < 5.4, draw })
+    tufts.push({ zAbs, afterCar: rel < 7.2, draw })
   }
   tufts.sort((a, b) => b.zAbs - a.zAbs)
   let tuftIdx = 0
@@ -2151,22 +2139,25 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // default pane width, variant cycling while the mode runs
   const variant = Math.floor(el / (DRIVE_VARIANT_MS / 1000)) % 3
   const carGroundP = project(carXW, roadYAt(carZ), carZ)
-  const carScale = carGroundP ? carGroundP.s : FOCAL / 5.4
+  const carScale = carGroundP ? carGroundP.s : FOCAL / 7.2
   const carW = clamp(2.55 * carScale * 1.06, 260, W * 0.92)
   const carCx = carGroundP ? carGroundP.x : W * 0.3
   const roadPitchDeg = Math.atan((roadYAt(carZ + 3.2) - roadYAt(carZ - 3.2)) / 6.4) * (180 / Math.PI)
   const carBaseY = clamp(carGroundP ? carGroundP.y : H * 0.8, H * 0.55, H * 1.05) - heavePx * 0.12
   const groundAtX = (x) => {
-    // sprite u -> world z, calibrated EXACTLY at the axles (rear carZ-1.35,
-    // front carZ+1.45): elevation changes land on the tyres, not between
-    // them (the front wheel used to fly on crests).
-    const u = (x - (carCx - carW / 2)) / Math.max(1, carW)
-    const rw = DRIVE_CAR_WHEELS[0]
-    const fw = DRIVE_CAR_WHEELS[1]
-    const t = clamp((u - rw.u) / Math.max(0.05, fw.u - rw.u), -1.5, 2.5)
-    const z = carZ - 1.35 + t * 2.8
-    const P = project(roadXAt(z) + carLatOff, roadYAt(z), z)
-    return P ? P.y : carBaseY
+    // Road surface SCREEN y at screen x: scan z around the car for the
+    // lane point projecting to x (sprite screen space != world projection,
+    // so anchor by screen x, not by axle z — wheels land on the visible
+    // surface line exactly where they are drawn).
+    let bestErr = 1e9
+    let bestY = carBaseY
+    for (let z = carZ - 2.6; z <= carZ + 3.4; z += 0.25) {
+      const P = project(roadXAt(z) + carLatOff, roadYAt(z), z)
+      if (!P) continue
+      const err = Math.abs(P.x - x)
+      if (err < bestErr) { bestErr = err; bestY = P.y }
+    }
+    return bestY
   }
   drawDriveCar(ctx, pal, variant, carCx, carBaseY, carW, tSec, heavePx, pitchPx, speedN, 0, groundAtX)
   for (const t of tufts) if (t.afterCar) t.draw(true)
