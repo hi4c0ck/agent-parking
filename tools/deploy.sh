@@ -3,9 +3,10 @@
 # plugins dir (the loader hot-reloads it from there) and refresh the
 # .hermes-package.json manifest, mirroring the its-in-your-head layout.
 set -eu
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/.." && (pwd -W 2>/dev/null || pwd))"
 DEST="$HOME/AppData/Local/hermes/desktop-plugins/agent-parking"
 mkdir -p "$DEST"
+DEST="$(cd "$DEST" && (pwd -W 2>/dev/null || pwd))"
 cp "$ROOT/plugin.js" "$DEST/plugin.js"
 python3 - "$ROOT" "$DEST" <<'PY'
 import json, pathlib, sys, time
