@@ -1593,58 +1593,47 @@ function buildDriveCarSprite(pal, variant, tiltDeg) {
     return ((n ^ (n >> 16)) >>> 0) / 4294967295
   }
   // [kind, data..., fill, tag?] kind p=poly e=ellipse(cx,cy,rx,ry) l=line
+  // Car redrawn from scratch (owner verdict: the previous sprite was
+  // mush): authored directly in final proportions on the 240x90 raster,
+  // rear-3/4 with the rear at left and the nose pointing right along the
+  // road. No post-transforms — proportions live in the coordinates.
   const SH = [
-    ['e', 0.11, 0.87, 0.042, 0.042, 'ink'],
-    ['p', [[0.06, 0.80], [0.29, 0.77], [0.64, 0.56], [0.62, 0.62], [0.28, 0.85], [0.08, 0.88]], 'ink'],
-    ['p', [[0.07, 0.77], [0.28, 0.75], [0.27, 0.83], [0.08, 0.85]], 'base'],
-    ['l', [[0.13, 0.77], [0.12, 0.845]]],
-    ['l', [[0.18, 0.76], [0.17, 0.84]]],
-    ['l', [[0.23, 0.755], [0.22, 0.835]]],
-    ['e', 0.115, 0.86, 0.036, 0.040, 'base'],
-    ['e', 0.112, 0.86, 0.022, 0.024, 'ink'],
-    ['p', [[0.03, 0.61], [0.29, 0.59], [0.30, 0.75], [0.04, 0.77]], 'base'],
-    ['p', [[0.11, 0.64], [0.20, 0.635], [0.202, 0.705], [0.112, 0.71]], 'cream'],
-    ['p', [[0.04, 0.45], [0.28, 0.43], [0.29, 0.59], [0.03, 0.61]], 'base'],
-    ['p', [[0.045, 0.465], [0.285, 0.445], [0.295, 0.595], [0.05, 0.615]], 'ink'],
-    ['p', [[0.04, 0.50], [0.115, 0.495], [0.115, 0.54], [0.04, 0.545]], 'cream'],
-    ['p', [[0.20, 0.485], [0.28, 0.48], [0.28, 0.525], [0.20, 0.53]], 'cream'],
-    ['p', [[0.28, 0.43], [0.51, 0.36], [0.66, 0.37], [0.67, 0.50], [0.62, 0.56], [0.30, 0.75], [0.29, 0.59]], 'base'],
-    ['p', [[0.36, 0.46], [0.41, 0.445], [0.405, 0.60], [0.355, 0.62]], 'base'],
-    ['l', [[0.36, 0.51], [0.41, 0.495]]],
-    ['l', [[0.358, 0.56], [0.408, 0.545]]],
-    ['p', [[0.10, 0.24], [0.36, 0.19], [0.51, 0.36], [0.28, 0.43], [0.04, 0.45]], 'base'],
-    ['p', [[0.11, 0.27], [0.27, 0.24], [0.26, 0.40], [0.07, 0.42]], 'ink'],
-    ['p', [[0.31, 0.23], [0.36, 0.22], [0.48, 0.34], [0.30, 0.40]], 'ink'],
-    ['p', [[0.072, 0.15], [0.108, 0.145], [0.098, 0.245], [0.062, 0.25]], 'ink', 'wing'],
-    ['p', [[0.232, 0.125], [0.268, 0.12], [0.258, 0.215], [0.222, 0.22]], 'ink', 'wing'],
-    ['p', [[0.03, 0.10], [0.30, 0.06], [0.31, 0.10], [0.02, 0.14]], 'base', 'wing'],
-    ['p', [[0.015, 0.08], [0.035, 0.078], [0.03, 0.165], [0.01, 0.168]], 'base', 'wing'],
-    ['p', [[0.295, 0.04], [0.318, 0.037], [0.313, 0.125], [0.29, 0.128]], 'base', 'wing'],
-    ['e', 0.34, 0.72, 0.065, 0.145, 'ink'],
-    ['e', 0.345, 0.72, 0.034, 0.078, 'base'],
-    ['e', 0.345, 0.72, 0.011, 0.025, 'ink'],
-    ['e', 0.59, 0.54, 0.044, 0.098, 'ink'],
-    ['e', 0.593, 0.54, 0.027, 0.052, 'base'],
-    ['e', 0.593, 0.54, 0.010, 0.017, 'ink'],
+    ['p', [[0.015, 0.80], [0.015, 0.60], [0.05, 0.44], [0.14, 0.36], [0.28, 0.32], [0.62, 0.30], [0.85, 0.38], [0.985, 0.52], [0.97, 0.66], [0.80, 0.74], [0.66, 0.80], [0.30, 0.84], [0.08, 0.84]], 'base'],
+    ['p', [[0.015, 0.60], [0.05, 0.44], [0.22, 0.38], [0.22, 0.64], [0.015, 0.68]], 'ink'],
+    ['p', [[0.03, 0.70], [0.22, 0.67], [0.22, 0.82], [0.05, 0.84]], 'ink'],
+    ['p', [[0.27, 0.76], [0.72, 0.76], [0.72, 0.825], [0.27, 0.835]], 'ink'],
+    ['p', [[0.295, 0.44], [0.365, 0.42], [0.375, 0.58], [0.30, 0.60]], 'ink'],
+    ['p', [[0.295, 0.33], [0.355, 0.185], [0.47, 0.145], [0.575, 0.20], [0.63, 0.30], [0.60, 0.34], [0.40, 0.35], [0.32, 0.34]], 'base'],
+    ['p', [[0.315, 0.32], [0.365, 0.215], [0.425, 0.195], [0.415, 0.32]], 'ink'],
+    ['p', [[0.44, 0.32], [0.45, 0.20], [0.535, 0.215], [0.59, 0.285], [0.50, 0.315]], 'ink'],
+    ['p', [[0.02, 0.105], [0.26, 0.05], [0.275, 0.115], [0.035, 0.165]], 'base'],
+    ['p', [[0.035, 0.165], [0.275, 0.115], [0.275, 0.145], [0.035, 0.195]], 'ink'],
+    ['p', [[0.075, 0.185], [0.105, 0.175], [0.095, 0.335], [0.065, 0.34]], 'ink'],
+    ['p', [[0.205, 0.14], [0.235, 0.132], [0.225, 0.315], [0.195, 0.32]], 'ink'],
+    ['p', [[0.82, 0.72], [0.97, 0.64], [0.975, 0.68], [0.84, 0.76]], 'ink'],
+    ['p', [[0.03, 0.47], [0.19, 0.43], [0.19, 0.50], [0.03, 0.53]], 'cream'],
+    ['p', [[0.06, 0.55], [0.17, 0.55], [0.17, 0.615], [0.06, 0.615]], 'cream'],
+    ['p', [[0.925, 0.495], [0.972, 0.52], [0.965, 0.565], [0.92, 0.545]], 'cream'],
+    ['e', 0.10, 0.86, 0.035, 0.07, 'ink'],
+    ['e', 0.10, 0.79, 0.026, 0.052, 'base'],
+    ['e', 0.10, 0.79, 0.015, 0.03, 'ink'],
+    ['e', 0.21, 0.72, 0.055, 0.20, 'ink'],
+    ['e', 0.21, 0.73, 0.030, 0.11, 'base'],
+    ['e', 0.21, 0.73, 0.011, 0.04, 'ink'],
+    ['e', 0.80, 0.70, 0.048, 0.22, 'ink'],
+    ['e', 0.80, 0.705, 0.026, 0.12, 'base'],
+    ['e', 0.80, 0.705, 0.009, 0.042, 'ink'],
+    ['l', [[0.09, 0.72], [0.10, 0.82]]],
+    ['l', [[0.13, 0.715], [0.135, 0.825]]],
+    ['l', [[0.17, 0.71], [0.17, 0.82]]],
+    ['l', [[0.52, 0.37], [0.53, 0.76]]],
+    ['l', [[0.65, 0.35], [0.87, 0.445]]],
   ]
-  if (variant === 1) {
-    // ducktail: wing shapes dropped, lip on the rear deck instead
-    for (let i = SH.length - 1; i >= 0; i--) if (SH[i][SH[i].length - 1] === 'wing') SH.splice(i, 1)
-    SH.push(['p', [[0.03, 0.30], [0.29, 0.27], [0.30, 0.33], [0.035, 0.365]], 'base'])
-    SH.push(['p', [[0.035, 0.365], [0.30, 0.33], [0.30, 0.36], [0.04, 0.39]], 'ink'])
-  } else if (variant === 2) {
-    // lower wing (shifted down) + roof box on the cabin
-    for (const sh of SH) {
-      if (sh[sh.length - 1] !== 'wing') continue
-      sh[1] = sh[1].map(([x, y]) => [x, y + 0.055])
-    }
-    SH.push(['p', [[0.20, 0.125], [0.30, 0.11], [0.305, 0.20], [0.205, 0.215]], 'base'])
-  }
   // Untilt: reference car sits on a diagonal axis (its road is diagonal);
   // our road is level, so rotate authored points by -13deg in pixel
   // space. Ellipse centers move, radii stay — wheels remain upright.
-  const UNTILT = (((tiltDeg === undefined ? 13 : tiltDeg)) * Math.PI) / 180
-  const pcx = 0.34 * COLS
+  const UNTILT = (((tiltDeg === undefined ? 0 : tiltDeg)) * Math.PI) / 180
+  const pcx = 0.48 * COLS
   const pcy = 0.55 * ROWS
   const rotPt = (x, y) => {
     const dx = x * COLS - pcx
@@ -1662,47 +1651,11 @@ function buildDriveCarSprite(pal, variant, tiltDeg) {
       sh[1] = sh[1].map(([x, y]) => rotPt(x, y))
     }
   }
-  // Turn slightly toward the viewer: rear zone stretched wide,
-  // side gear kept at full length (the old 0.82 front compression
-  // flattened the snout — front now stays 1.0, sides read via nose
-  // extension below instead of squashing the front end).
-  for (const sh of SH) {
-    const xf = (x) => (x < 0.36 ? x * 1.15 : 0.414 + (x - 0.36) * 1.0)
-    if (sh[0] === 'e') {
-      const cx0 = sh[1]
-      sh[1] = xf(cx0)
-      if (cx0 < 0.36) sh[3] *= 1.15
-    } else {
-      sh[1] = sh[1].map(([x, y]) => [xf(x), y])
-    }
-  }
-  // Cabin vertical stretch: greenhouse was squashed by untilt+aspect.
-  for (const sh of SH) {
-    if (sh[0] === 'e') continue
-    sh[1] = sh[1].map(([x, y]) => (x > 0.14 && x < 0.60 && y > 0.15 && y < 0.48 ? [x, 0.32 + (y - 0.32) * 1.5] : [x, y]))
-  }
-  // Nose extension: the authored reference ends at x~0.67 — only ~0.08
-  // of overhang past the front hub, so the snout reads as a blunt
-  // flattened drop. Stretch ONLY past the front hub (pivot = front
-  // wheel centre after all transforms, so the wheel itself never
-  // moves or ovalises — ellipse centres shift, radii don't).
+  // Wheel contact metadata: hub u + tyre-bottom v of the two ground
+  // wheels (finder keys on authored ry; radii survive the rotation).
   const wheelEllipse = (ry) => SH.find((sh) => sh[0] === 'e' && Math.abs(sh[4] - ry) < 0.01)
-  const frontWheel0 = wheelEllipse(0.098)
-  if (frontWheel0) {
-    const pivot = frontWheel0[1]
-    const NOSE_STRETCH = 2.4
-    const xf2 = (x) => (x > pivot ? pivot + (x - pivot) * NOSE_STRETCH : x)
-    for (const sh of SH) {
-      if (sh[0] === 'e') sh[1] = xf2(sh[1])
-      else sh[1] = sh[1].map(([x, y]) => [xf2(x), y])
-    }
-  }
-  // Wheel contact metadata for the painter: post-transform hub u and
-  // tyre-bottom v of the two ground wheels (rear ry 0.185, front
-  // 0.125 in authored units — radii survive every transform above).
-  // drawDriveCar anchors these onto the road line so BOTH tyres sit
-  // on the road instead of floating off the sprite's empty bottom.
-  const rearWheel0 = wheelEllipse(0.145)
+  const frontWheel0 = wheelEllipse(0.22)
+  const rearWheel0 = wheelEllipse(0.20)
   spr.__wheels = [rearWheel0, frontWheel0]
     .filter(Boolean)
     .map((sh) => ({ u: sh[1], vBot: sh[2] + sh[4] }))
@@ -1747,7 +1700,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   // v~0.65 of the sprite). Anchor instead on the tyre-contact line
   // through both wheel bottoms (sprite metadata) mapped onto the
   // road surface line through the same screen x positions.
-  const wheels = spr.__wheels && spr.__wheels.length === 2 ? spr.__wheels : [{ u: 0.39, vBot: 0.865 }, { u: 0.64, vBot: 0.638 }]
+  const wheels = spr.__wheels && spr.__wheels.length === 2 ? spr.__wheels : [{ u: 0.21, vBot: 0.92 }, { u: 0.8, vBot: 0.92 }]
   const rearW = wheels[0]
   const frontW = wheels[1]
   const gRear = groundAtX ? groundAtX(left + rearW.u * carW) : baseY
@@ -2123,16 +2076,17 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       const at = (zz, lat) => project(roadXAt(zz) + lat, roadYAt(zz), zz)
       const L0 = at(z0, -roadHalfW), R0 = at(z0, roadHalfW), L1 = at(z1, -roadHalfW), R1 = at(z1, roadHalfW)
       if (!L0 || !R0 || !L1 || !R1) continue
+      const fade = clamp((z0 - camZ - 1.2) / 3, 0, 1) // near-plane fade-in (no popping stripes)
       const GL0 = at(z0, -roadHalfW - 40), GL1 = at(z1, -roadHalfW - 40), GR0 = at(z0, roadHalfW + 40), GR1 = at(z1, roadHalfW + 40)
-      if (GL0 && GL1) quad(GL1, L1, L0, GL0, pal.accent)
-      if (GR0 && GR1) quad(R1, GR1, GR0, R0, pal.accent)
-      quad(L1, R1, R0, L0, pal.dark)
+      if (GL0 && GL1) quad(GL1, L1, L0, GL0, pal.accent, fade)
+      if (GR0 && GR1) quad(R1, GR1, GR0, R0, pal.accent, fade)
+      quad(L1, R1, R0, L0, pal.dark, fade)
       const e0 = at(z0, -roadHalfW + 0.18), e1 = at(z1, -roadHalfW + 0.18), e2 = at(z1, roadHalfW - 0.18), e3 = at(z0, roadHalfW - 0.18)
-      if (e0 && e1) quad(L1, e1, e0, L0, pal.accent, 0.85)
-      if (e2 && e3) quad(e3, e2, R1, R0, pal.accent, 0.85)
+      if (e0 && e1) quad(L1, e1, e0, L0, pal.accent, 0.85 * fade)
+      if (e2 && e3) quad(e3, e2, R1, R0, pal.accent, 0.85 * fade)
       if (Math.floor(z0 / segLen) % 2 === 0) {
         const c0 = at(z0, -0.09), c1 = at(z1, -0.09), c2 = at(z1, 0.09), c3 = at(z0, 0.09)
-        if (c0 && c1 && c2 && c3) quad(c1, c2, c3, c0, pal.cream, 0.9)
+        if (c0 && c1 && c2 && c3) quad(c1, c2, c3, c0, pal.cream, 0.9 * fade)
       }
       while (tuftIdx < tufts.length && !tufts[tuftIdx].afterCar && tufts[tuftIdx].zAbs > z0) {
         tufts[tuftIdx].draw(false)
@@ -2165,7 +2119,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const carW = clamp(3.5 * carScale * 1.06, 260, W * 0.92)
   const carCx = carGroundP ? carGroundP.x : W * 0.3
   const roadPitchDeg = Math.atan((roadYAt(carZ + 3.2) - roadYAt(carZ - 3.2)) / 6.4) * (180 / Math.PI)
-  const carTiltDeg = clamp(13 - roadPitchDeg * 1.6, 0, 20)
+  const carTiltDeg = clamp(-roadPitchDeg * 1.6, -14, 14)
   const carBaseY = clamp(carGroundP ? carGroundP.y : H * 0.8, H * 0.55, H * 1.05) - heavePx * 0.12
   const groundAtX = (x) => {
     // sprite u -> world z along the car (u 0.5 = car centre): the wheel
