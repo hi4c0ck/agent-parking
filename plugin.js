@@ -1490,7 +1490,7 @@ const DRIVE_CAR_MAP = [
   '..kkkkkkkkkkkkkkkkkkkkaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.',
   '..kKKKKKKKKKKKKKKKKKkkaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.',
   '..KKKKKKKKKKKKKKKKKKKkddddddddddddddddddddddddddddddddddd.',
-  '........ttttttttttttttKKKKKKKKKKKKKKKKKKKKK...............',
+  '........ttatttatttatttKKKKKKKKKKKKKKKKKKKKK...............',
   '........ttttttttttttttKKKKKKKKKKKKKKKKKKKKKtttttttt.......',
   '........tttrrrrrrrtttt....................tttrrrrttt......',
   '........tttrrrrrrrtttt.....................tttrrrtt.......',
@@ -1583,13 +1583,17 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   ctx.save()
   ctx.imageSmoothingEnabled = false
   const strip = 6
+  // Springs live at the wheels: strips near a wheel hub barely move,
+  // bodywork between/above them compresses — blocky 2px-quantised dy.
+  const wheelMask = (u) => clamp(Math.min(Math.abs(u - 0.19), Math.abs(u - 0.79)) / 0.16, 0, 1)
+  const squash = clamp(1 + pitchPx * 0.004, 0.95, 1.05)
+  const destH = carH * squash
   for (let sx = 0; sx < spr.width; sx += strip) {
     const u = sx / spr.width
-    let dy = Math.sin(u * 9 - tSec * 11) * 0.55 + Math.sin(u * 17 - tSec * 23) * 0.25
-    dy *= carH / 110 + 0.3
-    dy -= bumpPx * (1 - u) * (1 - u) // rear kicks up, wave dies toward nose
-    dy += pitchPx * (u - 0.5)
-    ctx.drawImage(spr, sx, 0, strip, spr.height, Math.round(left + sx * scale), Math.round(baseY - carH + dy), Math.ceil(strip * scale) + 1, carH)
+    let dy = bumpPx * (0.3 + 0.7 * (1 - u) * (1 - u)) - pitchPx * (u - 0.4)
+    dy *= 0.25 + 0.75 * wheelMask(u)
+    dy = Math.round(dy / 2) * 2
+    ctx.drawImage(spr, sx, 0, strip, spr.height, Math.round(left + sx * scale), Math.round(baseY - destH + dy), Math.ceil(strip * scale) + 1, destH)
   }
   ctx.restore()
   return carH
@@ -1751,21 +1755,39 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const surge = surgePh < 1.8 ? Math.sin((surgePh / 1.8) * Math.PI) : 0
   const speedN = clamp(0.68 + 0.18 * Math.sin(el * 0.31) + 0.38 * surge, 0.35, 1.25)
   const lane = (Math.sin(el * 0.13) + 0.6 * Math.sin(el * 0.047 + 2)) / 1.6
-  const bumpPh = el % 3.4
-  const bump = bumpPh < 0.22 ? Math.sin((bumpPh / 0.22) * Math.PI) : 0
-  const bounce = (Math.sin(el * 6.3) * 0.8 + Math.sin(el * 11.7 + 1.3) * 0.5) * hs
-  const pitchPx = (Math.sin(el * 0.9) * 1.4 + bump * 5 - surge * 3.5) * hs
+  // Suspension as a damped spring: each ground bump fires an analytic
+  // oscillator response (deterministic in el, no accumulated state).
+  const springAt = (tt) => {
+    let s = 0
+    const period = 3.1
+    const kMax = Math.floor(tt / period)
+    for (let k = Math.max(0, kMax - 2); k <= kMax; k++) {
+      const dt = tt - (k * period + driveRnd(k, 77) * 0.7)
+      if (dt < 0 || dt > 2.4) continue
+      const amp = (0.5 + driveRnd(k, 78) * 0.5) * (k % 2 ? 1 : -0.6)
+      s += amp * Math.sin(13 * dt) * Math.exp(-0.16 * 13 * dt)
+    }
+    return s
+  }
+  const heavePx = springAt(el) * H * 0.05
+  const pitchPx = (springAt(el + 0.07) - springAt(el - 0.07)) * H * 0.16 + surge * H * 0.012 * hs
   const hillOff = el * 24 * (0.6 + speedN * 0.5)
 
-  // --- sky: three flat stepped bands (dark tones only, no gradient wash)
-  pxRect(ctx, 0, 0, W, H, pal.dark)
-  const skyH = H * 0.5
-  const skyBands = [pal.dark, pal.ink, pal.ink]
-  skyBands.forEach((col, i) => {
-    pxRect(ctx, 0, (skyH * i) / skyBands.length, W, skyH / skyBands.length + 1, col)
-  })
+  // --- sky: ONE flat tone = the accent darkened by time of day (per
+  // scene; ground below is the full accent, like the car body — the
+  // whole world is one fill, read by dark contours, cf. reference).
+  const skyDarkAmt = [0.72, 0.58, 0.82, 0.66]
+  const sceneDurS = DRIVE_SCENE_MS / 1000
+  const skyF = el / sceneDurS
+  const skyIdx = Math.floor(skyF) % 4
+  const skyFr = skyF - Math.floor(skyF)
+  let skyCol = mixHex(pal.accent, pal.dark, skyDarkAmt[skyIdx])
+  if (skyFr > 0.93 && (o.sceneIndex === undefined || o.sceneIndex < 0)) {
+    skyCol = mixHex(skyCol, mixHex(pal.accent, pal.dark, skyDarkAmt[(skyIdx + 1) % 4]), (skyFr - 0.93) / 0.07)
+  }
+  pxRect(ctx, 0, 0, W, H, pal.accent)
+  pxRect(ctx, 0, 0, W, H * 0.52, skyCol)
   // horizon glow around the vanishing point (soft radial, no hard ring)
-  const glowG = null // flat poster: no gradient halo
   // (glow removed: flat poster tones only)
   // sparse sky pixels (8-bit stars / dust)
   for (let i = 0; i < 22; i++) {
@@ -1795,14 +1817,19 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
 
   // --- hills: two scrolling silhouette layers (algorithmic hill drift
   // fills very wide panes; the ground stays "unreachable" at the VP)
+  // One terrain heightfield drives hills, crest, road occlusion and
+  // vegetation grounding — the invisible geometry behind the scene.
+  const terrainTopAt = (x, baseY, amp, seedOff) =>
+    baseY + Math.sin((x + hillOff) * 0.006 + seedOff) * amp + Math.sin((x + hillOff * 0.6) * 0.017 + seedOff * 2) * amp * 0.45
   const hillLayer = (baseY, amp, col, alpha, seedOff, edgeCol) => {
     for (let x = 0; x < W; x += 6) {
-      const top = baseY + Math.sin((x + hillOff) * 0.006 + seedOff) * amp + Math.sin((x + hillOff * 0.6) * 0.017 + seedOff * 2) * amp * 0.45
+      const top = terrainTopAt(x, baseY, amp, seedOff)
       pxRect(ctx, x, snap3(top), 6, H - top + 3, col, alpha)
-      if (edgeCol) pxRect(ctx, x, snap3(top), 6, 2, edgeCol, alpha * 0.55)
+      if (edgeCol) pxRect(ctx, x, snap3(top), 6, 2, edgeCol, alpha * 0.9)
     }
   }
-  hillLayer(H * 0.42, H * 0.035, pal.ink, 1, 1.7)
+  // Far hill = accent ground mass against the tinted sky, dark contour on top.
+  hillLayer(H * 0.42, H * 0.035, pal.accent, 1, 1.7, pal.dark)
 
   // --- road geometry: the road ENTERS FROM THE LEFT BORDER (wide there,
   // under the car), crosses the centre at half width, and tapers to the
@@ -1829,20 +1856,21 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // --- occluding crest hill: the road dives behind it before the VP,
   // then the far thin segment is drawn clipped at the crest silhouette
   // so the line still visibly reaches toward the vanishing point
-  const humpCx = VP.x
-  const humpHalf = W * 0.1
+  const humpCx = W * 0.62
+  const humpHalf = W * 0.07
   const humpTopAt = (x) => {
     const tt = Math.abs(x - humpCx) / humpHalf
-    return VP.y + H * 0.055 + tt * tt * H * 0.045 + Math.sin(x * 0.05 + hillOff * 0.02) * 1.6
+    return VP.y + H * 0.03 + tt * tt * H * 0.07 + Math.sin(x * 0.05 + hillOff * 0.02) * 1.6
   }
   for (let x = humpCx - humpHalf; x < humpCx + humpHalf; x += 6) {
     const top = humpTopAt(x)
-    pxRect(ctx, x, snap3(top), 6, humpBotY - top + 3, pal.ink)
+    pxRect(ctx, x, snap3(top), 6, humpBotY - top + 3, pal.accent)
+    pxRect(ctx, x, snap3(top), 6, 2, pal.dark) // crest contour line
   }
   // near ground layer (ink, one step lighter than the road) then road
   // columns from the left border to the vanishing point; columns whose
   // centre sits below the crest silhouette are occluded by the hill.
-  hillLayer(H * 0.5, H * 0.03, pal.ink, 1, 4.2)
+  hillLayer(H * 0.5, H * 0.03, pal.accent, 1, 4.2)
   for (let x = 0; x <= VP.x; x += 4) {
     const { cy, hw } = roadPt(x)
     if (Math.abs(x - humpCx) < humpHalf && cy > humpTopAt(x) - 2) continue
@@ -1850,10 +1878,11 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       pxRect(ctx, x, cy - hw, 4, hw * 2, pal.dark)
       pxRect(ctx, x, cy - hw, 4, 2, pal.accent, 0.85)
       pxRect(ctx, x, cy + hw - 2, 4, 2, pal.accent, 0.85)
-    } else if (Math.abs(x - humpCx) >= humpHalf) {
-      // far thin stretch: ink column + solid accent centre line; it dives
-      // behind the crest hill instead of slicing through the scenery
-      pxRect(ctx, x, cy - hw, 4, hw * 2, pal.ink)
+    } else {
+      // far thin stretch: dark column + solid accent centre line; the
+      // crest occlusion above hides the middle slice, the line
+      // re-emerges beyond the crest and reaches the vanishing point.
+      pxRect(ctx, x, cy - hw, 4, hw * 2, pal.dark)
       pxRect(ctx, x, cy - 1, 4, 2, pal.accent, 0.9)
     }
     // centre dashes streaming left toward the viewer with speed
@@ -1869,7 +1898,8 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const side = driveRnd(i, 43) > 0.32 ? 1 : -1
     const spread = Math.pow(ph, 1.35)
     const vx = VP.x + side * (W * 0.03 + spread * W * 0.58)
-    const vy = VP.y + Math.pow(ph, 1.6) * H * 0.72
+    let vy = VP.y + Math.pow(ph, 1.6) * H * 0.72
+    vy = Math.max(vy, terrainTopAt(clamp(vx, 0, W), H * 0.5, H * 0.03, 4.2))
     if (vx < -20 || vx > W + 20 || vy > H + 8) continue
     // never sprout on the road itself
     if (vx >= 0 && vx <= VP.x) {
@@ -1899,8 +1929,8 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // default pane width, variant cycling while the mode runs
   const variant = Math.floor(el / (DRIVE_VARIANT_MS / 1000)) % 3
   const carRoad = roadPt(clamp(carCx, 0, VP.x))
-  const carBaseY = clamp(carRoad.cy + carRoad.hw * 0.42, H * 0.55, H * 0.97) - bounce
-  drawDriveCar(ctx, pal, variant, carCx, carBaseY, carW, tSec, bump * H * 0.045, pitchPx, speedN)
+  const carBaseY = clamp(carRoad.cy + carRoad.hw * 0.42, H * 0.55, H * 0.97) - heavePx * 0.3
+  drawDriveCar(ctx, pal, variant, carCx, carBaseY, carW, tSec, heavePx, pitchPx, speedN)
 
   // --- stepped vignette at the very bottom (tone only for grounding)
   for (let i = 0; i < 3; i++) pxRect(ctx, 0, H - 3 - i * 4, W, 3, pal.dark, 0.12 + i * 0.1)
