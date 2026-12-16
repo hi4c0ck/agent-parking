@@ -1568,125 +1568,115 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
   ctx.restore()
 }
 
-// Car as authored polygons (normalized 0..1, x: rear -> nose).
-// Fills are flat tones; facet edges are stroked dark EXCEPT segments
-// whose midpoint falls inside a later dark shape — intersections stay
-// open and the eye closes them (gestalt gaps), which also gives exact
-// dark maps for underside / rear bumper / diffuser.
-function buildDriveCarSprite(pal, variant, tiltDeg) {
-  // Reference raster (merged): authored polygon shapes drawn at BLOCK
-  // resolution (135x30 cells, scaled up ~4x6 on screen), then the NES
-  // interlace/sparsity pass punches odd rows out — geometry dissolves
-  // at intersections and the eye completes it. Merged with our palette:
-  // cream taillights/plate on an ink rear panel.
-  const COLS = 240
-  const ROWS = 90
-  const spr = document.createElement('canvas')
-  spr.width = COLS
-  spr.height = ROWS
-  const c = spr.getContext('2d')
-  c.imageSmoothingEnabled = false
-  const cols = { base: pal.accent, ink: pal.dark, cream: pal.cream }
-  const cellNoise = (x, y) => {
-    let n = (x * 374761393 + y * 668265263) ^ (x * y * 1274126177)
-    n = (n ^ (n >> 13)) * 1274126177
-    return ((n ^ (n >> 16)) >>> 0) / 4294967295
-  }
-  // [kind, data..., fill, tag?] kind p=poly e=ellipse(cx,cy,rx,ry) l=line
-  // Car redrawn from scratch (owner verdict: the previous sprite was
-  // mush): authored directly in final proportions on the 240x90 raster,
-  // rear-3/4 with the rear at left and the nose pointing right along the
-  // road. No post-transforms — proportions live in the coordinates.
-  const SH = [
-    ['p', [[0.015, 0.80], [0.015, 0.60], [0.05, 0.44], [0.14, 0.36], [0.28, 0.32], [0.62, 0.30], [0.85, 0.38], [0.985, 0.52], [0.97, 0.66], [0.80, 0.74], [0.66, 0.80], [0.30, 0.84], [0.08, 0.84]], 'base'],
-    ['p', [[0.015, 0.60], [0.05, 0.44], [0.22, 0.38], [0.22, 0.64], [0.015, 0.68]], 'ink'],
-    ['p', [[0.03, 0.70], [0.22, 0.67], [0.22, 0.82], [0.05, 0.84]], 'ink'],
-    ['p', [[0.27, 0.76], [0.72, 0.76], [0.72, 0.825], [0.27, 0.835]], 'ink'],
-    ['p', [[0.295, 0.44], [0.365, 0.42], [0.375, 0.58], [0.30, 0.60]], 'ink'],
-    ['p', [[0.295, 0.33], [0.355, 0.185], [0.47, 0.145], [0.575, 0.20], [0.63, 0.30], [0.60, 0.34], [0.40, 0.35], [0.32, 0.34]], 'base'],
-    ['p', [[0.315, 0.32], [0.365, 0.215], [0.425, 0.195], [0.415, 0.32]], 'ink'],
-    ['p', [[0.44, 0.32], [0.45, 0.20], [0.535, 0.215], [0.59, 0.285], [0.50, 0.315]], 'ink'],
-    ['p', [[0.02, 0.105], [0.26, 0.05], [0.275, 0.115], [0.035, 0.165]], 'base'],
-    ['p', [[0.035, 0.165], [0.275, 0.115], [0.275, 0.145], [0.035, 0.195]], 'ink'],
-    ['p', [[0.075, 0.185], [0.105, 0.175], [0.095, 0.335], [0.065, 0.34]], 'ink'],
-    ['p', [[0.205, 0.14], [0.235, 0.132], [0.225, 0.315], [0.195, 0.32]], 'ink'],
-    ['p', [[0.82, 0.72], [0.97, 0.64], [0.975, 0.68], [0.84, 0.76]], 'ink'],
-    ['p', [[0.03, 0.47], [0.19, 0.43], [0.19, 0.50], [0.03, 0.53]], 'cream'],
-    ['p', [[0.06, 0.55], [0.17, 0.55], [0.17, 0.615], [0.06, 0.615]], 'cream'],
-    ['p', [[0.925, 0.495], [0.972, 0.52], [0.965, 0.565], [0.92, 0.545]], 'cream'],
-    ['e', 0.10, 0.86, 0.035, 0.07, 'ink'],
-    ['e', 0.10, 0.79, 0.026, 0.052, 'base'],
-    ['e', 0.10, 0.79, 0.015, 0.03, 'ink'],
-    ['e', 0.21, 0.72, 0.055, 0.20, 'ink'],
-    ['e', 0.21, 0.73, 0.030, 0.11, 'base'],
-    ['e', 0.21, 0.73, 0.011, 0.04, 'ink'],
-    ['e', 0.80, 0.70, 0.048, 0.22, 'ink'],
-    ['e', 0.80, 0.705, 0.026, 0.12, 'base'],
-    ['e', 0.80, 0.705, 0.009, 0.042, 'ink'],
-    ['l', [[0.09, 0.72], [0.10, 0.82]]],
-    ['l', [[0.13, 0.715], [0.135, 0.825]]],
-    ['l', [[0.17, 0.71], [0.17, 0.82]]],
-    ['l', [[0.52, 0.37], [0.53, 0.76]]],
-    ['l', [[0.65, 0.35], [0.87, 0.445]]],
+  // F40 pixel model copied fully from the owner reference
+  // (f40-car-only.html, 160x66); border-connected K flood-removed as
+  // background at embed time, car pixels untouched. Palette mapping:
+  // Y=accent body, S=accent shade, K=dark, W=cream, '.'=transparent.
+  const DRIVE_CAR_MATRIX = [
+    "................................................................................................................................................................",
+    "................................................................................................................................................................",
+    "................................................................................................................................................................",
+    "................................................................................................................................................................",
+    "................................................................................................................................................................",
+    "................................................................................................................................................................",
+    "................................................................................................................................................................",
+    "................................................................................................................................................................",
+    "................................................................................................................................................................",
+    "................................................................................................................................................................",
+    "..........SSSSSS................................................................................................................................................",
+    "..........Y.....................................................................................................................................................",
+    "................................................................................................................................................................",
+    "...........S.............................................................................................................SS.....................................",
+    ".....................................................................................W..........................................................................",
+    "................................................................................................................................................................",
+    "..................S...............................................................................................W.............................................",
+    ".........................................................................................KKKKKKKK...............................................................",
+    ".........................................................YS...............................KKKKKKKKKK............................................................",
+    ".....................................................SYS...................................KKKKKKKKK...K.................W......................................",
+    ".......K.........................................KKYS......................................KKKKKKKK....K..................S.....................................",
+    ".......K.........................................SS................SSSSSS..................WKKKKKK.....K....SS...YYYYYYS........................................",
+    "............................................K.....................SSSSS.....................KKKKK......K...SSSS...YYYYYYYS....K.................................",
+    "......K.....................................S..................SSSSSSS.......................KKK.......K.....SS...SYYYYYYYS.....................................",
+    "......K........................................................S..............................K........K.......S...SSSSSSSY.....................................",
+    "..................K...........................................................................K........K............SSSSSSSSS.....K.............................",
+    "...............................................................................................K.......K.............SSSSSSSS.S...YK............................",
+    ".....K...........................................................................................KK..................SSSSSSSSS..S..Y......K.....K...............",
+    ".....K...................................................................................................W.............SSSSSSSS.S..........K...K................",
+    "..............................................................................................................WW.............SSS.S...S.....K...K................",
+    "........................................................................................................................................KK.K....................",
+    "....K...KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK.........................................W....................KK...............",
+    "....K..KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK......................................KKK................K..W....KK...........",
+    "....K..KKKKYYKKKKKSSKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKSKKKKKKKKYSKKKK.......K.K..K.........................KKKKKK............KKKK..................",
+    "....K..KKKKSSSKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKSSSSKKKKK......K.K..K..............KK.........K.....KKKKKKK.......KKK.................",
+    "........KYYYYYSKSSSSSSKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKSSSSSSKKKKYYYYYYKKK......KKSK.K............KKKKK........K...................KKK..W..............",
+    "......KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKSSKKK......KKKK.K..........KKKKKKKKK...........................KKK.W...KKK........",
+    "......KKKYYWWYYKSSSSSSKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKSSSSSKKKKYYWWWYYKKK......KKSK.K..........KKKKKKKKK........K...................KK....KKKKK.......",
+    "......KSKKKSSSKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKSSSSSSSKKK......KKSK.KK........KKKKKKKKKKK......K....................KK....KKKKK.......",
+    "...K..KSKKYYYYKKKSSSSKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKSSSSSKKKKYYYYYSKKK......KKYK.KK.......KKKKSKKKKKKKK......K...................KK...KKKKKKK......",
+    "...KK.KKKKKSKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKSSSKKKKKKYYYKKKKK.......KYKK.K.......KKKSKKKKKKKKK..........................KK...KKKKKKK......",
+    "......KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK.......KSKK.K............................K...................................",
+    ".......KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK.......KKKK.KK......................................................Y........",
+    "............................................KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK.......KK.K.KK..............Y................................................",
+    "................................................................................................................................................................",
+    "................................................................................................................................................YY..............",
+    "..........................................................................................................................WWW...................Y....Y..Y.......",
+    "................................................................................................................................................Y..Y....Y.......",
+    ".................................................................................................................Y......KK......................Y..Y..Y.Y.......",
+    "............................................................................................................Y....Y......KKK.....................Y..Y..Y.Y.......",
+    "........KKKKKK...........................................................................................YYY............KKKKK...................Y..Y....Y.......",
+    "........KKSSKK...........................................................KKKKKKK............................Y...........K......................YY..Y....Y.......",
+    "........KKKKKK...........................................................KSSKKKK.........................Y..............K.K....................YY..YYY..........",
+    "........KKKKKK...........................................................KKSKKKK.............................Y..........K.....K................YY.....Y.........",
+    ".YYY.YYYYYYYYYY..................Y...............Y....................YYSKKKKKKKYYYYYY.YYYYYYYYYYYYY.........Y........YYKWYYYYYYSSKKKKSSSYYYYYYYY.....YY....Y...",
+    ".YYY.YYYYYYYYY...................Y.....................................YYYYYYYYYYYYYYY.YYYYYYYYYYYYY..................YYYYYYSSSKKKYYYYYYYYYYYYYY.....Y..........",
+    ".YYY.YYYYYYYYY..........................................................YYYYYYYYYYYYYY.YYYYYYYYYYYYY.....Y..Y..Y......YSYYYYYYYYYYYYYYYYYYYYYYYY......Y.........",
+    ".YYY...............................YYYYYYYYYYYYY........................YYYYYYYYYYYYYY..YYYYYYYYYYY......Y.YY.YY.Y....YYYYYYYYYYYYYYYYYYYYY..........Y..........",
+    ".........................................................................................YYYYYYYYYY.......YYY..Y.Y....YYYYYYYYYYYYYYYY..........................",
+    "..............................................................................................YYYYY......Y..Y..Y.Y....YYYYYYYYYY................................",
+    "...............................................................................................YYYY.........Y.Y.......YYYY......................................",
+    "..............................................................................................................Y.Y.....Y.........................................",
+    "...........................................................................................................Y.YY.Y...............................................",
+    "............................................................................................................YYSY................................................",
+    "...........................................................................................................Y..Y.................................................",
+    ".............................................................................................................Y.................................................."
   ]
-  // Untilt: reference car sits on a diagonal axis (its road is diagonal);
-  // our road is level, so rotate authored points by -13deg in pixel
-  // space. Ellipse centers move, radii stay — wheels remain upright.
-  const UNTILT = (((tiltDeg === undefined ? 0 : tiltDeg)) * Math.PI) / 180
-  const pcx = 0.48 * COLS
-  const pcy = 0.55 * ROWS
-  const rotPt = (x, y) => {
-    const dx = x * COLS - pcx
-    const dy = y * ROWS - pcy
-    const ca = Math.cos(UNTILT)
-    const sa = Math.sin(UNTILT)
-    return [(pcx + dx * ca - dy * sa) / COLS, (pcy + dx * sa + dy * ca) / ROWS]
-  }
-  for (const sh of SH) {
-    if (sh[0] === 'e') {
-      const [nx, ny] = rotPt(sh[1], sh[2])
-      sh[1] = nx
-      sh[2] = ny
-    } else {
-      sh[1] = sh[1].map(([x, y]) => rotPt(x, y))
+  // Wheel contact points from the model's lower fragments:
+  // rear fragment x70-85 bottom row57, front fragment x118-145 bottom row61.
+  const DRIVE_CAR_WHEELS = [
+    { u: 0.484, vBot: 0.879 },
+    { u: 0.822, vBot: 0.939 },
+  ]
+  function buildDriveCarSprite(pal, variant, tiltDeg) {
+    const ROWS = DRIVE_CAR_MATRIX.length
+    const COLS = DRIVE_CAR_MATRIX[0].length
+    const spr = document.createElement('canvas')
+    spr.width = COLS
+    spr.height = ROWS
+    const c = spr.getContext('2d')
+    const img = c.createImageData(COLS, ROWS)
+    const rgb = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)]
+    const acc = rgb(pal.accent)
+    const dk = rgb(pal.dark)
+    const cr = rgb(pal.cream)
+    const shd = acc.map((v, i) => Math.round(v * 0.55 + dk[i] * 0.45))
+    const LUT = { Y: acc, S: shd, K: dk, W: cr }
+    const d = img.data
+    for (let y = 0; y < ROWS; y++) {
+      const row = DRIVE_CAR_MATRIX[y]
+      for (let x = 0; x < COLS; x++) {
+        const col = LUT[row[x]]
+        if (!col) continue
+        const i = (y * COLS + x) * 4
+        d[i] = col[0]
+        d[i + 1] = col[1]
+        d[i + 2] = col[2]
+        d[i + 3] = 255
+      }
     }
+    c.putImageData(img, 0, 0)
+    spr.__wheels = DRIVE_CAR_WHEELS
+    return spr
   }
-  // Wheel contact metadata: hub u + tyre-bottom v of the two ground
-  // wheels (finder keys on authored ry; radii survive the rotation).
-  const wheelEllipse = (ry) => SH.find((sh) => sh[0] === 'e' && Math.abs(sh[4] - ry) < 0.01)
-  const frontWheel0 = wheelEllipse(0.22)
-  const rearWheel0 = wheelEllipse(0.20)
-  spr.__wheels = [rearWheel0, frontWheel0]
-    .filter(Boolean)
-    .map((sh) => ({ u: sh[1], vBot: sh[2] + sh[4] }))
-    .sort((a, b) => a.u - b.u)
-  const pathOf = (sh) => {
-    c.beginPath()
-    if (sh[0] === 'e') {
-      c.ellipse(sh[1] * COLS, sh[2] * ROWS, sh[3] * COLS, sh[4] * ROWS, 0, 0, Math.PI * 2)
-    } else {
-      sh[1].forEach(([x, y], i) => (i ? c.lineTo(x * COLS, y * ROWS) : c.moveTo(x * COLS, y * ROWS)))
-      if (sh[0] === 'p') c.closePath()
-    }
-  }
-  c.lineWidth = 1
-  c.strokeStyle = pal.dark
-  const isDetail = (sh) => sh[0] === 'e' || sh[0] === 'l' || sh[2] === 'cream'
-  const drawOne = (sh) => {
-    pathOf(sh)
-    if (sh[0] !== 'l') {
-      c.fillStyle = cols[sh[0] === 'e' ? sh[5] : sh[2]]
-      c.fill()
-    }
-    c.stroke() // clean solid 1-cell perimeter (NES), no dash noise
-  }
-  for (const sh of SH) if (!isDetail(sh)) drawOne(sh)
-  // clean flat fills: shadow lives in the ink underside shape only (no dither dirt)
-  // details on top, crisp: wheels, exhaust, lights, plate, facet lines
-  for (const sh of SH) if (isDetail(sh)) drawOne(sh)
-  return spr
-}
-
 function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx, speedN, tiltDeg, groundAtX) {
   const spr = buildDriveCarSprite(pal, variant, tiltDeg)
   const scale = carW / spr.width
@@ -1700,7 +1690,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   // v~0.65 of the sprite). Anchor instead on the tyre-contact line
   // through both wheel bottoms (sprite metadata) mapped onto the
   // road surface line through the same screen x positions.
-  const wheels = spr.__wheels && spr.__wheels.length === 2 ? spr.__wheels : [{ u: 0.21, vBot: 0.92 }, { u: 0.8, vBot: 0.92 }]
+  const wheels = spr.__wheels && spr.__wheels.length === 2 ? spr.__wheels : [{ u: 0.484, vBot: 0.879 }, { u: 0.822, vBot: 0.939 }]
   const rearW = wheels[0]
   const frontW = wheels[1]
   const gRear = groundAtX ? groundAtX(left + rearW.u * carW) : baseY
