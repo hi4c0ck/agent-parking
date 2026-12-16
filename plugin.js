@@ -1710,10 +1710,9 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   // never matched the transformed wheel positions, so the wheels
   // themselves were being bounced off the ground).
   const wheelMask = (u) => clamp(Math.min(Math.abs(u - rearW.u), Math.abs(u - frontW.u)) / 0.14, 0, 1)
-  const squash = clamp(1 + pitchPx * 0.009, 0.93, 1.07)
-  const destH = carH * squash
+  const destH = carH // no squash/bulge: pixel matrix stays rigid (old polygon-era distortions removed)
   const springDyAt = (u) => {
-    let dy = (bumpPx * (0.3 + 0.7 * (1 - u) * (1 - u)) - pitchPx * (u - 0.4)) * 0.22
+    let dy = (bumpPx * (0.3 + 0.7 * (1 - u) * (1 - u)) - pitchPx * (u - 0.4)) * 0.07
     dy *= 0.12 + 0.88 * wheelMask(u)
     return Math.round(dy)
   }
@@ -1725,8 +1724,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     const u = (sx + stw / 2) / spr.width
     const { cv, gy } = contactAt(u)
     const dy = springDyAt(u)
-    const bulge = (1 + 0.1 * Math.exp(-Math.pow(u - 0.3, 2) / 0.045)) * (1 + bumpPx * 0.0035)
-    const dh = destH * bulge
+    const dh = destH
     ctx.drawImage(spr, sx, 0, stw, spr.height, Math.round(left + sx * scale), Math.round(gy + dy - cv * dh), Math.ceil(stw * scale) + 1, dh)
   }
   ctx.restore()
@@ -1988,7 +1986,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const roadXAt = (z) => 5.0 * Math.sin(z * 0.0085 + 0.4) + 2.2 * Math.sin(z * 0.021 + 2.1)
   const camZ = speedPhase * 6.5
   const carZ = camZ + 5.4
-  const carLatOff = 0.55 + lane * 0.4
+  const carLatOff = 1.9 + lane * 0.35 // right lane (owner): centre dashes stay left of the car
   const carXW = roadXAt(carZ) + carLatOff
   const FOCAL = H * 3.4
   const camX = carXW + (VP.x - W * 0.26) * 5.4 / FOCAL // camera right-behind: car lands left-of-frame, rear protrudes
@@ -2142,10 +2140,9 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const variant = Math.floor(el / (DRIVE_VARIANT_MS / 1000)) % 3
   const carGroundP = project(carXW, roadYAt(carZ), carZ)
   const carScale = carGroundP ? carGroundP.s : FOCAL / 5.4
-  const carW = clamp(3.15 * carScale * 1.06, 260, W * 0.92)
+  const carW = clamp(2.55 * carScale * 1.06, 260, W * 0.92)
   const carCx = carGroundP ? carGroundP.x : W * 0.3
   const roadPitchDeg = Math.atan((roadYAt(carZ + 3.2) - roadYAt(carZ - 3.2)) / 6.4) * (180 / Math.PI)
-  const carTiltDeg = clamp(-roadPitchDeg * 1.6, -14, 14)
   const carBaseY = clamp(carGroundP ? carGroundP.y : H * 0.8, H * 0.55, H * 1.05) - heavePx * 0.12
   const groundAtX = (x) => {
     // sprite u -> world z along the car (u 0.5 = car centre): the wheel
@@ -2155,7 +2152,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const P = project(roadXAt(z) + carLatOff, roadYAt(z), z)
     return P ? P.y : carBaseY
   }
-  drawDriveCar(ctx, pal, variant, carCx, carBaseY, carW, tSec, heavePx, pitchPx, speedN, carTiltDeg, groundAtX)
+  drawDriveCar(ctx, pal, variant, carCx, carBaseY, carW, tSec, heavePx, pitchPx, speedN, 0, groundAtX)
   for (const t of tufts) if (t.afterCar) t.draw(true)
   // --- sparse echo dashes dissolving the right field (reference texture)
   for (let ey = 12; ey < H - 8; ey += 9) {
