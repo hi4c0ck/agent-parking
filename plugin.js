@@ -1465,16 +1465,15 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
   ctx.save()
   if (alpha !== undefined) ctx.globalAlpha *= alpha
   ctx.fillStyle = col
-  ctx.fillRect(Math.round(x), Math.round(y), Math.max(1, Math.round(w)), Math.max(1, Math.round(h)))
+  // everything rasterizes onto the 4x6 block grid (reference raster)
+  const bx = Math.round(x / 4) * 4
+  const by = Math.round(y / 6) * 6
+  const bw = Math.max(4, Math.round(w / 4) * 4)
+  const bh = Math.max(6, Math.round(h / 6) * 6)
+  ctx.fillRect(bx, by, bw, bh)
   ctx.restore()
 }
 
-// Rear three-quarter view (from behind-right, slightly below): rear face
-// with wrap taillights + plate on the left third, cabin pushed right,
-// long side panel running to the nose at right, big wing over the rear
-// deck at far left. Chars: k dark contour, K near-black underside/bumper,
-// a flat accent body, d dark shadow panel, g dark glass, s cream shine,
-// l cream light/plate, t tyre, r rim.
 // Car as authored polygons (normalized 0..1, x: rear -> nose).
 // Fills are flat tones; facet edges are stroked dark EXCEPT segments
 // whose midpoint falls inside a later dark shape — intersections stay
@@ -1491,7 +1490,7 @@ function buildDriveCarSprite(pal, variant) {
   const cols = { base: pal.accent, dark: pal.dark, ink: pal.ink, cream: pal.cream }
   const P = (pts, fill, edge = true) => ({ t: 'p', pts, fill, edge })
   const E = (cx, cy, rx, ry, fill, edge = true) => ({ t: 'e', cx, cy, rx, ry, fill, edge })
-  const SEG = (pts, col = 'dark', w = 2.2) => ({ t: 's', pts, col, w })
+  const SEG = (pts, col = 'dark', w = 1.4) => ({ t: 's', pts, col, w })
   const S = []
   if (variant === 1) {
     // ducktail lip over the rear deck
@@ -1546,12 +1545,9 @@ function buildDriveCarSprite(pal, variant) {
   // facet segments (gap rule applies vs dark shapes above)
   S.push(SEG([[0.452, 0.215], [0.46, 0.385]]))
   S.push(SEG([[0.578, 0.42], [0.575, 0.705]]))
-  S.push(SEG([[0.735, 0.44], [0.725, 0.69]]))
-  S.push(SEG([[0.42, 0.565], [0.492, 0.585]], 'base', 2))
-  S.push(SEG([[0.425, 0.615], [0.49, 0.63]], 'base', 2))
-  S.push(SEG([[0.13, 0.755], [0.125, 0.835]], 'base', 3))
-  S.push(SEG([[0.19, 0.755], [0.185, 0.835]], 'base', 3))
-  S.push(SEG([[0.25, 0.755], [0.245, 0.835]], 'base', 3))
+  S.push(SEG([[0.13, 0.755], [0.125, 0.835]], 'base', 2))
+  S.push(SEG([[0.19, 0.755], [0.185, 0.835]], 'base', 2))
+  S.push(SEG([[0.25, 0.755], [0.245, 0.835]], 'base', 2))
   const X = (u) => u * W2
   const Y = (v) => v * H2
   const inPoly = (pt, poly) => {
@@ -1590,7 +1586,7 @@ function buildDriveCarSprite(pal, variant) {
     return false
   }
   c.strokeStyle = pal.dark
-  c.lineWidth = 2.2
+  c.lineWidth = 1.4
   S.forEach((sh, idx) => {
     if (sh.t === 's') {
       c.strokeStyle = cols[sh.col]
@@ -1607,7 +1603,7 @@ function buildDriveCarSprite(pal, variant) {
       }
       c.stroke()
       c.strokeStyle = pal.dark
-      c.lineWidth = 2.2
+      c.lineWidth = 1.4
       return
     }
     if (!sh.edge) return
@@ -1638,7 +1634,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   const left = cx - carW / 2
   ctx.save()
   ctx.imageSmoothingEnabled = false
-  const strip = 6
+  const strip = Math.max(2, Math.round(4 / Math.max(0.5, scale)))
   // Springs live at the wheels: strips near a wheel hub barely move,
   // bodywork between/above them compresses — blocky 2px-quantised dy.
   const wheelMask = (u) => clamp(Math.min(Math.abs(u - 0.19), Math.abs(u - 0.79)) / 0.16, 0, 1)
@@ -1648,8 +1644,9 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     const u = sx / spr.width
     let dy = bumpPx * (0.3 + 0.7 * (1 - u) * (1 - u)) - pitchPx * (u - 0.4)
     dy *= 0.25 + 0.75 * wheelMask(u)
-    dy = Math.round(dy / 2) * 2
-    const bulge = 1 + 0.09 * Math.exp(-Math.pow(u - 0.28, 2) / 0.06)
+    dy += carH * 0.055 * (1 - u) * (1 - u) // fisheye sag: rear sits lower
+    dy = Math.round(dy / 6) * 6 // block-quantised deformation
+    const bulge = 1 + 0.16 * Math.exp(-Math.pow(u - 0.3, 2) / 0.045)
     const dh = destH * bulge
     ctx.drawImage(spr, sx, 0, strip, spr.height, Math.round(left + sx * scale), Math.round(baseY - dh + dy), Math.ceil(strip * scale) + 1, dh)
   }
@@ -1879,22 +1876,29 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // vegetation grounding — the invisible geometry behind the scene.
   const terrainTopAt = (x, baseY, amp, seedOff) =>
     baseY + Math.sin((x + hillOff) * 0.006 + seedOff) * amp + Math.sin((x + hillOff * 0.6) * 0.017 + seedOff * 2) * amp * 0.45
-  const hillLayer = (baseY, amp, col, alpha, seedOff, edgeCol) => {
+  const hillLayer = (baseY, amp, col, alpha, seedOff, edgeCol, topMod) => {
     for (let x = 0; x < W; x += 6) {
-      const top = terrainTopAt(x, baseY, amp, seedOff)
+      const rawTop = terrainTopAt(x, baseY, amp, seedOff)
+      const top = topMod ? topMod(x, rawTop) : rawTop
       pxRect(ctx, x, snap3(top), 6, H - top + 3, col, alpha)
       if (edgeCol) pxRect(ctx, x, snap3(top), 6, 2, edgeCol, alpha * 0.9)
     }
   }
   // Far hill = accent ground mass against the tinted sky, dark contour on top.
-  hillLayer(H * 0.42, H * 0.035, pal.accent, 1, 1.7, pal.dark)
+  hillLayer(H * 0.42, H * 0.035, pal.accent, 1, 1.7, pal.dark, (x, top) => {
+    // horizon shelf at the vanishing point: distant terrain rises to
+    // meet the road end, so the far segment lands ON the ground
+    const d = Math.abs(x - VP.x) / (W * 0.13)
+    if (d >= 1) return top
+    return Math.min(top, VP.y + 2 + d * d * H * 0.07)
+  })
 
   // --- road geometry: the road ENTERS FROM THE LEFT BORDER (wide there,
   // under the car), crosses the centre at half width, and tapers to the
   // vanishing point (3/4 W, 1/3 H). Drawn as vertical stepped columns;
   // a crest hill occludes a short stretch just before the VP while the
   // thin line still reaches it.
-  const carW = clamp(Math.min(W * 0.58, H * 2.2), 220, 700)
+  const carW = clamp(Math.min(W * 0.66, H * 2.6), 240, 760)
   const carCx = carW / 2 + carW * 0.01 + lane * W * 0.018 + surge * W * 0.02
   const roadPt = (x) => {
     const uAll = clamp(x / Math.max(1, VP.x), 0, 1)
@@ -1902,7 +1906,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     let cy
     if (x < W * 0.5) {
       const u = clamp(x / Math.max(1, W * 0.5), 0, 1)
-      cy = H * 0.75 + (H * 0.5 - H * 0.75) * smoothstep(0, 1, u)
+      cy = H * 0.82 + (H * 0.5 - H * 0.82) * smoothstep(0, 1, u)
     } else {
       const u = clamp((x - W * 0.5) / Math.max(1, W * 0.25), 0, 1)
       cy = H * 0.5 + (VP.y - H * 0.5) * smoothstep(0, 1, u)
@@ -2035,7 +2039,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // default pane width, variant cycling while the mode runs
   const variant = Math.floor(el / (DRIVE_VARIANT_MS / 1000)) % 3
   const carRoad = roadPt(clamp(carCx, 0, VP.x))
-  const carBaseY = clamp(carRoad.cy + carRoad.hw * 0.42, H * 0.55, H * 0.97) - heavePx * 0.3
+  const carBaseY = clamp(carRoad.cy + carRoad.hw * 0.42, H * 0.60, H * 1.0) - heavePx * 0.3
   drawDriveCar(ctx, pal, variant, carCx, carBaseY, carW, tSec, heavePx, pitchPx, speedN)
 
   // --- stepped vignette at the very bottom (tone only for grounding)
