@@ -1093,7 +1093,7 @@ function drawCritter(ctx, c, tNow) {
 }
 
 
-function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, creatures, fades, popup, hoverBtn, backendDown, plateFalls) {
+function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, creatures, fades, popup, hoverBtn, backendDown, plateFalls, driveUi) {
   const mono = theme.mono
   const activeSlots = slots.filter((s) => s.state === 'active')
   const totalMem = activeSlots.reduce((sum, s) => sum + (s.memMB || 0), 0)
@@ -1132,8 +1132,48 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
   chip('ON', activeSlots.length + '/' + slots.length)
   const btnIdle = drawButton(ctx, W - PAD - 104, 4, 104, 'PARK IDLE >24H', theme)
   const btnAdd = drawButton(ctx, W - PAD - 104 - 56, 4, 50, '+ CUR', theme)
+  // DRIVE button: pixel spoiler-car glyph; the dot at its left is a radio
+  // toggle for the drive palette source — filled dark-goldenrod yellow by
+  // default (art-deco gold palette on), profile paint when toggled off.
+  const driveUiX = driveUi || { palette: 'gold', profileId: 'default' }
+  const driveBtnW = 76
+  const driveBtnX = W - PAD - 104 - 56 - 6 - driveBtnW
+  const btnDrive = drawButton(ctx, driveBtnX, 4, driveBtnW, '', theme)
+  const radioRect = { x: driveBtnX + 2, y: 4, w: 16, h: 16 }
+  const radioCx = driveBtnX + 10
+  const radioCy = 12
+  const radioCol = driveUiX.palette === 'gold' ? '#D4AF37' : paintFor(driveUiX.profileId || 'default')
+  ctx.save()
+  ctx.strokeStyle = radioCol
+  ctx.lineWidth = 1.4
+  ctx.beginPath()
+  ctx.arc(radioCx, radioCy, 4.6, 0, Math.PI * 2)
+  ctx.stroke()
+  ctx.fillStyle = radioCol
+  ctx.beginPath()
+  ctx.arc(radioCx, radioCy, 2.7, 0, Math.PI * 2)
+  ctx.fill()
+  // tiny side-view spoiler car glyph (rear wing left, nose right)
+  const gx = driveBtnX + 22
+  ctx.fillStyle = theme.sec
+  ctx.fillRect(gx, 8, 3, 2)
+  ctx.fillRect(gx + 1, 10, 2, 3)
+  ctx.fillRect(gx + 6, 10, 7, 2)
+  ctx.fillRect(gx, 12, 20, 3)
+  ctx.fillRect(gx + 17, 13, 3, 2)
+  ctx.fillStyle = theme.quat
+  ctx.fillRect(gx + 3, 15, 3, 3)
+  ctx.fillRect(gx + 14, 15, 3, 3)
+  ctx.font = '700 7px ' + mono
+  ctx.fillStyle = theme.sec
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'middle'
+  ctx.fillText('DRIVE', driveBtnX + 46, 12.5)
+  ctx.restore()
   if (hitOut) {
-    hitOut.buttons.push({ id: 'parkIdle', rect: btnIdle }, { id: 'addCur', rect: btnAdd })
+    // radio rect first: handleClick takes the first hit, so the palette
+    // toggle wins inside its sub-rect, the rest of the button drives.
+    hitOut.buttons.push({ id: 'drivePalette', rect: radioRect }, { id: 'drive', rect: btnDrive }, { id: 'parkIdle', rect: btnIdle }, { id: 'addCur', rect: btnAdd })
   }
   ctx.restore()
 
@@ -1367,6 +1407,470 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
 
 }
 
+// ================= DRIVE MODE =================
+// Full-window monochrome 8-bit scene replacing the whole lot (header too):
+// a spoiler car pinned to the left edge races toward an unreachable
+// vanishing point (3/4 width, 1/3 height) while background scenes cycle
+// (city / synthwave sun / forest / clouds+aurora). Everything is derived
+// from ONE accent ramped toward black — content reads by contour, tones
+// only posterised bands. Default palette is the art-deco dark-goldenrod
+// set (#D4AF37 accent on #0F172A ink); the header radio dot toggles it
+// off onto the current profile's paint. Only exit: the small down-arrow
+// in the top-right corner (driveExitRect).
+const DRIVE_STORAGE_KEY = 'drive.v1'
+const DRIVE_SCENE_MS = 16000
+const DRIVE_VARIANT_MS = 20000
+const DRIVE_GOLD = { accent: '#D4AF37', deep: '#B8860B', ink: '#0F172A', slate: '#1E293B', cream: '#F8F1E1', pale: '#E8C96A', dark: '#070B14' }
+
+function hexShade(hex, f) {
+  const n = parseInt(hex.slice(1), 16)
+  let r = (n >> 16) & 255
+  let g = (n >> 8) & 255
+  let b = n & 255
+  if (f <= 1) {
+    r = Math.round(r * f); g = Math.round(g * f); b = Math.round(b * f)
+  } else {
+    const t = Math.min(1, f - 1)
+    r = Math.round(r + (255 - r) * t); g = Math.round(g + (255 - g) * t); b = Math.round(b + (255 - b) * t)
+  }
+  return '#' + ((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1)
+}
+
+function drivePaletteFor(mode, profileId) {
+  if (mode === 'gold') return { ...DRIVE_GOLD }
+  const base = paintFor(profileId || 'default')
+  return {
+    accent: hexShade(base, 1.18),
+    deep: hexShade(base, 0.72),
+    ink: mixHex('#05070c', base, 0.3),
+    slate: mixHex('#0d1017', base, 0.45),
+    cream: mixHex(base, '#ffffff', 0.9),
+    pale: mixHex(base, '#ffffff', 0.45),
+    dark: mixHex('#030406', base, 0.2),
+  }
+}
+
+const driveExitRect = (W) => ({ x: W - 28, y: 6, w: 22, h: 18 })
+const driveRnd = (i, k) => {
+  const x = Math.sin(i * 127.1 + k * 311.7) * 43758.5453
+  return x - Math.floor(x)
+}
+const fract = (v) => v - Math.floor(v)
+const snap3 = (v) => Math.round(v / 3) * 3
+
+function pxRect(ctx, x, y, w, h, col, alpha) {
+  ctx.save()
+  if (alpha !== undefined) ctx.globalAlpha *= alpha
+  ctx.fillStyle = col
+  ctx.fillRect(Math.round(x), Math.round(y), Math.max(1, Math.round(w)), Math.max(1, Math.round(h)))
+  ctx.restore()
+}
+
+// Side-view spoiler car, stepped pixel map (52x20, nose = right, rear wing
+// at left). k ink outline, K near-black underside, d deep paint, m mid
+// paint, a accent, p pale highlight, g glass, s glass shine, t tyre,
+// r rim, l head/taillight. Variants differ in the wing (big / ducktail /
+// roof-box) and are cycled by elapsed drive time.
+const DRIVE_CAR_MAP = [
+  '...k....k...........................................',
+  '.kaaaaaaaak.........................................',
+  '...k....k.............kkkkkkkk......................',
+  '.......kk........kppppppppk.......................',
+  '.......kk.......kgggsgggggggggk....................',
+  '.......k........kggssgggggggggk...................',
+  '......kkk......kggsgggggggggggggggk.................',
+  '.....kkkkkk...kkddddddddddddddkk....................',
+  '.....kkkkkkkkkmmmmmmmmmmmmmmmmmmmmmmmmmmkkkkk.........',
+  '..llkk.kmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmllllk......',
+  '..kkkkkddmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmkkkkkk.',
+  '....kddggggkmmmkmmmmmmkmmmmmmmmmmmmmmmmmdddkkkkkkkkkk',
+  '....kddddddddkmmmmmmmmmmmmmmmmmmmmmmmmmmmdddkkkkkkkk',
+  '.....kppppppppppppppppppppppppppppppppppkkkkkkkkkkk',
+  '......KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKkk',
+  '.......tttt........KKKKKKKKKK........tttttt.........',
+  '......tttttt.......KKKKKKKK........tttttttt.........',
+  '......ttrrtt.......kkkkkkkk........ttrrttttt........',
+  '......ttrrtt......................ttrrtttt.........',
+  '.......tttt........................tttttt..........',
+]
+
+const driveSpriteCache = new Map()
+function driveCarSprite(pal, variant) {
+  const key = pal.accent + '|' + pal.ink + '|' + variant
+  let spr = driveSpriteCache.get(key)
+  if (spr) return spr
+  spr = document.createElement('canvas')
+  spr.width = 104
+  spr.height = 40
+  const sctx = spr.getContext('2d')
+  if (sctx) {
+    const colOf = {
+      k: pal.deep, K: pal.dark, d: pal.deep, m: mixHex(pal.accent, pal.deep, 0.45),
+      a: pal.accent, p: pal.pale, c: pal.cream, g: pal.dark, s: pal.cream,
+      t: '#07090c', r: pal.accent, l: pal.cream,
+    }
+    DRIVE_CAR_MAP.forEach((row, r) => {
+      if (variant === 1 && r < 2) return // ducktail: no wing
+      if (variant === 2 && r < 2) return // roof-box variant: wing redrawn lower
+      for (let c = 0; c < row.length; c++) {
+        const ch = row[c]
+        if (ch === '.' || !colOf[ch]) continue
+        sctx.fillStyle = colOf[ch]
+        sctx.fillRect(c * 2, r * 2, 2, 2)
+      }
+    })
+    if (variant === 1) {
+      // ducktail: clear the wing supports from the map, lip on rear deck
+      sctx.clearRect(5 * 2, 2 * 2, 6 * 2, 5 * 2)
+      sctx.fillStyle = pal.accent
+      sctx.fillRect(4 * 2, 6 * 2, 10 * 2, 2)
+      sctx.fillStyle = pal.ink
+      sctx.fillRect(3 * 2, 7 * 2, 12 * 2, 2)
+    }
+    if (variant === 2) {
+      // smaller lower wing + pale roof box
+      sctx.fillStyle = pal.ink
+      sctx.fillRect(3 * 2, 3 * 2, 2, 4)
+      sctx.fillStyle = pal.accent
+      sctx.fillRect(1 * 2, 2 * 2, 8 * 2, 2)
+      sctx.fillStyle = pal.pale
+      sctx.fillRect(20 * 2, 2 * 2, 7 * 2, 2)
+    }
+  }
+  driveSpriteCache.set(key, spr)
+  return spr
+}
+
+// Car drawn in vertical strips with a per-strip dy wave — the stepped
+// contour makes block shifting read as body flex; the rear strip lifts
+// most on bumps (inertia wave travelling forward), nose stays steadier.
+function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx, speedN) {
+  const spr = driveCarSprite(pal, variant)
+  const scale = carW / spr.width
+  const carH = spr.height * scale
+  const left = cx - carW / 2
+  // ground shadow on the road
+  ctx.save()
+  ctx.fillStyle = pal.dark
+  ctx.globalAlpha = 0.55
+  ctx.beginPath()
+  ctx.ellipse(cx, baseY + 3, carW * 0.46, Math.max(3, carH * 0.09), 0, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.restore()
+  // exhaust puffs trailing off the rear (left), faster with speed
+  for (let i = 0; i < 3; i++) {
+    const ph = fract(tSec * (0.7 + speedN * 0.5) + i / 3)
+    const sz = (3 + ph * 9) * (carH / 120 + 0.4)
+    pxRect(ctx, left - ph * carW * 0.16 - sz / 2, baseY - carH * 0.24 + ph * carH * 0.12, sz, sz * 0.7, i ? pal.slate : pal.deep, (1 - ph) * 0.5 * speedN)
+  }
+  ctx.save()
+  ctx.imageSmoothingEnabled = false
+  const strip = 6
+  for (let sx = 0; sx < spr.width; sx += strip) {
+    const u = sx / spr.width
+    let dy = Math.sin(u * 9 - tSec * 11) * 1.1 + Math.sin(u * 17 - tSec * 23) * 0.5
+    dy *= carH / 110 + 0.3
+    dy -= bumpPx * (1 - u) * (1 - u) // rear kicks up, wave dies toward nose
+    dy += pitchPx * (u - 0.5)
+    ctx.drawImage(spr, sx, 0, strip, spr.height, Math.round(left + sx * scale), Math.round(baseY - carH + dy), Math.ceil(strip * scale) + 1, carH)
+  }
+  ctx.restore()
+  return carH
+}
+
+function drawDriveScene(ctx, W, H, pal, sceneIdx, tSec, alpha) {
+  ctx.save()
+  ctx.globalAlpha *= alpha
+  const horizonY = H * 0.46
+  if (sceneIdx === 0) {
+    // CITY: angular towers, big diagonal comic shadows, lit windows
+    let bx = -10
+    let bi = 0
+    while (bx < W + 10) {
+      const bw = 22 + driveRnd(bi, 1) * 34
+      const bh = H * (0.16 + driveRnd(bi, 2) * 0.3)
+      const by = horizonY - bh
+      const col = driveRnd(bi, 3) > 0.5 ? pal.ink : pal.slate
+      pxRect(ctx, bx, by, bw, bh, col)
+      // big diagonal shadow across the face (black-cloak comic style)
+      ctx.fillStyle = pal.dark
+      ctx.globalAlpha *= 0.75
+      ctx.beginPath()
+      ctx.moveTo(bx, by + bh * 0.25)
+      ctx.lineTo(bx + bw * 0.7, by)
+      ctx.lineTo(bx + bw, by + bh * 0.55)
+      ctx.lineTo(bx + bw * 0.3, by + bh)
+      ctx.lineTo(bx, by + bh)
+      ctx.closePath()
+      ctx.fill()
+      ctx.globalAlpha /= 0.75
+      // antenna spikes on some towers
+      if (driveRnd(bi, 4) > 0.6) {
+        pxRect(ctx, bx + bw * 0.4, by - H * 0.07, 2, H * 0.07, pal.ink)
+        pxRect(ctx, bx + bw * 0.4 - 1, by - H * 0.07, 4, 2, pal.accent, 0.8)
+      }
+      // window grid, deterministic flicker by time bucket
+      const bucket = Math.floor(tSec / 4)
+      for (let wy = by + 6; wy < horizonY - 5; wy += 7) {
+        for (let wx = bx + 4; wx < bx + bw - 4; wx += 6) {
+          if (driveRnd(bi * 31 + wx, wy + bucket * 7) > 0.82) pxRect(ctx, wx, wy, 3, 3, pal.cream, 0.85)
+        }
+      }
+      bx += bw + 3 + driveRnd(bi, 5) * 8
+      bi++
+    }
+  } else if (sceneIdx === 1) {
+    // SUN: synthwave striped disc, nearly static (slow rise/set breath)
+    const cx = W * 0.66
+    const r = H * 0.17
+    const cy = horizonY - r * 1.08 + Math.sin(tSec * 0.05) * r * 0.35
+    ctx.fillStyle = pal.accent
+    ctx.globalAlpha *= 0.14
+    ctx.beginPath()
+    ctx.arc(cx, cy, r * 1.5, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.globalAlpha /= 0.14
+    for (let yy = Math.floor(cy - r); yy < cy + r; yy += 3) {
+      const dy = (yy - cy) / r
+      if (Math.abs(dy) > 1) continue
+      // stripes: gaps start just below centre and widen toward the base
+      const band = Math.floor((yy - (cy - r)) / 3)
+      if (dy > -0.3 && band % 4 === 0) continue
+      if (dy > 0.1 && band % 3 === 0) continue
+      if (dy > 0.5 && band % 2 === 0) continue
+      const chord = r * Math.sqrt(1 - dy * dy)
+      const col = mixHex(pal.accent, pal.deep, clamp((dy + 1) / 2, 0, 1) * 0.85)
+      pxRect(ctx, cx - chord, yy, chord * 2, 3, col, 0.95)
+    }
+  } else if (sceneIdx === 2) {
+    // FOREST: three stepped pine rows, slow parallax drift
+    for (let layer = 0; layer < 3; layer++) {
+      const baseY = horizonY - layer * H * 0.015
+      const col = layer === 0 ? pal.ink : layer === 1 ? pal.deep : pal.slate
+      const drift = (tSec * (1.5 + layer * 0.8)) % 40
+      let ti = layer * 100
+      for (let tx = -drift; tx < W + 40; tx += 24 + driveRnd(ti, layer) * 22) {
+        const th = H * (0.13 + driveRnd(ti, 9) * 0.13) * (1 - layer * 0.18)
+        const tw = 9 + driveRnd(ti, 10) * 7
+        // stepped triangle: stacked rects narrowing upward
+        for (let s2 = 0; s2 < 4; s2++) {
+          const wdt = tw * (1 - s2 * 0.22)
+          pxRect(ctx, tx + (tw - wdt) / 2, baseY - th * ((s2 + 1) / 4), wdt, th / 4 + 1, col, layer === 2 ? 0.8 : 1)
+        }
+        pxRect(ctx, tx + tw / 2 - 1, baseY, 3, 4, pal.dark)
+        ti++
+      }
+    }
+  } else {
+    // CLOUDS / AURORA: moving contour bands + drifting stepped cloud blobs
+    for (let k = 0; k < 3; k++) {
+      const col = [pal.accent, pal.deep, pal.pale][k]
+      for (let x = 0; x < W; x += 6) {
+        const yy = H * (0.13 + k * 0.055) + Math.sin(x * 0.008 + tSec * (0.5 + k * 0.17) + k * 2.1) * H * 0.035 + Math.sin(x * 0.021 - tSec * 0.8) * 2
+        pxRect(ctx, x, yy, 6, 4, col, 0.55 - k * 0.12)
+        pxRect(ctx, x, yy + 5, 6, 3, col, 0.28 - k * 0.06)
+      }
+    }
+    for (let i = 0; i < 5; i++) {
+      const cw = 46 + driveRnd(i, 21) * 70
+      const cx = fract(driveRnd(i, 22) - tSec * 0.006 * (0.6 + driveRnd(i, 23))) * (W + cw * 2) - cw
+      const cy = H * (0.08 + driveRnd(i, 24) * 0.16)
+      const ch = Math.max(5, H * 0.045)
+      // stepped blob: wide middle band, narrower top/bottom rows
+      pxRect(ctx, cx + cw * 0.18, cy - ch * 0.8, cw * 0.64, ch * 0.8, pal.slate, 0.9)
+      pxRect(ctx, cx, cy, cw, ch, pal.slate, 0.9)
+      pxRect(ctx, cx + cw * 0.12, cy + ch, cw * 0.76, ch * 0.6, pal.slate, 0.85)
+      pxRect(ctx, cx + cw * 0.18, cy - ch * 0.8, cw * 0.64, 2, pal.accent, 0.45)
+    }
+  }
+  ctx.restore()
+}
+
+function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
+  const o = opts || {}
+  const pal = drivePaletteFor(o.palette || 'gold', o.profileId || 'default')
+  const tSec = tNow / 1000
+  const el = Math.max(0, (tNow - (o.enteredAt || 0)) / 1000)
+  const hs = Math.max(0.4, H / 188)
+  if (hitOut) {
+    hitOut.cols = new Map()
+    hitOut.buttons = []
+    hitOut.cars = new Map()
+    hitOut.popup = null
+    hitOut.driveExit = driveExitRect(W)
+  }
+  const VP = { x: W * 0.75, y: H / 3 }
+  // --- motion model: chill cruise, periodic surge, lane wander, bumps
+  const surgePh = el % 11
+  const surge = surgePh < 1.8 ? Math.sin((surgePh / 1.8) * Math.PI) : 0
+  const speedN = clamp(0.68 + 0.18 * Math.sin(el * 0.31) + 0.38 * surge, 0.35, 1.25)
+  const lane = (Math.sin(el * 0.13) + 0.6 * Math.sin(el * 0.047 + 2)) / 1.6
+  const bumpPh = el % 3.4
+  const bump = bumpPh < 0.22 ? Math.sin((bumpPh / 0.22) * Math.PI) : 0
+  const bounce = (Math.sin(el * 6.3) * 0.8 + Math.sin(el * 11.7 + 1.3) * 0.5) * hs
+  const pitchPx = (Math.sin(el * 0.9) * 1.4 + bump * 5 - surge * 3.5) * hs
+  const hillOff = el * 24 * (0.6 + speedN * 0.5)
+
+  // --- sky: posterised stepped bands, ink at top to a gold horizon glow
+  pxRect(ctx, 0, 0, W, H, pal.dark)
+  const skyH = H * 0.5
+  const skyBands = 8
+  for (let i = 0; i < skyBands; i++) {
+    const f = i / (skyBands - 1)
+    const col = mixHex(pal.ink, pal.cream, Math.pow(f, 2.2) * 0.32)
+    pxRect(ctx, 0, (skyH * i) / skyBands, W, skyH / skyBands + 1, col)
+  }
+  // horizon glow around the vanishing point (soft radial, no hard ring)
+  const glowG = ctx.createRadialGradient(VP.x, VP.y + H * 0.04, 2, VP.x, VP.y + H * 0.04, H * 0.24)
+  glowG.addColorStop(0, rgbaOf(pal.accent, 0.22))
+  glowG.addColorStop(1, rgbaOf(pal.accent, 0))
+  ctx.save()
+  ctx.fillStyle = glowG
+  ctx.fillRect(VP.x - H * 0.24, VP.y - H * 0.2, H * 0.48, H * 0.48)
+  ctx.restore()
+  // sparse sky pixels (8-bit stars / dust)
+  for (let i = 0; i < 42; i++) {
+    const sx = driveRnd(i, 31) * W
+    const sy = driveRnd(i, 32) * H * 0.3
+    const tw = 0.35 + 0.4 * Math.abs(Math.sin(tSec * (0.7 + driveRnd(i, 33)) + i))
+    pxRect(ctx, sx, sy, driveRnd(i, 34) > 0.8 ? 3 : 2, 2, pal.cream, tw * 0.7)
+  }
+
+  // --- background scene (cycles; short crossfade at the boundary)
+  let sceneIdx = 0
+  let nextScene = -1
+  let nextAlpha = 0
+  if (o.sceneIndex !== undefined && o.sceneIndex >= 0) {
+    sceneIdx = o.sceneIndex
+  } else {
+    const f = el / (DRIVE_SCENE_MS / 1000)
+    sceneIdx = Math.floor(f) % 4
+    const fr = f - Math.floor(f)
+    if (fr > 0.93) {
+      nextScene = (sceneIdx + 1) % 4
+      nextAlpha = (fr - 0.93) / 0.07
+    }
+  }
+  drawDriveScene(ctx, W, H, pal, sceneIdx, tSec, 1)
+  if (nextScene >= 0) drawDriveScene(ctx, W, H, pal, nextScene, tSec, nextAlpha)
+
+  // --- hills: two scrolling silhouette layers (algorithmic hill drift
+  // fills very wide panes; the ground stays "unreachable" at the VP)
+  const hillLayer = (baseY, amp, col, alpha, seedOff, edgeCol) => {
+    for (let x = 0; x < W; x += 6) {
+      const top = baseY + Math.sin((x + hillOff) * 0.006 + seedOff) * amp + Math.sin((x + hillOff * 0.6) * 0.017 + seedOff * 2) * amp * 0.45
+      pxRect(ctx, x, snap3(top), 6, H - top + 3, col, alpha)
+      if (edgeCol) pxRect(ctx, x, snap3(top), 6, 2, edgeCol, alpha * 0.55)
+    }
+  }
+  hillLayer(H * 0.42, H * 0.035, mixHex(pal.slate, pal.dark, 0.35), 1, 1.7, pal.deep)
+
+  // --- road geometry: VP (3/4 W, 1/3 H) -> centre at half height ->
+  // wide at the bottom-left under the car (offset by the lane maneuver)
+  const carW = clamp(Math.min(W * 0.46, H * 1.9), 180, 620)
+  const carCx = carW / 2 + carW * 0.01 + lane * W * 0.018 + surge * W * 0.02
+  const bottomCx = carCx + carW * 0.1 + lane * W * 0.015
+  const roadCxAt = (y) => {
+    const u = clamp((y - VP.y) / Math.max(1, H - VP.y), 0, 1)
+    if (u < 0.25) return VP.x + (W * 0.5 - VP.x) * smoothstep(0, 0.25, u)
+    return W * 0.5 + (bottomCx - W * 0.5) * smoothstep(0.25, 1, u)
+  }
+  const roadWAt = (y) => {
+    const u = clamp((y - VP.y) / Math.max(1, H - VP.y), 0, 1)
+    return 3 + Math.pow(u, 1.35) * W * 0.34
+  }
+  const humpBotY = VP.y + H * 0.14
+  const drawRoadRange = (y0, y1, maxYAt) => {
+    for (let y = y0; y < y1; y += 4) {
+      const cx = roadCxAt(y)
+      if (maxYAt && y > maxYAt(cx)) continue
+      const rw = roadWAt(y)
+      const u = clamp((y - VP.y) / Math.max(1, H - VP.y), 0, 1)
+      pxRect(ctx, cx - rw / 2, y, rw, 4, maxYAt ? mixHex(pal.slate, pal.accent, 0.55) : mixHex(pal.slate, pal.accent, 0.38))
+      // accent edges (2px stepped contour)
+      if (rw > 8) {
+        const edgeCol = rw > 16 || (maxYAt && rw > 6) ? pal.cream : pal.accent
+        pxRect(ctx, cx - rw / 2, y, 2, 4, edgeCol, 0.8)
+        pxRect(ctx, cx + rw / 2 - 2, y, 2, 4, edgeCol, 0.8)
+      }
+      // centre dashes streaming toward the viewer with speed
+      const dashPh = fract(u * 6 - el * 0.55 * speedN)
+      if (dashPh < 0.45 && rw > 5) pxRect(ctx, cx - Math.max(1, rw * 0.03), y, Math.max(2, rw * 0.06), 4, pal.cream, 0.9)
+    }
+  }
+  // --- occluding crest hill: the road dives behind it before the VP,
+  // then the far thin segment is drawn clipped at the crest silhouette
+  // so the line still visibly reaches toward the vanishing point
+  const humpCx = VP.x
+  const humpHalf = W * 0.1
+  const humpTopAt = (x) => {
+    const tt = Math.abs(x - humpCx) / humpHalf
+    return VP.y + H * 0.055 + tt * tt * H * 0.045 + Math.sin(x * 0.05 + hillOff * 0.02) * 1.6
+  }
+  for (let x = humpCx - humpHalf; x < humpCx + humpHalf; x += 6) {
+    const top = humpTopAt(x)
+    pxRect(ctx, x, snap3(top), 6, humpBotY - top + 3, pal.dark)
+  }
+  // near ground layer (dark) then the wide foreground road over it;
+  // the far thin segment goes last so the near crest cannot swallow it
+  hillLayer(H * 0.5, H * 0.03, pal.dark, 1, 4.2)
+  drawRoadRange(humpBotY, H + 4)
+  drawRoadRange(VP.y, humpBotY, (cx) => humpTopAt(cx) - 1)
+
+  // --- rare roadside vegetation: sparse pixel tufts rushing outward
+  // from the VP (404-page sparse style) — speed cue on right/bottom
+  for (let i = 0; i < 12; i++) {
+    const cyc = 3 + driveRnd(i, 41) * 3.5
+    const ph = fract(el / cyc + driveRnd(i, 42))
+    const side = driveRnd(i, 43) > 0.32 ? 1 : -1
+    const spread = Math.pow(ph, 1.35)
+    const vx = VP.x + side * (W * 0.03 + spread * W * 0.58)
+    const vy = VP.y + Math.pow(ph, 1.6) * H * 0.72
+    if (vx < -20 || vx > W + 20 || vy > H + 8) continue
+    const sz = (3 + ph * 12) * hs
+    const sway = Math.sin(el * 3 + i * 1.7) * sz * 0.15
+    const alpha = Math.sin(ph * Math.PI) * 0.95
+    for (let b = 0; b < 4; b++) {
+      const bx2 = vx + (b - 1.5) * sz * 0.5
+      const bh = sz * (0.7 + driveRnd(i * 4 + b, 44) * 0.7)
+      pxRect(ctx, bx2 + sway * (b / 3), vy - bh, Math.max(1, sz * 0.22), bh, b === 1 ? pal.accent : pal.deep, alpha)
+      pxRect(ctx, bx2 + sway * (b / 3), vy - bh, Math.max(1, sz * 0.22), 2, pal.pale, alpha * 0.9)
+    }
+  }
+  // --- speed streaks (right / bottom field, before the car)
+  for (let i = 0; i < 16; i++) {
+    const ph = fract(el * (0.35 + driveRnd(i, 51) * 0.4) * speedN + driveRnd(i, 52))
+    const sx = W * (1.05 - ph * 1.25)
+    const sy = H * (0.48 + driveRnd(i, 53) * 0.5)
+    const len = (6 + ph * 26) * speedN * hs
+    pxRect(ctx, sx, sy, len, 3, driveRnd(i, 54) > 0.5 ? pal.cream : pal.accent, (1 - ph) * 0.55)
+  }
+
+  // --- the car: pinned left (rear may bleed offscreen), >= 1/3 of the
+  // default pane width, variant cycling while the mode runs
+  const variant = Math.floor(el / (DRIVE_VARIANT_MS / 1000)) % 3
+  const carBaseY = H * 0.9 - bounce
+  drawDriveCar(ctx, pal, variant, carCx, carBaseY, carW, tSec, bump * H * 0.045, pitchPx, speedN)
+
+  // --- stepped vignette at the very bottom (tone only for grounding)
+  for (let i = 0; i < 3; i++) pxRect(ctx, 0, H - 3 - i * 4, W, 3, pal.dark, 0.12 + i * 0.1)
+
+  // --- the ONLY chrome left in drive mode: small down-arrow, top-right
+  const er = driveExitRect(W)
+  const hov = !!o.hoverExit
+  pxRect(ctx, er.x, er.y, er.w, er.h, pal.ink, 0.65)
+  ctx.save()
+  ctx.strokeStyle = hov ? pal.accent : pal.cream
+  ctx.lineWidth = 1.4
+  ctx.strokeRect(er.x + 0.5, er.y + 0.5, er.w - 1, er.h - 1)
+  ctx.restore()
+  const acx = er.x + er.w / 2
+  const acol = hov ? pal.accent : pal.cream
+  const aw = [10, 8, 6, 4, 2]
+  aw.forEach((wdt, i) => pxRect(ctx, acx - wdt / 2, er.y + 4 + i * 2, wdt, 2, acol))
+  return er
+}
+
 function ParkingPane() {
   // Defensive: older hosts may lack the profile atom (iiyh guards the same
   // way for viewport); the hook still runs every render, value may be undefined.
@@ -1424,6 +1928,22 @@ function ParkingPane() {
       { kind: 'bird', x: 180, y: 0, dir: 1, speed: 17, seed: 8.4, tx: 560, state: 'walk', stateT: 0 },
     ]
   }
+
+  const [drivePalette, setDrivePalette] = useState(() => {
+    try {
+      const saved = ctx_storage_get_key(DRIVE_STORAGE_KEY)
+      if (saved && (saved.palette === 'gold' || saved.palette === 'profile')) return saved.palette
+    } catch (e) { /* fall through to the gold default */ }
+    return 'gold'
+  })
+  const driveRef = useRef({ active: false, enteredAt: 0 })
+  driveRef.current.palette = drivePalette
+  const currentProfileRef = useRef(currentProfile)
+  currentProfileRef.current = currentProfile
+
+  useEffect(() => {
+    try { ctx_storage_set_key(DRIVE_STORAGE_KEY, { palette: drivePalette }) } catch (e) { /* in-memory only */ }
+  }, [drivePalette])
 
   useEffect(() => {
     try { ctx_storage_set(slots) } catch (e) { /* degrade: in-memory only */ }
@@ -1513,6 +2033,14 @@ function ParkingPane() {
     const hits = hitRef.current
     if (!hits) return
     const inRect = (r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h
+    // drive mode: the only live chrome is the exit arrow (top-right)
+    if (driveRef.current.active) {
+      if (hits.driveExit && inRect(hits.driveExit)) {
+        haptic('tap')
+        driveRef.current.active = false
+      }
+      return
+    }
     // popup open: panel clicks act (or swallow), outside click closes it
     if (popupRef.current) {
       popupRef.current = null
@@ -1546,7 +2074,17 @@ function ParkingPane() {
     for (const b of hits.buttons) {
       if (inRect(b.rect)) {
         haptic('tap')
-        if (b.id === 'parkIdle') parkIdle()
+        if (b.id === 'drivePalette') {
+          setDrivePalette((prev) => (prev === 'gold' ? 'profile' : 'gold'))
+          host.notify({
+            kind: 'info',
+            message: driveRef.current.palette === 'gold' ? 'parking: drive palette = profile paint' : 'parking: drive palette = art-deco gold',
+          })
+        } else if (b.id === 'drive') {
+          driveRef.current.active = true
+          driveRef.current.enteredAt = performance.now()
+          popupRef.current = null
+        } else if (b.id === 'parkIdle') parkIdle()
         else if (b.id === 'addCur') addCurrent()
         return
       }
@@ -1593,7 +2131,14 @@ function ParkingPane() {
       for (const [id, f] of Array.from(fallsRef.current.entries())) {
         if (tNow - f.t0 > 850) fallsRef.current.delete(id)
       }
-      maxScrollRef.current = drawParking(ctx, W, H, slotsRef.current, scrollRef.current, theme, tNow, animsRef.current, hits, crittersRef.current, fadesRef.current, popupRef.current, hoverRef.current, gwDown, fallsRef.current)
+      if (driveRef.current.active) {
+        const er = driveExitRect(W)
+        const m = mouseRef.current
+        const hov = !!(m && m.x >= er.x && m.x <= er.x + er.w && m.y >= er.y && m.y <= er.y + er.h)
+        drawDrive(ctx, W, H, theme, tNow, { palette: driveRef.current.palette, profileId: currentProfileRef.current, enteredAt: driveRef.current.enteredAt, hoverExit: hov }, hits)
+        return
+      }
+      maxScrollRef.current = drawParking(ctx, W, H, slotsRef.current, scrollRef.current, theme, tNow, animsRef.current, hits, crittersRef.current, fadesRef.current, popupRef.current, hoverRef.current, gwDown, fallsRef.current, { palette: driveRef.current.palette, profileId: currentProfileRef.current })
     }
 
     const finalize = (tNow) => {
@@ -1682,6 +2227,7 @@ function ParkingPane() {
 
     const onWheel = (e) => {
       e.preventDefault()
+      if (driveRef.current.active) return
       const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY
       scrollRef.current = clamp(scrollRef.current + d, 0, maxScrollRef.current)
     }
@@ -1701,7 +2247,7 @@ function ParkingPane() {
     children: jsx('canvas', {
       ref: canvasRef,
       'aria-label': 'Agent parking lot',
-      title: 'AGENT PARKING · click a fuel column to park / wake a profile (wheel pans)',
+      title: 'AGENT PARKING · click a fuel column to park / wake a profile (wheel pans) · DRIVE button opens the drive scene',
       onClick: (e) => handleClick(e.nativeEvent.offsetX, e.nativeEvent.offsetY),
       onPointerMove: (e) => {
         mouseRef.current = { x: e.nativeEvent.offsetX, y: e.nativeEvent.offsetY }
@@ -1720,6 +2266,12 @@ function ctx_storage_get() {
 }
 function ctx_storage_set(v) {
   if (STORAGE) STORAGE.set(STORAGE_KEY, v)
+}
+function ctx_storage_get_key(k) {
+  return STORAGE ? STORAGE.get(k) : undefined
+}
+function ctx_storage_set_key(k, v) {
+  if (STORAGE) STORAGE.set(k, v)
 }
 
 export default {

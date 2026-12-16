@@ -59,6 +59,44 @@ def make(consts: str, body: str, theme_js: str, popup_js: str, bg: str) -> str:
     )
 
 
+DRIVE_TAIL = """
+const theme = THEME_JS
+const hits = { cols:new Map(), buttons:[], cars:new Map(), popup:null }
+const configs = [
+  { palette:'gold', profileId:'engine-workspace', sceneIndex:0 },
+  { palette:'gold', profileId:'engine-workspace', sceneIndex:1 },
+  { palette:'gold', profileId:'engine-workspace', sceneIndex:2 },
+  { palette:'gold', profileId:'engine-workspace', sceneIndex:3 },
+  { palette:'profile', profileId:'engine-workspace', sceneIndex:0 },
+]
+document.querySelectorAll('canvas.drive').forEach((cv, i) => {
+  const c = cv.getContext('2d')
+  // fixed tNow + enteredAt offsets: same cruise pose in every strip,
+  // car variant cycles 0,1,2,0,0 across the sheet
+  const enteredOffsets = [0, -20000, -40000, 0, 0]
+  drawDrive(c, 1280, 188, theme, 8000, { ...configs[i], enteredAt: enteredOffsets[i] }, hits)
+})
+"""
+
+def make_drive(consts: str, body: str, theme_js: str, bg: str) -> str:
+    tail = DRIVE_TAIL.replace("THEME_JS", theme_js)
+    canvases = "\n".join(
+        f'<div style="color:#888;font:12px monospace;padding:6px 0 2px">{label}</div><canvas class="drive" width=1280 height=188></canvas>'
+        for label in ["1 CITY · GOLD (variant0)", "2 SUN · GOLD (variant1)", "3 FOREST · GOLD (variant2)", "4 CLOUDS/AURORA · GOLD", "5 CITY · PROFILE (engine-workspace red)"]
+    )
+    return (
+        "<!DOCTYPE html><html><head><meta charset=utf-8><style>"
+        f"body{{margin:0;background:{bg}}}canvas{{display:block}}</style></head><body>\n"
+        + canvases
+        + "\n<script>\n"
+        + consts
+        + body
+        + "\n"
+        + tail
+        + "\n</script></body></html>"
+    )
+
+
 def main() -> int:
     src = PLUGIN.read_text(encoding="utf-8")
     consts = src[src.index("const IDLE_PARK_SEC") : src.index("// Car paint =")]
@@ -69,6 +107,9 @@ def main() -> int:
     )
     (OUT / "parking-harness-light.html").write_text(
         make(consts, body, LIGHT, "{ id:'nmark', x:640, y:80 }", "#e8e9eb"), encoding="utf-8"
+    )
+    (OUT / "drive-harness.html").write_text(
+        make_drive(consts, body, DARK, "#0d1117"), encoding="utf-8"
     )
     print(f"harnesses written to {OUT}")
     return 0
