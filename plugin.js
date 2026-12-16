@@ -1734,7 +1734,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     const gy = cA.gy // screen-space contact line (axle-exact at wheels): true per-strip projection pushed the rear half below frame
     const dy = springDyAt(u)
     const dh = destH
-    ctx.drawImage(spr, sx, 0, stw, spr.height, Math.round(left + sx * scale), Math.round(gy + dy - cv * dh) + 3, Math.ceil(stw * scale) + 1, dh)
+    ctx.drawImage(spr, sx, 0, stw, spr.height, Math.round(left + sx * scale), Math.round(gy + dy - cv * dh) + 5 + 5 * clamp((rearW.u - u) / Math.max(0.05, rearW.u), 0, 1), Math.ceil(stw * scale) + 1, dh)
   }
   ctx.restore()
   return carH
@@ -1995,7 +1995,8 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const roadXAt = (z) => 5.0 * Math.sin(z * 0.0085 + 0.4) + 2.2 * Math.sin(z * 0.021 + 2.1)
   const camZ = speedPhase * 6.5
   const carZ = camZ + 6.4 // closer (owner): rear looms bigger toward the screen
-  const carLatOff = 2.1 + lane * 0.3 // right lane near the road edge (owner): dashes stay left of the car
+  const bendAhead = roadXAt(carZ + 16) - roadXAt(carZ) // road swinging right ahead opens free black area right (owner)
+  const carLatOff = clamp(1.9 + bendAhead * 0.45, 0.8, 2.9) + lane * 0.3 // shift left/right with the free road zone
   const carXW = roadXAt(carZ) + carLatOff
   const FOCAL = H * 3.4
   const camX = carXW + (VP.x - W * 0.26) * 6.4 / FOCAL // camera right-behind: car lands left-of-frame, rear protrudes
