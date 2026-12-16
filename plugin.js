@@ -1474,7 +1474,7 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
 // whose midpoint falls inside a later dark shape — intersections stay
 // open and the eye closes them (gestalt gaps), which also gives exact
 // dark maps for underside / rear bumper / diffuser.
-function buildDriveCarSprite(pal, variant) {
+function buildDriveCarSprite(pal, variant, tiltDeg) {
   // Reference raster (merged): authored polygon shapes drawn at BLOCK
   // resolution (135x30 cells, scaled up ~4x6 on screen), then the NES
   // interlace/sparsity pass punches odd rows out — geometry dissolves
@@ -1547,7 +1547,7 @@ function buildDriveCarSprite(pal, variant) {
   // Untilt: reference car sits on a diagonal axis (its road is diagonal);
   // our road is level, so rotate authored points by -13deg in pixel
   // space. Ellipse centers move, radii stay — wheels remain upright.
-  const UNTILT = (13 * Math.PI) / 180
+  const UNTILT = (((tiltDeg === undefined ? 13 : tiltDeg)) * Math.PI) / 180
   const pcx = 0.34 * COLS
   const pcy = 0.55 * ROWS
   const rotPt = (x, y) => {
@@ -1601,7 +1601,9 @@ function buildDriveCarSprite(pal, variant) {
       c.fillStyle = cols[sh[0] === 'e' ? sh[5] : sh[2]]
       c.fill()
     }
+    c.setLineDash([1.7, 1.7]) // contour marked by separate pixels only
     c.stroke()
+    c.setLineDash([])
   }
   for (const sh of SH) if (!isDetail(sh)) drawOne(sh)
   // Ordered Bayer dither: shadow deepens toward the lower middle of
@@ -1612,7 +1614,7 @@ function buildDriveCarSprite(pal, variant) {
   const dk = [parseInt(pal.dark.slice(1, 3), 16), parseInt(pal.dark.slice(3, 5), 16), parseInt(pal.dark.slice(5, 7), 16)]
   const BAYER = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]
   for (let y = 0; y < ROWS; y++) {
-    const strength = clamp((y / ROWS - 0.55) * 1.6, 0, 0.38)
+    const strength = clamp((y / ROWS - 0.55) * 1.6, 0, 0.30)
     if (strength <= 0) continue
     for (let x = 0; x < COLS; x++) {
       const i = (y * COLS + x) * 4
@@ -1630,8 +1632,8 @@ function buildDriveCarSprite(pal, variant) {
   return spr
 }
 
-function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx, speedN) {
-  const spr = buildDriveCarSprite(pal, variant)
+function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx, speedN, tiltDeg) {
+  const spr = buildDriveCarSprite(pal, variant, tiltDeg)
   const scale = carW / spr.width
   const carH = carW * (spr.height / spr.width)
   const left = cx - carW / 2
@@ -1833,12 +1835,12 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       const dt = tt - (k * period + driveRnd(k, 77) * 0.7)
       if (dt < 0 || dt > 2.4) continue
       const amp = (0.5 + driveRnd(k, 78) * 0.5) * (k % 2 ? 1 : -0.6)
-      s += amp * Math.sin(10 * dt) * Math.exp(-0.2 * 10 * dt)
+      s += amp * Math.sin(10 * dt) * Math.exp(-0.3 * 10 * dt)
     }
     return s
   }
-  const heavePx = springAt(el) * H * 0.038
-  const pitchPx = (springAt(el + 0.07) - springAt(el - 0.07)) * H * 0.12 + surge * H * 0.012 * hs
+  const heavePx = springAt(el) * H * 0.022
+  const pitchPx = (springAt(el + 0.07) - springAt(el - 0.07)) * H * 0.12 + surge * H * 0.028 * hs
   const hillOff = speedPhase * 24 * 1.03
 
   // --- sky: ONE flat tone = the accent darkened by time of day (per
@@ -1898,12 +1900,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     }
   }
   // Far hill = accent ground mass against the tinted sky, dark contour on top.
-  const farTopAt = (x) => {
-    const top = terrainTopAt(x, H * 0.42, H * 0.035, 1.7)
-    const d = Math.abs(x - VP.x) / (W * 0.2)
-    if (d >= 1) return top
-    return Math.min(top, VP.y + 2 + d * d * H * 0.1)
-  }
+  const farTopAt = (x) => terrainTopAt(x, H * 0.42, H * 0.035, 1.7)
   hillLayer(H * 0.42, H * 0.035, pal.accent, 1, 1.7, pal.dark, (x) => farTopAt(x))
 
   // --- road geometry: the road ENTERS FROM THE LEFT BORDER (wide there,
@@ -1912,7 +1909,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // a crest hill occludes a short stretch just before the VP while the
   // thin line still reaches it.
   const carW = clamp(Math.min(W * 0.8, H * 3.9), 300, 980)
-  const carCx = carW * 0.40 + lane * W * 0.018 + surge * W * 0.02
+  const carCx = carW * 0.40 + lane * W * 0.018
   const roadPt = (x) => {
     const ue = x / Math.max(1, VP.x) // unclamped: ribbon extends past both ends
     const hw = 2 + Math.pow(Math.max(0, 1 - ue), 1.5) * H * 0.2
@@ -1924,7 +1921,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       cy = H * 0.82 + (H * 0.5 - H * 0.82) * smoothstep(0, 1, u)
     } else if (x <= VP.x) {
       const u = clamp((x - W * 0.5) / Math.max(1, VP.x - W * 0.5), 0, 1)
-      cy = H * 0.5 + (VP.y - H * 0.5) * smoothstep(0, 1, u)
+      cy = H * 0.5 + (farTopAt(VP.x) + 2 - H * 0.5) * smoothstep(0, 1, u) // lands ON the horizon at the VP
     } else {
       // beyond the VP the ribbon settles onto the horizon shelf and
       // runs under the city out to the environment edge (faded there)
@@ -1940,7 +1937,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const worldX = (s) => VP.x * Math.pow(1 - clamp(s, 0, 1), 1.35)
   const worldS = (x) => 1 - Math.pow(clamp(x / VP.x, 0, 1), 1 / 1.35)
   const crestCyc = fract(el / 26)
-  const crestS = crestCyc < 0.75 ? -0.06 + 0.61 * (crestCyc / 0.75) : -0.06
+  const crestS = crestCyc < 0.75 ? -0.06 + 0.38 * (crestCyc / 0.75) : -0.06
   const crestHalfS = 0.085
   const crestX0 = worldX(clamp(crestS + crestHalfS, 0, 1))
   const crestX1 = worldX(clamp(crestS - crestHalfS, 0, 1))
@@ -1956,6 +1953,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const rpC = roadPt(clamp(x, 0, VP.x))
     const bot = rpC.cy + rpC.hw + 8
     if (bot <= top) continue
+    if (top >= farTopAt(x) + 2) continue // below horizon crest merges into ground (no crack across the road)
     pxRect(ctx, x, snap3(top), 6, bot - top, mixHex(pal.accent, pal.dark, 0.12))
     pxRect(ctx, x, snap3(top), 6, 2, pal.dark, 0.8) // crest contour line
   }
@@ -1963,11 +1961,11 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // columns from the left border to the vanishing point; columns whose
   // centre sits below the crest silhouette are occluded by the hill.
   hillLayer(H * 0.5, H * 0.03, pal.accent, 1, 4.2)
-  for (let x = -40; x <= W + 20; x += 4) {
+  for (let x = -40; x <= VP.x + 4; x += 4) {
     const { cy, hw } = roadPt(x)
     if (x >= crestX0 && x <= crestX1 && cy > humpTopAt(x) - 2) continue
     const occFade = x >= crestX0 && x <= crestX1 ? clamp((humpTopAt(x) - cy) / 40, 0, 1) : 1
-    const fadeF = occFade * (x > VP.x ? 1 - smoothstep(0, 1, clamp((x - VP.x) / (W * 0.22), 0, 1)) : 1)
+    const fadeF = occFade
     if (hw > 9) {
       pxRect(ctx, x, cy - hw, 4, hw * 2, pal.dark, fadeF)
       pxRect(ctx, x, cy - hw, 4, 2, pal.accent, 0.85 * fadeF)
@@ -2050,9 +2048,13 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // --- the car: pinned left (rear may bleed offscreen), >= 1/3 of the
   // default pane width, variant cycling while the mode runs
   const variant = Math.floor(el / (DRIVE_VARIANT_MS / 1000)) % 3
-  const carRoad = roadPt(clamp(carCx - carW * 0.45, 0, VP.x))
+  const rearPt = roadPt(clamp(carCx - carW * 0.45, 0, VP.x))
+  const frontPt = roadPt(clamp(carCx + carW * 0.45, 0, VP.x))
+  const roadPitchDeg = Math.atan2(rearPt.cy - frontPt.cy, carW * 0.9) * (180 / Math.PI)
+  const carTiltDeg = Math.max(0, 13 - roadPitchDeg * 1.6) // authored diagonal minus road slope (exaggerated x1.6 for readability)
+  const carRoad = rearPt
   const carBaseY = clamp(carRoad.cy + carRoad.hw * 0.5, H * 0.68, H * 1.02) - heavePx * 0.12
-  drawDriveCar(ctx, pal, variant, carCx, carBaseY, carW, tSec, heavePx, pitchPx, speedN)
+  drawDriveCar(ctx, pal, variant, carCx, carBaseY, carW, tSec, heavePx, pitchPx, speedN, carTiltDeg)
   drawVegPass(1)
   // --- foreground parallax tufts: near-plain roadside pieces sweeping
   // past the camera at bottom-right (the roadside ones at left hide
