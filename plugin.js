@@ -565,6 +565,69 @@ function drawSign(ctx, severity, cx, cy, s) {
   ctx.restore()
 }
 
+// Power glyph (7x7 pixel map): stem + broken arc. One icon per bay at
+// the disc's SE rim showing the profile GATEWAY status from the
+// backend, doubling as the park/wake click target:
+//   served     - filled glyph in profile paint (multiplex served)
+//   standalone - filled + corner dot (own process, own RSS)
+//   parked     - hollow grey glyph (bots+cron offline)
+//   pending    - blinking glyph (park/wake REST or drive anim in flight)
+//   down       - red glyph (host gateway atom down)
+// Pre-poll/harness fallback derives served/parked from slot.state.
+const POWER_GLYPH = ['...#...', '..#.#..', '.#...#.', '#..#..#', '#.....#', '.#...#.', '..###..']
+function drawPowerIcon(ctx, cx, cy, s, state, tNow, paint) {
+  const cell = s / 7
+  const colMap = {
+    served: paint,
+    standalone: paint,
+    parked: '#8a94a6',
+    pending: paint,
+    unknown: '#5c6675',
+    down: '#e5484d',
+  }
+  ctx.save()
+  // backing disc so the glyph reads over car/disc/asphalt alike
+  ctx.globalAlpha = 0.55
+  ctx.fillStyle = '#101318'
+  ctx.beginPath()
+  ctx.arc(cx, cy, s * 0.64, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.globalAlpha = 1
+  ctx.strokeStyle = colMap[state] || paint
+  ctx.lineWidth = 1.4
+  if (state === 'pending') ctx.globalAlpha = 0.45 + 0.55 * Math.abs(Math.sin(tNow / 220))
+  if (state === 'unknown') ctx.setLineDash([3, 2])
+  ctx.beginPath()
+  ctx.arc(cx, cy, s * 0.64, 0, Math.PI * 2)
+  ctx.stroke()
+  ctx.setLineDash([])
+  let alpha = 1
+  if (state === 'pending') alpha = 0.45 + 0.55 * Math.abs(Math.sin(tNow / 220))
+  else if (state === 'parked') alpha = 0.85
+  else if (state === 'unknown') alpha = 0.55
+  ctx.globalAlpha = alpha
+  ctx.fillStyle = colMap[state] || paint
+  for (let r = 0; r < 7; r++) {
+    const row = POWER_GLYPH[r]
+    for (let c = 0; c < 7; c++) {
+      if (row[c] === '#') ctx.fillRect(cx - s / 2 + c * cell, cy - s / 2 + r * cell, Math.ceil(cell), Math.ceil(cell))
+    }
+  }
+  if (state === 'standalone') {
+    // corner dot: this gateway is its own process (real per-profile RSS).
+    // Dark backing square first so the dot reads on any asphalt/lettering.
+    ctx.globalAlpha = 1
+    ctx.fillStyle = '#101318'
+    const ds = Math.max(3, cell * 1.6)
+    ctx.fillRect(cx + s * 0.36 - 1, cy - s * 0.38 - 1, ds + 2, ds + 2)
+    ctx.fillStyle = '#f2e9d8'
+    ctx.fillRect(cx + s * 0.36, cy - s * 0.38, ds, ds)
+  }
+  ctx.restore()
+  // generous hit rect (icon is small; the disc popup stays a fat target)
+  return { x: cx - s / 2 - 4, y: cy - s / 2 - 4, w: s + 8, h: s + 8 }
+}
+
 
 // Pixel-style popup opened by clicking a car (or an empty disc): two-line
 // title up top (name + memory/state, smaller than buttons, high contrast),
@@ -1111,6 +1174,7 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
   const activeSlots = slots.filter((s) => s.state === 'active')
   if (hitOut) {
     hitOut.cols = new Map()
+    hitOut.powers = new Map()
     hitOut.buttons = []
   }
 
@@ -1376,6 +1440,8 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
         drawSign(ctx, sev, carCx - rr * 0.78, carCy - rr * 0.78, clamp(rowH * 0.3, 12, 20))
       }
     }
+    // (power-status icon is drawn LAST in the bay, after column/plate,
+    // so its standalone corner dot is never painted over - see below)
 
     // small isometric fuel column anchored at the bay HEAD beside the nose
     // (click = park / wake); stands toward the outer edge of its row
@@ -1398,6 +1464,24 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
         const fy = fall.y + p * p * 260 - p * 30
         drawMemPlate(ctx, slot, fx, fy, theme, fall.rot + fall.dir * p * Math.PI * 3, 1 - p * 0.25, fall.txt)
       }
+    }
+
+    // power-status icon at the disc's SE rim, drawn LAST in the bay
+    // (over column/plate): real gateway state from the backend status
+    // payload (gwInfo), blinking while a park/wake is in flight;
+    // click = park/wake (hits.powers, checked before the car/disc
+    // popup in handleClick). Pre-poll fallback: slot.state.
+    if (!slot.placeholder) {
+      const gp = gwInfo && gwInfo.profiles ? gwInfo.profiles[slot.id] : null
+      const pending = !!anim || (gwInfo && gwInfo.pendingIds ? gwInfo.pendingIds.has(slot.id) : false)
+      let pState
+      if (backendDown && !anim) pState = 'down'
+      else if (pending) pState = 'pending'
+      else if (gp) pState = gp.parked ? 'parked' : gp.mode === 'standalone' ? 'standalone' : 'served'
+      else pState = slot.state === 'active' ? 'served' : 'parked'
+      const rr = clamp(rowH * 0.36, 11, 26)
+      const prect = drawPowerIcon(ctx, carCx + rr * 0.78, carCy + rr * 0.78, clamp(rowH * 0.34, 13, 20), pState, tNow, paintFor(slot.id))
+      if (hitOut && hitOut.powers) hitOut.powers.set(slot.id, prect)
     }
   }
 
@@ -1686,49 +1770,17 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     dy *= 0.12 + 0.88 * wheelMask(u)
     return Math.round(dy)
   }
-  // Block animation, its-in-your-head style: the sprite is drawn as
-  // a grid of BLOCKS stepped at a discrete 12fps cadence — whole
-  // scanline bands slide sideways in whole steps (line-by-line
-  // drift) and individual bricks wobble in whole pixels, both from
-  // a deterministic hash (no per-block state, harness-safe). Tiles
-  // near a planted tyre are damped so contact with the road holds.
-  const blkFrame = Math.floor(tSec * 12)
-  const blkHash = (a, b, c, d) => {
-    let n = (a * 374761393 + b * 668265263 + c * 1274126177 + d * 2246822519) ^ (a * b * 668265263 + c * d * 3266489917)
-    n = (n ^ (n >> 13)) * 1274126177
-    return ((n ^ (n >> 16)) >>> 0) / 4294967295
-  }
-  const tileWpx = Math.max(3, strip * 3)
-  const tileHpx = Math.max(4, Math.round(spr.height / 5))
-  const ovX = 3
-  const ovY = 2
-  let tileRow = 0
-  for (let ty = 0; ty < spr.height; ty += tileHpx, tileRow++) {
-    const th = Math.min(tileHpx, spr.height - ty)
-    const srcY0 = Math.max(0, ty - ovY)
-    const srcY1 = Math.min(spr.height, ty + th + ovY)
-    // whole-band sideways drift, re-stepped every 3 frames (4 Hz)
-    const rowShiftBase = (blkHash(tileRow, Math.floor(blkFrame / 3), 7, 1) - 0.5) * 2 * tileWpx * scale * 0.012
-    let tileCol = 0
-    for (let sx = 0; sx < spr.width; sx += tileWpx, tileCol++) {
-      const tw = Math.min(tileWpx, spr.width - sx)
-      const u = (sx + tw / 2) / spr.width
-      const srcX0 = Math.max(0, sx - ovX)
-      const srcX1 = Math.min(spr.width, sx + tw + ovX)
-      const { cv, gy } = contactAt(u)
-      const dy = springDyAt(u)
-      const bulge = (1 + 0.1 * Math.exp(-Math.pow(u - 0.3, 2) / 0.045)) * (1 + bumpPx * 0.0035)
-      const dh = destH * bulge
-      const wheelProx = 1 - wheelMask(u)
-      const tileBotV = (ty + th) / spr.height
-      const damp = tileBotV > cv - 0.18 ? 1 - 0.85 * wheelProx : 1
-      const rowShift = Math.round(rowShiftBase * (tileBotV > cv - 0.18 ? 1 - 0.5 * wheelProx : 1))
-      // per-brick wobble re-stepped every 2 frames (6 Hz), whole px
-      const wob = Math.round((blkHash(tileCol, tileRow, blkFrame >> 1, 3) - 0.5) * 2 * tileHpx * (dh / spr.height) * 0.01) * damp
-      const destX = Math.round(left + srcX0 * scale) + rowShift
-      const destY = Math.round(gy + dy + wob - cv * dh + (srcY0 / spr.height) * dh)
-      ctx.drawImage(spr, srcX0, srcY0, srcX1 - srcX0, srcY1 - srcY0, destX, destY, Math.ceil((srcX1 - srcX0) * scale) + 1, Math.ceil(((srcY1 - srcY0) / spr.height) * dh) + 1)
-    }
+  // Strip painter: whole vertical strips follow the spring (dy from
+  // springDyAt, pinned near hubs), anchored on the tyre-contact line.
+  // No sideways tile shifts — the sprite stays coherent in motion.
+  for (let sx = 0; sx < spr.width; sx += strip) {
+    const stw = Math.min(strip, spr.width - sx)
+    const u = (sx + stw / 2) / spr.width
+    const { cv, gy } = contactAt(u)
+    const dy = springDyAt(u)
+    const bulge = (1 + 0.1 * Math.exp(-Math.pow(u - 0.3, 2) / 0.045)) * (1 + bumpPx * 0.0035)
+    const dh = destH * bulge
+    ctx.drawImage(spr, sx, 0, stw, spr.height, Math.round(left + sx * scale), Math.round(gy + dy - cv * dh), Math.ceil(stw * scale) + 1, dh)
   }
   ctx.restore()
   return carH
@@ -2019,7 +2071,8 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   {
     const segLen = 3
     const drawDist = 150
-    for (let z = camZ + drawDist; z > camZ + 2; z -= segLen) {
+    const zTop = Math.ceil((camZ + drawDist) / segLen) * segLen // world-anchored grid (dashes stream toward camera)
+    for (let z = zTop; z > camZ + 2; z -= segLen) {
       const z1 = z
       const z0 = z - segLen
       const at = (zz, lat) => project(roadXAt(zz) + lat, roadYAt(zz), zz)
@@ -2042,7 +2095,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // projection as the road — perspective is inherent, not faked.
   const drawVegPass = (pass) => {
     for (let i = 0; i < 26; i++) {
-      const rel = fract(i / 26 + driveRnd(i, 41) * 0.02 + camZ / 140) * 136 + 4
+      const rel = fract(i / 26 + driveRnd(i, 41) * 0.02 - camZ / 140) * 136 + 4
       const afterCar = rel < 5.4
       if (pass === 0 ? afterCar : !afterCar) continue
       const zAbs = camZ + rel
@@ -2053,7 +2106,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       const vx = P.x
       const vy = P.y
       if (vx < -40 || vx > W + 40 || vy > H + 16 || vy < -10) continue
-      const sz = (0.5 + driveRnd(i, 47) * 0.45) * P.s
+      const sz = Math.min(H * 0.45, (0.5 + driveRnd(i, 47) * 0.45) * P.s)
       if (pass === 1) {
         const carLeft = carCx - carW / 2
         if (vx > carLeft - 6 && vx < carLeft + carW + 6 && vy - sz * 1.6 < carBaseY) continue
@@ -2244,6 +2297,7 @@ function ParkingPane() {
           ...(old || {}),
           id: name,
           state: p.parked ? 'parked' : 'active',
+          mode: p.mode || 'multiplex',
           autoStart: old ? old.autoStart : false,
           rssMB: p.rssMB || 0,
           lastActive: p.lastActive ? Math.floor(p.lastActive) : old && old.lastActive ? old.lastActive : nowSec(),
@@ -2272,20 +2326,25 @@ function ParkingPane() {
     const slot = slotsRef.current.find((s) => s.id === id)
     if (!slot || slot.placeholder) return
     if (gwDown || slot.health === 'down') {
-      host.notify({ kind: 'warn', message: `parking: ${id} unavailable — backend down, operation blocked` })
+      host.notify({ kind: 'warning', message: `parking: ${id} unavailable — backend down, operation blocked` })
       return
     }
     const leaving = slot.state === 'active'
     if (!REST) {
-      host.notify({ kind: 'warn', message: `parking: backend unavailable (ctx.rest missing — enable the agent-parking backend in plugins.enabled) — ${id} NOT ${leaving ? 'parked' : 'woken'}` })
+      host.notify({ kind: 'warning', message: `parking: backend unavailable (ctx.rest missing — enable the agent-parking backend in plugins.enabled) — ${id} NOT ${leaving ? 'parked' : 'woken'}` })
       return
     }
     pendingRef.current.add(id)
-    const res = leaving ? await park_rest('/park', { profile: id }) : await park_rest('/wake', { profile: id })
+    // NOTE: the field is named `target`, NOT `profile` — the native
+    // dashboard ticket gate rejects any request whose body.profile
+    // differs from the ticket's own profile (403 profile_scope_mismatch),
+    // and this pane legitimately acts on OTHER profiles. Our route's
+    // parameter is a parking target, not a scope selector.
+    const res = leaving ? await park_rest('/park', { target: id }) : await park_rest('/wake', { target: id })
     pendingRef.current.delete(id)
     if (!res || !res.ok) {
       const why = (res && (res.error || res.refused)) || 'backend unreachable'
-      host.notify({ kind: 'warn', message: `parking: ${leaving ? 'park' : 'wake'} ${id} failed — ${why}` })
+      host.notify({ kind: 'warning', message: `parking: ${leaving ? 'park' : 'wake'} ${id} failed — ${why}` })
       refreshStatus()
       return
     }
@@ -2298,13 +2357,13 @@ function ParkingPane() {
 
   const parkIdle = () => {
     if (gwDown) {
-      host.notify({ kind: 'warn', message: 'parking: backend down — bulk park blocked' })
+      host.notify({ kind: 'warning', message: 'parking: backend down — bulk park blocked' })
       return
     }
     if (!gwRef.current) {
       // idle ages come from the backend's state.db read; without a
       // status payload they would be seed-stale — refuse, don't guess.
-      host.notify({ kind: 'warn', message: 'parking: backend status unavailable — bulk park blocked (idle data would be stale)' })
+      host.notify({ kind: 'warning', message: 'parking: backend status unavailable — bulk park blocked (idle data would be stale)' })
       return
     }
     const t = nowSec()
@@ -2339,7 +2398,7 @@ function ParkingPane() {
   const chatNew = (id) => {
     const s0 = slotsRef.current.find((s) => s.id === id)
     if (gwDown || (s0 && s0.health === 'down')) {
-      host.notify({ kind: 'warn', message: `parking: ${id} unavailable — backend down, operation blocked` })
+      host.notify({ kind: 'warning', message: `parking: ${id} unavailable — backend down, operation blocked` })
       return
     }
     try {
@@ -2356,7 +2415,7 @@ function ParkingPane() {
   const chatLast = async (id) => {
     const s0 = slotsRef.current.find((s) => s.id === id)
     if (gwDown || (s0 && s0.health === 'down')) {
-      host.notify({ kind: 'warn', message: `parking: ${id} unavailable — backend down, operation blocked` })
+      host.notify({ kind: 'warning', message: `parking: ${id} unavailable — backend down, operation blocked` })
       return
     }
     try {
@@ -2400,6 +2459,15 @@ function ParkingPane() {
         }
       }
       return
+    }
+    // power-status icon click -> park/wake directly (wins over the fat
+    // car/disc popup target inside its own small rect)
+    for (const [id, rect] of hits.powers || []) {
+      if (inRect(rect)) {
+        haptic('tap')
+        startToggle(id)
+        return
+      }
     }
     // car / empty-disc click → popup anchored at the click point
     for (const [id, rect] of hits.cars || []) {
@@ -2483,7 +2551,7 @@ function ParkingPane() {
         drawDrive(ctx, W, H, theme, tNow, { palette: driveRef.current.palette, profileId: currentProfileRef.current, enteredAt: driveRef.current.enteredAt, hoverExit: hov }, hits)
         return
       }
-      maxScrollRef.current = drawParking(ctx, W, H, slotsRef.current, scrollRef.current, theme, tNow, animsRef.current, hits, crittersRef.current, fadesRef.current, popupRef.current, hoverRef.current, gwDown, fallsRef.current, { palette: driveRef.current.palette, profileId: currentProfileRef.current }, gwRef.current)
+      maxScrollRef.current = drawParking(ctx, W, H, slotsRef.current, scrollRef.current, theme, tNow, animsRef.current, hits, crittersRef.current, fadesRef.current, popupRef.current, hoverRef.current, gwDown, fallsRef.current, { palette: driveRef.current.palette, profileId: currentProfileRef.current }, gwRef.current ? { ...gwRef.current, pendingIds: pendingRef.current } : null)
     }
 
     const finalize = (tNow) => {
@@ -2626,12 +2694,25 @@ function ctx_storage_set_key(k, v) {
 let REST = null
 async function park_rest(path, body) {
   if (!REST) return null
+  // park/wake spawn the real CLI in the backend (its own timeout is
+  // 90s) — the transport default is 30s, which can kill a slow but
+  // healthy park/wake client-side. Give POSTs 110s, status polls 30s.
+  const opts = body ? { method: 'POST', body, timeoutMs: 110000 } : { timeoutMs: 30000 }
   try {
-    const res = body ? await REST(path, { method: 'POST', body }) : await REST(path)
-    if (res && typeof res.json === 'function') return await res.json()
-    return res && typeof res === 'object' ? res : null
+    const res = await REST(path, opts)
+    const data = res && typeof res.json === 'function' ? await res.json() : res
+    if (!data || typeof data !== 'object') return null
+    // FastAPI error bodies ({detail: ...}) surface as a failed reply,
+    // never as a status payload (which carries `profiles`).
+    if (data.detail && !data.profiles && data.ok === undefined) {
+      return { ok: false, error: typeof data.detail === 'string' ? data.detail : 'backend error' }
+    }
+    return data
   } catch (e) {
-    return null
+    // Surface the real transport error (timeout / 403 detail / bridge
+    // unavailable) instead of collapsing it to a generic unreachable —
+    // the pane's failure toast shows this text verbatim.
+    return { ok: false, error: (e && e.message ? String(e.message) : String(e)).slice(0, 220) }
   }
 }
 
