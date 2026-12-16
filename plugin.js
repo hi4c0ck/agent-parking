@@ -1465,12 +1465,7 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
   ctx.save()
   if (alpha !== undefined) ctx.globalAlpha *= alpha
   ctx.fillStyle = col
-  // everything rasterizes onto the 4x6 block grid (reference raster)
-  const bx = Math.round(x / 4) * 4
-  const by = Math.round(y / 6) * 6
-  const bw = Math.max(4, Math.round(w / 4) * 4)
-  const bh = Math.max(6, Math.round(h / 6) * 6)
-  ctx.fillRect(bx, by, bw, bh)
+  ctx.fillRect(Math.round(x), Math.round(y), Math.max(1, Math.round(w)), Math.max(1, Math.round(h)))
   ctx.restore()
 }
 
@@ -1480,150 +1475,118 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
 // open and the eye closes them (gestalt gaps), which also gives exact
 // dark maps for underside / rear bumper / diffuser.
 function buildDriveCarSprite(pal, variant) {
-  const W2 = 230
-  const H2 = 100
+  // Reference raster (merged): authored polygon shapes drawn at BLOCK
+  // resolution (135x30 cells, scaled up ~4x6 on screen), then the NES
+  // interlace/sparsity pass punches odd rows out — geometry dissolves
+  // at intersections and the eye completes it. Merged with our palette:
+  // cream taillights/plate on an ink rear panel.
+  const COLS = 144
+  const ROWS = 48
   const spr = document.createElement('canvas')
-  spr.width = W2
-  spr.height = H2
+  spr.width = COLS
+  spr.height = ROWS
   const c = spr.getContext('2d')
   c.imageSmoothingEnabled = false
-  const cols = { base: pal.accent, dark: pal.dark, ink: pal.ink, cream: pal.cream }
-  const P = (pts, fill, edge = true) => ({ t: 'p', pts, fill, edge })
-  const E = (cx, cy, rx, ry, fill, edge = true) => ({ t: 'e', cx, cy, rx, ry, fill, edge })
-  const SEG = (pts, col = 'dark', w = 1.4) => ({ t: 's', pts, col, w })
-  const S = []
-  if (variant === 1) {
-    // ducktail lip over the rear deck
-    S.push(P([[0.035, 0.24], [0.31, 0.255], [0.32, 0.305], [0.045, 0.30]], 'base'))
-    S.push(P([[0.045, 0.30], [0.32, 0.305], [0.32, 0.335], [0.05, 0.33]], 'dark', false))
-  } else if (variant === 2) {
-    // lower wing + roof box
-    S.push(P([[0.03, 0.10], [0.30, 0.125], [0.305, 0.175], [0.035, 0.15]], 'base'))
-    S.push(P([[0.035, 0.15], [0.305, 0.175], [0.305, 0.20], [0.04, 0.175]], 'dark', false))
-    S.push(P([[0.10, 0.17], [0.125, 0.18], [0.12, 0.30], [0.10, 0.29]], 'base', false))
-    S.push(P([[0.255, 0.185], [0.28, 0.19], [0.278, 0.305], [0.255, 0.30]], 'base', false))
-    S.push(P([[0.47, 0.095], [0.605, 0.115], [0.605, 0.175], [0.47, 0.155]], 'base'))
-  } else {
-    // big wing: blade top surface + dark front face + endplate + struts
-    S.push(P([[0.03, 0.02], [0.34, 0.05], [0.35, 0.11], [0.04, 0.08]], 'base'))
-    S.push(P([[0.04, 0.08], [0.35, 0.11], [0.35, 0.155], [0.05, 0.125]], 'dark', false))
-    S.push(P([[0.335, 0.03], [0.365, 0.045], [0.36, 0.175], [0.34, 0.15]], 'dark'))
-    S.push(P([[0.10, 0.10], [0.13, 0.11], [0.125, 0.30], [0.10, 0.29]], 'base', false))
-    S.push(P([[0.27, 0.12], [0.30, 0.13], [0.295, 0.31], [0.27, 0.30]], 'base', false))
+  const cols = { base: pal.accent, ink: pal.dark, cream: pal.cream }
+  const cellNoise = (x, y) => {
+    let n = (x * 374761393 + y * 668265263) ^ (x * y * 1274126177)
+    n = (n ^ (n >> 13)) * 1274126177
+    return ((n ^ (n >> 16)) >>> 0) / 4294967295
   }
-  // cabin mass, then dark glass insets (rear window + side window)
-  S.push(P([[0.40, 0.16], [0.68, 0.20], [0.82, 0.40], [0.44, 0.38], [0.38, 0.26]], 'base'))
-  S.push(P([[0.395, 0.205], [0.44, 0.215], [0.45, 0.37], [0.39, 0.355]], 'dark', false))
-  S.push(P([[0.475, 0.235], [0.70, 0.275], [0.785, 0.385], [0.48, 0.365]], 'dark', false))
-  // rear deck + rear face + long side body
-  S.push(P([[0.05, 0.30], [0.42, 0.30], [0.44, 0.365], [0.06, 0.37]], 'base'))
-  S.push(P([[0.04, 0.36], [0.36, 0.36], [0.36, 0.72], [0.05, 0.74]], 'base'))
-  S.push(P([[0.34, 0.36], [0.88, 0.40], [0.97, 0.52], [0.96, 0.68], [0.60, 0.74], [0.36, 0.72]], 'base'))
-  // precise dark maps: underside band, diffuser, rear bumper, rear panel
-  S.push(P([[0.045, 0.755], [0.93, 0.715], [0.965, 0.775], [0.10, 0.855]], 'dark', false))
-  S.push(P([[0.06, 0.74], [0.30, 0.74], [0.28, 0.845], [0.08, 0.845]], 'ink', false))
-  S.push(P([[0.045, 0.62], [0.34, 0.62], [0.345, 0.76], [0.05, 0.77]], 'dark', false))
-  S.push(P([[0.055, 0.40], [0.30, 0.40], [0.30, 0.62], [0.06, 0.63]], 'dark', false))
-  // lights + plate (cream, inset in the dark panel)
-  S.push(P([[0.07, 0.44], [0.15, 0.44], [0.15, 0.482], [0.07, 0.482]], 'cream', false))
-  S.push(P([[0.20, 0.44], [0.28, 0.44], [0.28, 0.482], [0.20, 0.482]], 'cream', false))
-  S.push(P([[0.145, 0.52], [0.215, 0.52], [0.215, 0.588], [0.145, 0.588]], 'cream', false))
-  // side intake + headlight + handle
-  S.push(P([[0.40, 0.50], [0.50, 0.52], [0.495, 0.66], [0.41, 0.64]], 'dark', false))
-  S.push(P([[0.915, 0.55], [0.955, 0.57], [0.95, 0.602], [0.915, 0.585]], 'cream', false))
-  S.push(P([[0.585, 0.52], [0.625, 0.525], [0.625, 0.547], [0.585, 0.54]], 'cream', false))
-  // wheels: near rear (big) + front (perspective-small); rim + hub
-  S.push(E(0.24, 0.78, 0.075, 0.165, 'dark'))
-  S.push(E(0.24, 0.78, 0.042, 0.092, 'base', false))
-  S.push(E(0.24, 0.78, 0.016, 0.034, 'ink', false))
-  S.push(E(0.80, 0.74, 0.052, 0.118, 'dark'))
-  S.push(E(0.80, 0.74, 0.028, 0.062, 'base', false))
-  S.push(E(0.80, 0.74, 0.010, 0.022, 'ink', false))
-  // exhaust: accent ring + dark bore, low on the rear
-  S.push(E(0.095, 0.80, 0.034, 0.056, 'base'))
-  S.push(E(0.095, 0.80, 0.019, 0.031, 'ink', false))
-  // facet segments (gap rule applies vs dark shapes above)
-  S.push(SEG([[0.452, 0.215], [0.46, 0.385]]))
-  S.push(SEG([[0.578, 0.42], [0.575, 0.705]]))
-  S.push(SEG([[0.13, 0.755], [0.125, 0.835]], 'base', 2))
-  S.push(SEG([[0.19, 0.755], [0.185, 0.835]], 'base', 2))
-  S.push(SEG([[0.25, 0.755], [0.245, 0.835]], 'base', 2))
-  const X = (u) => u * W2
-  const Y = (v) => v * H2
-  const inPoly = (pt, poly) => {
-    let inside = false
-    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-      const [xi, yi] = poly[i]
-      const [xj, yj] = poly[j]
-      if (yi > pt[1] !== yj > pt[1] && pt[0] < ((xj - xi) * (pt[1] - yi)) / (yj - yi) + xi) inside = !inside
+  // [kind, data..., fill, tag?] kind p=poly e=ellipse(cx,cy,rx,ry) l=line
+  const SH = [
+    ['e', 0.11, 0.87, 0.042, 0.042, 'ink'],
+    ['p', [[0.06, 0.80], [0.29, 0.77], [0.64, 0.56], [0.62, 0.62], [0.28, 0.85], [0.08, 0.88]], 'ink'],
+    ['p', [[0.07, 0.77], [0.28, 0.75], [0.27, 0.83], [0.08, 0.85]], 'base'],
+    ['l', [[0.13, 0.77], [0.12, 0.845]]],
+    ['l', [[0.18, 0.76], [0.17, 0.84]]],
+    ['l', [[0.23, 0.755], [0.22, 0.835]]],
+    ['e', 0.115, 0.86, 0.036, 0.040, 'base'],
+    ['e', 0.112, 0.86, 0.022, 0.024, 'ink'],
+    ['p', [[0.03, 0.61], [0.29, 0.59], [0.30, 0.75], [0.04, 0.77]], 'base'],
+    ['p', [[0.11, 0.64], [0.20, 0.635], [0.202, 0.705], [0.112, 0.71]], 'cream'],
+    ['p', [[0.04, 0.45], [0.28, 0.43], [0.29, 0.59], [0.03, 0.61]], 'base'],
+    ['p', [[0.045, 0.465], [0.285, 0.445], [0.295, 0.595], [0.05, 0.615]], 'ink'],
+    ['p', [[0.04, 0.50], [0.115, 0.495], [0.115, 0.54], [0.04, 0.545]], 'cream'],
+    ['p', [[0.20, 0.485], [0.28, 0.48], [0.28, 0.525], [0.20, 0.53]], 'cream'],
+    ['p', [[0.28, 0.43], [0.51, 0.36], [0.66, 0.37], [0.67, 0.50], [0.62, 0.56], [0.30, 0.75], [0.29, 0.59]], 'base'],
+    ['p', [[0.36, 0.46], [0.41, 0.445], [0.405, 0.60], [0.355, 0.62]], 'base'],
+    ['l', [[0.36, 0.51], [0.41, 0.495]]],
+    ['l', [[0.358, 0.56], [0.408, 0.545]]],
+    ['l', [[0.43, 0.385], [0.435, 0.66]]],
+    ['l', [[0.55, 0.36], [0.555, 0.59]]],
+    ['p', [[0.10, 0.24], [0.36, 0.19], [0.51, 0.36], [0.28, 0.43], [0.04, 0.45]], 'base'],
+    ['p', [[0.11, 0.27], [0.27, 0.24], [0.26, 0.40], [0.07, 0.42]], 'base'],
+    ['p', [[0.31, 0.23], [0.36, 0.22], [0.48, 0.34], [0.30, 0.40]], 'base'],
+    ['l', [[0.38, 0.25], [0.38, 0.375]]],
+    ['p', [[0.08, 0.15], [0.10, 0.145], [0.09, 0.245], [0.07, 0.25]], 'base', 'wing'],
+    ['p', [[0.24, 0.125], [0.26, 0.12], [0.25, 0.215], [0.23, 0.22]], 'base', 'wing'],
+    ['p', [[0.03, 0.10], [0.30, 0.06], [0.31, 0.10], [0.02, 0.14]], 'base', 'wing'],
+    ['p', [[0.015, 0.08], [0.035, 0.078], [0.03, 0.165], [0.01, 0.168]], 'base', 'wing'],
+    ['p', [[0.295, 0.04], [0.318, 0.037], [0.313, 0.125], [0.29, 0.128]], 'base', 'wing'],
+    ['e', 0.34, 0.72, 0.065, 0.145, 'ink'],
+    ['e', 0.345, 0.72, 0.034, 0.078, 'base'],
+    ['e', 0.345, 0.72, 0.011, 0.025, 'ink'],
+    ['e', 0.59, 0.54, 0.044, 0.098, 'ink'],
+    ['e', 0.593, 0.54, 0.023, 0.052, 'base'],
+    ['e', 0.593, 0.54, 0.008, 0.017, 'ink'],
+  ]
+  if (variant === 1) {
+    // ducktail: wing shapes dropped, lip on the rear deck instead
+    for (let i = SH.length - 1; i >= 0; i--) if (SH[i][SH[i].length - 1] === 'wing') SH.splice(i, 1)
+    SH.push(['p', [[0.03, 0.30], [0.29, 0.27], [0.30, 0.33], [0.035, 0.365]], 'base'])
+    SH.push(['p', [[0.035, 0.365], [0.30, 0.33], [0.30, 0.36], [0.04, 0.39]], 'ink'])
+  } else if (variant === 2) {
+    // lower wing (shifted down) + roof box on the cabin
+    for (const sh of SH) {
+      if (sh[sh.length - 1] !== 'wing') continue
+      sh[1] = sh[1].map(([x, y]) => [x, y + 0.055])
     }
-    return inside
+    SH.push(['p', [[0.20, 0.125], [0.30, 0.11], [0.305, 0.20], [0.205, 0.215]], 'base'])
   }
   const pathOf = (sh) => {
     c.beginPath()
-    if (sh.t === 'e') {
-      c.ellipse(X(sh.cx), Y(sh.cy), X(sh.rx), Y(sh.ry), 0, 0, Math.PI * 2)
+    if (sh[0] === 'e') {
+      c.ellipse(sh[1] * COLS, sh[2] * ROWS, sh[3] * COLS, sh[4] * ROWS, 0, 0, Math.PI * 2)
     } else {
-      sh.pts.forEach(([u, v], i) => (i ? c.lineTo(X(u), Y(v)) : c.moveTo(X(u), Y(v))))
-      c.closePath()
+      sh[1].forEach(([x, y], i) => (i ? c.lineTo(x * COLS, y * ROWS) : c.moveTo(x * COLS, y * ROWS)))
+      if (sh[0] === 'p') c.closePath()
     }
   }
-  // fills first
-  for (const sh of S) {
-    if (sh.t === 's') continue
-    pathOf(sh)
-    c.fillStyle = cols[sh.fill]
-    c.fill()
-  }
-  // edges with gestalt gaps: skip a segment when its midpoint lies in a
-  // dark/ink shape drawn later (intersection stays open)
-  const darkLater = (mid, idx) => {
-    for (let j = idx + 1; j < S.length; j++) {
-      const sh = S[j]
-      if (sh.t !== 'p' || (sh.fill !== 'dark' && sh.fill !== 'ink')) continue
-      if (inPoly(mid, sh.pts)) return true
-    }
-    return false
-  }
+  c.lineWidth = 1
   c.strokeStyle = pal.dark
-  c.lineWidth = 1.4
-  S.forEach((sh, idx) => {
-    if (sh.t === 's') {
-      c.strokeStyle = cols[sh.col]
-      c.lineWidth = sh.w
-      c.beginPath()
-      let pen = false
-      for (let i = 0; i < sh.pts.length - 1; i++) {
-        const a = sh.pts[i]
-        const b = sh.pts[i + 1]
-        const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
-        if (darkLater(mid, idx)) { pen = false; continue }
-        if (!pen) { c.moveTo(X(a[0]), Y(a[1])); pen = true }
-        c.lineTo(X(b[0]), Y(b[1]))
-      }
-      c.stroke()
-      c.strokeStyle = pal.dark
-      c.lineWidth = 1.4
-      return
-    }
-    if (!sh.edge) return
-    if (sh.t === 'e') {
-      pathOf(sh)
-      c.stroke()
-      return
-    }
-    c.beginPath()
-    let pen = false
-    for (let i = 0; i < sh.pts.length; i++) {
-      const a = sh.pts[i]
-      const b = sh.pts[(i + 1) % sh.pts.length]
-      const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
-      if (darkLater(mid, idx)) { pen = false; continue }
-      if (!pen) { c.moveTo(X(a[0]), Y(a[1])); pen = true }
-      c.lineTo(X(b[0]), Y(b[1]))
+  const isDetail = (sh) => sh[0] === 'e' || sh[0] === 'l' || sh[2] === 'cream'
+  const drawOne = (sh) => {
+    pathOf(sh)
+    if (sh[0] !== 'l') {
+      c.fillStyle = cols[sh[0] === 'e' ? sh[5] : sh[2]]
+      c.fill()
     }
     c.stroke()
-  })
+  }
+  for (const sh of SH) if (!isDetail(sh)) drawOne(sh)
+  // interlace sparsity ~38%: odd cell rows punched to DARK (not clear) —
+  // on the two-tone scene (dark sky / gold ground) transparent holes
+  // would shred the silhouette; dark cells keep the body solid and the
+  // interlace reads as texture, contours survive on even rows.
+  // Only already-painted cells are punched (background stays clear).
+  const imgData = c.getImageData(0, 0, COLS, ROWS)
+  const px = imgData.data
+  const dk = [parseInt(pal.dark.slice(1, 3), 16), parseInt(pal.dark.slice(3, 5), 16), parseInt(pal.dark.slice(5, 7), 16)]
+  for (let y = 1; y < ROWS; y += 2) {
+    for (let x = 0; x < COLS; x++) {
+      const i = (y * COLS + x) * 4
+      if (px[i + 3] > 0 && cellNoise(x, y) < 0.84) {
+        px[i] = dk[0]
+        px[i + 1] = dk[1]
+        px[i + 2] = dk[2]
+        px[i + 3] = 224
+      }
+    }
+  }
+  c.putImageData(imgData, 0, 0)
+  // details on top, crisp: wheels, exhaust, lights, plate, facet lines
+  for (const sh of SH) if (isDetail(sh)) drawOne(sh)
   return spr
 }
 
@@ -1634,20 +1597,21 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   const left = cx - carW / 2
   ctx.save()
   ctx.imageSmoothingEnabled = false
-  const strip = Math.max(2, Math.round(4 / Math.max(0.5, scale)))
+  const strip = Math.max(1, Math.round(4 / Math.max(0.5, scale)))
   // Springs live at the wheels: strips near a wheel hub barely move,
   // bodywork between/above them compresses — blocky 2px-quantised dy.
   const wheelMask = (u) => clamp(Math.min(Math.abs(u - 0.19), Math.abs(u - 0.79)) / 0.16, 0, 1)
   const squash = clamp(1 + pitchPx * 0.004, 0.95, 1.05)
   const destH = carH * squash
+  const rowQ = (2 * carH) / spr.height // two interlace rows: deformation quantum
   for (let sx = 0; sx < spr.width; sx += strip) {
     const u = sx / spr.width
     let dy = bumpPx * (0.3 + 0.7 * (1 - u) * (1 - u)) - pitchPx * (u - 0.4)
     dy *= 0.25 + 0.75 * wheelMask(u)
     dy += carH * 0.055 * (1 - u) * (1 - u) // fisheye sag: rear sits lower
-    dy = Math.round(dy / 6) * 6 // block-quantised deformation
-    const bulge = 1 + 0.16 * Math.exp(-Math.pow(u - 0.3, 2) / 0.045)
-    const dh = destH * bulge
+    dy = Math.round(dy / rowQ) * rowQ // deformation in whole interlace pairs
+    const bulge = 1 + 0.10 * Math.exp(-Math.pow(u - 0.3, 2) / 0.045)
+    const dh = Math.max(rowQ, Math.round((destH * bulge) / rowQ) * rowQ)
     ctx.drawImage(spr, sx, 0, strip, spr.height, Math.round(left + sx * scale), Math.round(baseY - dh + dy), Math.ceil(strip * scale) + 1, dh)
   }
   ctx.restore()
@@ -1898,7 +1862,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // vanishing point (3/4 W, 1/3 H). Drawn as vertical stepped columns;
   // a crest hill occludes a short stretch just before the VP while the
   // thin line still reaches it.
-  const carW = clamp(Math.min(W * 0.66, H * 2.6), 240, 760)
+  const carW = clamp(Math.min(W * 0.5, H * 2.2), 260, 720)
   const carCx = carW / 2 + carW * 0.01 + lane * W * 0.018 + surge * W * 0.02
   const roadPt = (x) => {
     const uAll = clamp(x / Math.max(1, VP.x), 0, 1)
@@ -2035,11 +1999,18 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     }
   }
 
+  // --- sparse echo dashes dissolving the right field (reference texture)
+  for (let ey = 12; ey < H - 8; ey += 9) {
+    for (let ex = W * 0.45; ex < W - 8; ex += 13) {
+      if (fract(Math.sin(ex * 12.9898 + ey * 78.233) * 43758.5453) > 0.965) pxRect(ctx, ex, ey, 3, 2, pal.dark, 0.5)
+    }
+  }
+
   // --- the car: pinned left (rear may bleed offscreen), >= 1/3 of the
   // default pane width, variant cycling while the mode runs
   const variant = Math.floor(el / (DRIVE_VARIANT_MS / 1000)) % 3
-  const carRoad = roadPt(clamp(carCx, 0, VP.x))
-  const carBaseY = clamp(carRoad.cy + carRoad.hw * 0.42, H * 0.60, H * 1.0) - heavePx * 0.3
+  const carRoad = roadPt(clamp(carCx - carW * 0.45, 0, VP.x))
+  const carBaseY = clamp(carRoad.cy + carRoad.hw * 0.5, H * 0.68, H * 1.02) - heavePx * 0.3
   drawDriveCar(ctx, pal, variant, carCx, carBaseY, carW, tSec, heavePx, pitchPx, speedN)
 
   // --- stepped vignette at the very bottom (tone only for grounding)
