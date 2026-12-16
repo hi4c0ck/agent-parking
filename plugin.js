@@ -1728,6 +1728,16 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     dy *= 0.12 + 0.88 * wheelMask(u)
     return Math.round(dy)
   }
+  // Contact shadow: grounds the elevated sprite on the asphalt
+  // (its own underbody shadow is thin from above — it read as flying).
+  const midC = contactAt(0.62)
+  ctx.save()
+  ctx.globalAlpha = 0.42
+  ctx.fillStyle = pal.dark
+  ctx.beginPath()
+  ctx.ellipse(left + 0.6 * carW, midC.gy + carH * 0.04, carW * 0.44, carH * 0.085, 0, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.restore()
   // Strip painter: whole vertical strips follow the spring (dy from
   // springDyAt, pinned near hubs), anchored on the tyre-contact line.
   // No sideways tile shifts — the sprite stays coherent in motion.
@@ -1739,7 +1749,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     const gy = cA.gy // screen-space contact line (axle-exact at wheels): true per-strip projection pushed the rear half below frame
     const dy = springDyAt(u)
     const dh = destH
-    ctx.drawImage(spr, sx, 0, stw, spr.height, Math.round(left + sx * scale), Math.round(gy + dy - cv * dh), Math.ceil(stw * scale) + 1, dh)
+    ctx.drawImage(spr, sx, 0, stw, spr.height, Math.round(left + sx * scale), Math.round(gy + dy - cv * dh) + 3, Math.ceil(stw * scale) + 1, dh)
   }
   ctx.restore()
   return carH
