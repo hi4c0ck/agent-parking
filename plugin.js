@@ -1480,8 +1480,8 @@ function buildDriveCarSprite(pal, variant) {
   // interlace/sparsity pass punches odd rows out — geometry dissolves
   // at intersections and the eye completes it. Merged with our palette:
   // cream taillights/plate on an ink rear panel.
-  const COLS = 144
-  const ROWS = 48
+  const COLS = 180
+  const ROWS = 40
   const spr = document.createElement('canvas')
   spr.width = COLS
   spr.height = ROWS
@@ -1495,14 +1495,14 @@ function buildDriveCarSprite(pal, variant) {
   }
   // [kind, data..., fill, tag?] kind p=poly e=ellipse(cx,cy,rx,ry) l=line
   const SH = [
-    ['e', 0.11, 0.87, 0.042, 0.042, 'ink'],
+    ['e', 0.11, 0.84, 0.024, 0.045, 'ink'],
     ['p', [[0.06, 0.80], [0.29, 0.77], [0.64, 0.56], [0.62, 0.62], [0.28, 0.85], [0.08, 0.88]], 'ink'],
     ['p', [[0.07, 0.77], [0.28, 0.75], [0.27, 0.83], [0.08, 0.85]], 'base'],
     ['l', [[0.13, 0.77], [0.12, 0.845]]],
     ['l', [[0.18, 0.76], [0.17, 0.84]]],
     ['l', [[0.23, 0.755], [0.22, 0.835]]],
-    ['e', 0.115, 0.86, 0.036, 0.040, 'base'],
-    ['e', 0.112, 0.86, 0.022, 0.024, 'ink'],
+    ['e', 0.115, 0.84, 0.028, 0.075, 'base'],
+    ['e', 0.112, 0.84, 0.016, 0.042, 'ink'],
     ['p', [[0.03, 0.61], [0.29, 0.59], [0.30, 0.75], [0.04, 0.77]], 'base'],
     ['p', [[0.11, 0.64], [0.20, 0.635], [0.202, 0.705], [0.112, 0.71]], 'cream'],
     ['p', [[0.04, 0.45], [0.28, 0.43], [0.29, 0.59], [0.03, 0.61]], 'base'],
@@ -1524,12 +1524,12 @@ function buildDriveCarSprite(pal, variant) {
     ['p', [[0.03, 0.10], [0.30, 0.06], [0.31, 0.10], [0.02, 0.14]], 'base', 'wing'],
     ['p', [[0.015, 0.08], [0.035, 0.078], [0.03, 0.165], [0.01, 0.168]], 'base', 'wing'],
     ['p', [[0.295, 0.04], [0.318, 0.037], [0.313, 0.125], [0.29, 0.128]], 'base', 'wing'],
-    ['e', 0.34, 0.72, 0.065, 0.145, 'ink'],
-    ['e', 0.345, 0.72, 0.034, 0.078, 'base'],
-    ['e', 0.345, 0.72, 0.011, 0.025, 'ink'],
-    ['e', 0.59, 0.54, 0.044, 0.098, 'ink'],
-    ['e', 0.593, 0.54, 0.023, 0.052, 'base'],
-    ['e', 0.593, 0.54, 0.008, 0.017, 'ink'],
+    ['e', 0.34, 0.70, 0.048, 0.185, 'ink'],
+    ['e', 0.345, 0.70, 0.026, 0.100, 'base'],
+    ['e', 0.345, 0.70, 0.010, 0.036, 'ink'],
+    ['e', 0.59, 0.52, 0.034, 0.125, 'ink'],
+    ['e', 0.593, 0.52, 0.018, 0.066, 'base'],
+    ['e', 0.593, 0.52, 0.007, 0.024, 'ink'],
   ]
   if (variant === 1) {
     // ducktail: wing shapes dropped, lip on the rear deck instead
@@ -1566,6 +1566,23 @@ function buildDriveCarSprite(pal, variant) {
       sh[1] = sh[1].map(([x, y]) => rotPt(x, y))
     }
   }
+  // Turn slightly toward the viewer: rear zone stretched wide,
+  // side gear compressed a touch (fisheye will forgive the rest).
+  for (const sh of SH) {
+    const xf = (x) => (x < 0.36 ? x * 1.28 : 0.4608 + (x - 0.36) * 0.82)
+    if (sh[0] === 'e') {
+      const cx0 = sh[1]
+      sh[1] = xf(cx0)
+      if (cx0 < 0.36) sh[3] *= 1.28
+    } else {
+      sh[1] = sh[1].map(([x, y]) => [xf(x), y])
+    }
+  }
+  // Cabin vertical stretch: greenhouse was squashed by untilt+aspect.
+  for (const sh of SH) {
+    if (sh[0] === 'e') continue
+    sh[1] = sh[1].map(([x, y]) => (x > 0.14 && x < 0.60 && y > 0.15 && y < 0.48 ? [x, 0.32 + (y - 0.32) * 1.38] : [x, y]))
+  }
   const pathOf = (sh) => {
     c.beginPath()
     if (sh[0] === 'e') {
@@ -1587,22 +1604,23 @@ function buildDriveCarSprite(pal, variant) {
     c.stroke()
   }
   for (const sh of SH) if (!isDetail(sh)) drawOne(sh)
-  // interlace sparsity ~38%: odd cell rows punched to DARK (not clear) —
-  // on the two-tone scene (dark sky / gold ground) transparent holes
-  // would shred the silhouette; dark cells keep the body solid and the
-  // interlace reads as texture, contours survive on even rows.
-  // Only already-painted cells are punched (background stays clear).
+  // Ordered Bayer dither: shadow deepens toward the lower middle of
+  // the body (light from above) — explains the form/contour with the
+  // fewest blocks, no random specks.
   const imgData = c.getImageData(0, 0, COLS, ROWS)
   const px = imgData.data
   const dk = [parseInt(pal.dark.slice(1, 3), 16), parseInt(pal.dark.slice(3, 5), 16), parseInt(pal.dark.slice(5, 7), 16)]
-  for (let y = 1; y < ROWS; y += 2) {
+  const BAYER = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]
+  for (let y = 0; y < ROWS; y++) {
+    const strength = clamp((y / ROWS - 0.55) * 1.6, 0, 0.38)
+    if (strength <= 0) continue
     for (let x = 0; x < COLS; x++) {
       const i = (y * COLS + x) * 4
-      if (px[i + 3] > 0 && cellNoise(x, y) < 0.18) {
+      if (px[i + 3] > 0 && BAYER[y & 3][x & 3] / 16 < strength) {
         px[i] = dk[0]
         px[i + 1] = dk[1]
         px[i + 2] = dk[2]
-        px[i + 3] = 175
+        px[i + 3] = 150
       }
     }
   }
@@ -1623,15 +1641,15 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   // Springs live at the wheels: strips near a wheel hub barely move,
   // bodywork between/above them compresses — blocky 2px-quantised dy.
   const wheelMask = (u) => clamp(Math.min(Math.abs(u - 0.19), Math.abs(u - 0.79)) / 0.16, 0, 1)
-  const squash = clamp(1 + pitchPx * 0.004, 0.95, 1.05)
+  const squash = clamp(1 + pitchPx * 0.009, 0.93, 1.07)
   const destH = carH * squash
   for (let sx = 0; sx < spr.width; sx += strip) {
     const u = sx / spr.width
-    let dy = bumpPx * (0.3 + 0.7 * (1 - u) * (1 - u)) - pitchPx * (u - 0.4)
-    dy *= 0.25 + 0.75 * wheelMask(u)
+    let dy = (bumpPx * (0.3 + 0.7 * (1 - u) * (1 - u)) - pitchPx * (u - 0.4)) * 0.55
+    dy *= 0.12 + 0.88 * wheelMask(u)
     dy += carH * 0.055 * (1 - u) * (1 - u) // fisheye sag: rear sits lower
     dy = Math.round(dy) // smooth deformation (texture moves with the strip)
-    const bulge = 1 + 0.10 * Math.exp(-Math.pow(u - 0.3, 2) / 0.045)
+    const bulge = (1 + 0.10 * Math.exp(-Math.pow(u - 0.3, 2) / 0.045)) * (1 + bumpPx * 0.0035)
     const dh = destH * bulge
     ctx.drawImage(spr, sx, 0, strip, spr.height, Math.round(left + sx * scale), Math.round(baseY - dh + dy), Math.ceil(strip * scale) + 1, dh)
   }
@@ -1893,20 +1911,27 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // vanishing point (3/4 W, 1/3 H). Drawn as vertical stepped columns;
   // a crest hill occludes a short stretch just before the VP while the
   // thin line still reaches it.
-  const carW = clamp(Math.min(W * 0.5, H * 2.2), 260, 720)
-  const carCx = carW / 2 + carW * 0.01 + lane * W * 0.018 + surge * W * 0.02
+  const carW = clamp(Math.min(W * 0.8, H * 3.9), 300, 980)
+  const carCx = carW * 0.40 + lane * W * 0.018 + surge * W * 0.02
   const roadPt = (x) => {
-    const uAll = clamp(x / Math.max(1, VP.x), 0, 1)
-    const hw = 2 + Math.pow(1 - uAll, 1.5) * H * 0.2
+    const ue = x / Math.max(1, VP.x) // unclamped: ribbon extends past both ends
+    const hw = 2 + Math.pow(Math.max(0, 1 - ue), 1.5) * H * 0.2
     let cy
-    if (x < W * 0.5) {
+    if (x < 0) {
+      cy = H * 0.82 - x * 0.16 // exits through the bottom-left corner
+    } else if (x < W * 0.5) {
       const u = clamp(x / Math.max(1, W * 0.5), 0, 1)
       cy = H * 0.82 + (H * 0.5 - H * 0.82) * smoothstep(0, 1, u)
-    } else {
-      const u = clamp((x - W * 0.5) / Math.max(1, W * 0.25), 0, 1)
+    } else if (x <= VP.x) {
+      const u = clamp((x - W * 0.5) / Math.max(1, VP.x - W * 0.5), 0, 1)
       cy = H * 0.5 + (VP.y - H * 0.5) * smoothstep(0, 1, u)
+    } else {
+      // beyond the VP the ribbon settles onto the horizon shelf and
+      // runs under the city out to the environment edge (faded there)
+      const u = clamp((x - VP.x) / Math.max(1, W - VP.x), 0, 1)
+      cy = VP.y + (farTopAt(x) + 3 - VP.y) * smoothstep(0, 1, u)
     }
-    cy += lane * H * 0.01 * (1 - uAll) // near end breathes with the maneuver
+    cy += lane * H * 0.01 * clamp(1 - ue, 0, 1)
     return { cy, hw }
   }
   // World model along the road: s=0 at the vanishing point, s=1 at the
@@ -1915,7 +1940,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const worldX = (s) => VP.x * Math.pow(1 - clamp(s, 0, 1), 1.35)
   const worldS = (x) => 1 - Math.pow(clamp(x / VP.x, 0, 1), 1 / 1.35)
   const crestCyc = fract(el / 26)
-  const crestS = crestCyc < 0.8 ? -0.06 + 1.31 * (crestCyc / 0.8) : -0.06
+  const crestS = crestCyc < 0.75 ? -0.06 + 0.61 * (crestCyc / 0.75) : -0.06
   const crestHalfS = 0.085
   const crestX0 = worldX(clamp(crestS + crestHalfS, 0, 1))
   const crestX1 = worldX(clamp(crestS - crestHalfS, 0, 1))
@@ -1938,66 +1963,74 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // columns from the left border to the vanishing point; columns whose
   // centre sits below the crest silhouette are occluded by the hill.
   hillLayer(H * 0.5, H * 0.03, pal.accent, 1, 4.2)
-  for (let x = 0; x <= VP.x; x += 4) {
+  for (let x = -40; x <= W + 20; x += 4) {
     const { cy, hw } = roadPt(x)
     if (x >= crestX0 && x <= crestX1 && cy > humpTopAt(x) - 2) continue
-    if (cy < farTopAt(x) - 3) continue // far segment lands on the shelf, never floats past it
-    const occFade = x >= crestX0 && x <= crestX1 ? clamp((humpTopAt(x) - cy) / 12, 0, 1) : 1
+    const occFade = x >= crestX0 && x <= crestX1 ? clamp((humpTopAt(x) - cy) / 40, 0, 1) : 1
+    const fadeF = occFade * (x > VP.x ? 1 - smoothstep(0, 1, clamp((x - VP.x) / (W * 0.22), 0, 1)) : 1)
     if (hw > 9) {
-      pxRect(ctx, x, cy - hw, 4, hw * 2, pal.dark, occFade)
-      pxRect(ctx, x, cy - hw, 4, 2, pal.accent, 0.85 * occFade)
-      pxRect(ctx, x, cy + hw - 2, 4, 2, pal.accent, 0.85 * occFade)
+      pxRect(ctx, x, cy - hw, 4, hw * 2, pal.dark, fadeF)
+      pxRect(ctx, x, cy - hw, 4, 2, pal.accent, 0.85 * fadeF)
+      pxRect(ctx, x, cy + hw - 2, 4, 2, pal.accent, 0.85 * fadeF)
     } else {
       // far thin stretch: dark column + solid accent centre line; the
       // crest occlusion above hides the middle slice, the line
       // re-emerges beyond the crest and reaches the vanishing point.
-      pxRect(ctx, x, cy - hw, 4, hw * 2, pal.dark, occFade)
-      pxRect(ctx, x, cy - 1, 4, 2, pal.accent, 0.9 * occFade)
+      pxRect(ctx, x, cy - hw, 4, hw * 2, pal.dark, fadeF)
+      pxRect(ctx, x, cy - 1, 4, 2, pal.accent, 0.9 * fadeF)
     }
     // centre dashes streaming left toward the viewer with speed
     const dashPh = fract(x / Math.max(20, W * 0.085) + speedPhase * 0.8)
-    if (dashPh < 0.42 && hw > 5) pxRect(ctx, x, cy - 1, 4, Math.max(2, hw * 0.14), pal.cream, 0.9 * occFade)
+    if (dashPh < 0.42 && hw > 5) pxRect(ctx, x, cy - 1, 4, Math.max(2, hw * 0.14), pal.cream, 0.9 * fadeF)
   }
 
-  // --- roadside vegetation in WORLD units: each tuft has a fixed
-  // lateral offset (road-halfwidths beyond the edge) and travels
-  // s: VP -> viewer; size/spacing perspective comes from roadPt alone,
-  // so the rush toward the camera is inherent, not faked per-object.
-  for (let i = 0; i < 12; i++) {
-    const rate = 0.13 + driveRnd(i, 46) * 0.07
-    const s = fract(driveRnd(i, 41) + el * rate)
-    const side = driveRnd(i, 43) > 0.35 ? 1 : -1
-    const latW = 0.3 + driveRnd(i, 48) * 1.1
-    const xRoad = worldX(s)
-    const rp = roadPt(clamp(xRoad, 0, VP.x))
-    const vx = xRoad + side * rp.hw * latW
-    let vy = rp.cy + side * rp.hw * latW
-    if (side < 0) vy = Math.max(vy, terrainTopAt(clamp(vx, 0, W), H * 0.42, H * 0.035, 1.7) - 3)
-    if (vx < -30 || vx > W + 30 || vy > H + 12 || vy < H * 0.18) continue
-    const sz = (0.55 + driveRnd(i, 47) * 0.65) * Math.max(2.5, rp.hw) * 1.35
-    const sway = Math.sin(el * 3 + i * 1.7) * sz * 0.1
-    const alpha = clamp(s * 16, 0, 1) * clamp((1 - s) * 10, 0.15, 1)
-    const kind = Math.floor(driveRnd(i, 45) * 4)
-    if (kind === 0) {
-      for (let b = 0; b < 4; b++) {
-        const bx2 = vx + (b - 1.5) * sz * 0.5
-        const bh = sz * (0.7 + driveRnd(i * 4 + b, 44) * 0.7)
-        pxRect(ctx, bx2 + sway * (b / 3), vy - bh, Math.max(1.5, sz * 0.22), bh, b === 1 ? pal.accent : pal.ink, alpha * 0.9)
-        pxRect(ctx, bx2 + sway * (b / 3), vy - bh, Math.max(1.5, sz * 0.22), 2, pal.accent, alpha)
+  // --- roadside vegetation in WORLD units: EVENLY spaced stream
+  // (same rate for all tufts — no clumps, no voids) travelling
+  // s: VP -> viewer. Two depth passes: far side + mid near side are
+  // drawn before the car; near-camera pieces pass IN FRONT of it.
+  const drawVegPass = (pass) => {
+    for (let i = 0; i < 12; i++) {
+      const s = fract(i / 12 + driveRnd(i, 41) * 0.03 + el * 0.16)
+      const side = driveRnd(i, 43) > 0.35 ? 1 : -1
+      const afterCar = side > 0 && s >= 0.55
+      if (pass === 0 ? afterCar : !afterCar) continue
+      const latW = 0.3 + driveRnd(i, 48) * 1.1
+      const xRoad = worldX(s)
+      const rp = roadPt(clamp(xRoad, 0, VP.x))
+      const vx = xRoad + side * rp.hw * latW
+      let vy = rp.cy + side * rp.hw * latW
+      if (side < 0) vy = Math.max(vy, terrainTopAt(clamp(vx, 0, W), H * 0.42, H * 0.035, 1.7) - 3)
+      if (vx < -30 || vx > W + 30 || vy > H + 12 || vy < H * 0.18) continue
+      const sz = (0.55 + driveRnd(i, 47) * 0.65) * Math.max(2.5, rp.hw) * 1.35
+      if (pass === 1) {
+        const carLeft = carCx - carW / 2
+        if (vx > carLeft - 6 && vx < carLeft + carW + 6 && vy - sz * 1.6 < carBaseY) continue
       }
-    } else if (kind === 1) {
-      pxRect(ctx, vx - sz * 0.9, vy - sz * 0.55, sz * 1.8, sz * 0.55, pal.dark, alpha)
-      pxRect(ctx, vx - sz * 0.6, vy - sz * 0.95, sz * 1.2, sz * 0.45, pal.dark, alpha)
-      pxRect(ctx, vx - sz * 0.6, vy - sz * 0.95, sz * 1.2, 2, pal.accent, alpha)
-    } else if (kind === 2) {
-      pxRect(ctx, vx - 1, vy - sz, 2, sz, pal.ink, alpha)
-      pxRect(ctx, vx - sz * 0.4, vy - sz * 1.15, sz * 0.8, Math.max(2, sz * 0.3), pal.cream, alpha)
-      pxRect(ctx, vx - sz * 0.7, vy - sz * 0.6, sz * 0.5, 2, pal.ink, alpha)
-    } else {
-      pxRect(ctx, vx - sz * 0.7, vy - sz * 0.45, sz * 1.4, sz * 0.45, pal.dark, alpha)
-      pxRect(ctx, vx - sz * 0.7, vy - sz * 0.45, sz * 1.4, 2, pal.accent, alpha * 0.9)
+      const sway = Math.sin(el * 3 + i * 1.7) * sz * 0.1
+      const alpha = clamp(s * 16, 0, 1) * clamp((0.98 - s) / 0.16, 0, 1)
+      const kind = Math.floor(driveRnd(i, 45) * 4)
+      if (kind === 0) {
+        for (let b = 0; b < 4; b++) {
+          const bx2 = vx + (b - 1.5) * sz * 0.5
+          const bh = sz * (0.7 + driveRnd(i * 4 + b, 44) * 0.7)
+          pxRect(ctx, bx2 + sway * (b / 3), vy - bh, Math.max(1.5, sz * 0.22), bh, b === 1 ? pal.accent : pal.ink, alpha * 0.9)
+          pxRect(ctx, bx2 + sway * (b / 3), vy - bh, Math.max(1.5, sz * 0.22), 2, pal.accent, alpha)
+        }
+      } else if (kind === 1) {
+        pxRect(ctx, vx - sz * 0.9, vy - sz * 0.55, sz * 1.8, sz * 0.55, pal.dark, alpha)
+        pxRect(ctx, vx - sz * 0.6, vy - sz * 0.95, sz * 1.2, sz * 0.45, pal.dark, alpha)
+        pxRect(ctx, vx - sz * 0.6, vy - sz * 0.95, sz * 1.2, 2, pal.accent, alpha)
+      } else if (kind === 2) {
+        pxRect(ctx, vx - 1, vy - sz, 2, sz, pal.ink, alpha)
+        pxRect(ctx, vx - sz * 0.4, vy - sz * 1.15, sz * 0.8, Math.max(2, sz * 0.3), pal.cream, alpha)
+        pxRect(ctx, vx - sz * 0.7, vy - sz * 0.6, sz * 0.5, 2, pal.ink, alpha)
+      } else {
+        pxRect(ctx, vx - sz * 0.7, vy - sz * 0.45, sz * 1.4, sz * 0.45, pal.dark, alpha)
+        pxRect(ctx, vx - sz * 0.7, vy - sz * 0.45, sz * 1.4, 2, pal.accent, alpha * 0.9)
+      }
     }
   }
+  drawVegPass(0)
   // --- speed streaks (right / bottom field, before the car)
   for (let i = 0; i < 10; i++) {
     const ph = fract(speedPhase * (0.35 + driveRnd(i, 51) * 0.4) * 0.85 + driveRnd(i, 52))
@@ -2007,12 +2040,26 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     pxRect(ctx, sx, sy + ph * H * 0.07, len, 3, driveRnd(i, 54) > 0.5 ? pal.cream : pal.accent, (1 - ph) * 0.35)
   }
 
+  // --- sparse echo dashes dissolving the right field (reference texture)
+  for (let ey = 12; ey < H - 8; ey += 9) {
+    for (let ex = W * 0.45; ex < W - 8; ex += 13) {
+      if (fract(Math.sin(ex * 12.9898 + ey * 78.233) * 43758.5453) > 0.965) pxRect(ctx, ex, ey, 3, 2, pal.dark, 0.5)
+    }
+  }
+
+  // --- the car: pinned left (rear may bleed offscreen), >= 1/3 of the
+  // default pane width, variant cycling while the mode runs
+  const variant = Math.floor(el / (DRIVE_VARIANT_MS / 1000)) % 3
+  const carRoad = roadPt(clamp(carCx - carW * 0.45, 0, VP.x))
+  const carBaseY = clamp(carRoad.cy + carRoad.hw * 0.5, H * 0.68, H * 1.02) - heavePx * 0.12
+  drawDriveCar(ctx, pal, variant, carCx, carBaseY, carW, tSec, heavePx, pitchPx, speedN)
+  drawVegPass(1)
   // --- foreground parallax tufts: near-plain roadside pieces sweeping
   // past the camera at bottom-right (the roadside ones at left hide
   // behind the car; these guarantee the rush-past read).
   for (let j = 0; j < 3; j++) {
-    const ph2 = fract(el / (5 + j * 1.7) + driveRnd(j, 88))
-    const fx = W * (0.98 - 0.8 * ph2)
+    const ph2 = fract(el / 6.5 + j / 3 + driveRnd(j, 88) * 0.05)
+    const fx = W * (0.99 - 0.34 * ph2) // ends right of the nose, fading into camera
     const fy = H * (0.8 + 0.17 * ph2)
     const fsz = (10 + ph2 * 34) * hs
     const fa = Math.sin(ph2 * Math.PI) * 0.95
@@ -2030,20 +2077,6 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       pxRect(ctx, fx - fsz * 0.7, fy - fsz * 0.45, fsz * 1.4, 3, pal.accent, fa * 0.9)
     }
   }
-
-  // --- sparse echo dashes dissolving the right field (reference texture)
-  for (let ey = 12; ey < H - 8; ey += 9) {
-    for (let ex = W * 0.45; ex < W - 8; ex += 13) {
-      if (fract(Math.sin(ex * 12.9898 + ey * 78.233) * 43758.5453) > 0.965) pxRect(ctx, ex, ey, 3, 2, pal.dark, 0.5)
-    }
-  }
-
-  // --- the car: pinned left (rear may bleed offscreen), >= 1/3 of the
-  // default pane width, variant cycling while the mode runs
-  const variant = Math.floor(el / (DRIVE_VARIANT_MS / 1000)) % 3
-  const carRoad = roadPt(clamp(carCx - carW * 0.45, 0, VP.x))
-  const carBaseY = clamp(carRoad.cy + carRoad.hw * 0.5, H * 0.68, H * 1.02) - heavePx * 0.3
-  drawDriveCar(ctx, pal, variant, carCx, carBaseY, carW, tSec, heavePx, pitchPx, speedN)
 
   // --- stepped vignette at the very bottom (tone only for grounding)
   for (let i = 0; i < 3; i++) pxRect(ctx, 0, H - 3 - i * 4, W, 3, pal.dark, 0.12 + i * 0.1)
