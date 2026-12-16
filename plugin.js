@@ -2169,6 +2169,19 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     }
     return bestY
   }
+  // Bottom skirt: fills below the near-plane clip line (it lands in-frame
+  // as artifact lines at the very bottom when the lagged camera pitches).
+  {
+    const zA = camZ + 0.6
+    const zB = camZ + 3.2
+    const atP = (zz, lat) => project(roadXAt(zz) + lat, roadYAt(zz), zz)
+    const latE = clamp(8000 / Math.max(1, FOCAL / 2.2) - 20, 0, 170)
+    quad(atP(zB, -roadHalfW - latE), atP(zB, -roadHalfW), atP(zA, -roadHalfW), atP(zA, -roadHalfW - latE), pal.accent)
+    quad(atP(zB, roadHalfW), atP(zB, roadHalfW + latE), atP(zA, roadHalfW + latE), atP(zA, roadHalfW), pal.accent)
+    quad(atP(zB, -roadHalfW), atP(zB, roadHalfW), atP(zA, roadHalfW), atP(zA, -roadHalfW), pal.dark)
+    quad(atP(zB, -roadHalfW), atP(zB, -roadHalfW + 0.18), atP(zA, -roadHalfW + 0.18), atP(zA, -roadHalfW), pal.accent)
+    quad(atP(zB, roadHalfW - 0.18), atP(zB, roadHalfW), atP(zA, roadHalfW), atP(zA, roadHalfW - 0.18), pal.accent)
+  }
   drawDriveCar(ctx, pal, variant, carCx, carBaseY, carW, tSec, heavePx, pitchPx, speedN, 0, groundAtX)
   for (const t of tufts) if (t.afterCar) t.draw(true)
   // --- sparse echo dashes dissolving the right field (reference texture)
