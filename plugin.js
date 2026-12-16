@@ -13,9 +13,17 @@
  * toggles its bay — the car drives out (spot keeps the project's painted
  * circle emblem) or drives back in. Header buttons are wired too.
  *
- * SCAFFOLD STATUS: slot state is real and persisted via ctx.storage, but
- * parking does not spawn/stop profile gateways yet (backend seam TODO),
- * and memMB values are seed demo numbers until a metrics backend exists.
+ * BACKEND STATUS (real, since the plugin_api.py half shipped):
+ * slot served/parked state, per-profile last-activity and the total
+ * gateway RSS come from the Python backend (ctx.rest ->
+ * /api/plugins/agent-parking/status, polled every 15s); park/wake call
+ * the native `hermes -p <profile> gateway stop/start` through it and
+ * only animate on a verified ok. In multiplex mode parking frees no
+ * measurable RAM (shared process; measured 809->817MB WS across a
+ * park/wake round-trip) — it takes that profile's bots+cron offline.
+ * Per-profile MB is shown only for standalone profiles (own process).
+ * Without the backend (ctx.rest missing / not in plugins.enabled),
+ * toggles refuse honestly instead of animating a fake park.
  */
 
 import { useEffect, useRef, useState } from 'react'
@@ -30,7 +38,8 @@ const BAY_GAP = 6
 const AISLE_H = 22
 const HEADER_H = 24
 const PAD = 8
-const MEM_FULL_MB = 1024 // fuel column: red at >= 1 GB
+// fuel column level is a served indicator (0.85 served / 0 parked);
+// per-profile RSS does not exist in multiplex mode, so no MB scale.
 const COL_W = 18
 const COL_H = 48
 const LEAVE_MS = 1700
@@ -92,27 +101,29 @@ const smoothstep = (a, b, t) => {
   return x * x * (3 - 2 * x)
 }
 
-// Demo seed (first run only; afterwards ctx.storage owns the list).
-// TODO(backend): seed from the real profile list once a profiles RPC exists.
+// Provisional first-run roster (real profile names on the owner box).
+// The backend /status poll replaces this wholesale within seconds:
+// real served/parked state, real lastActive per profile — the seed
+// values below are only what paints before the first poll lands.
 function seedSlots() {
   const t = nowSec()
-  const mk = (id, state, autoStart, memMB, idleSec) => ({
+  const mk = (id, state, autoStart, idleSec) => ({
     id,
     state,
     autoStart,
-    memMB,
+    rssMB: 0,
     lastActive: t - idleSec,
   })
   return [
-    mk('engine-workspace', 'active', true, 412, 60),
-    mk('default', 'active', true, 256, 1800),
-    mk('visionmachine', 'active', true, 688, 3 * 3600),
-    mk('plugin-studio', 'active', false, 96, 20 * 60),
-    mk('ironmate', 'active', true, 1048, 26 * 3600),
-    mk('nmark', 'parked', false, 0, 9 * 86400),
-    mk('tradyme', 'parked', false, 0, 30 * 86400),
-    mk('media-pipeline', 'parked', false, 0, 2 * 86400),
-    mk('indiegamerockstar', 'parked', false, 0, 14 * 86400),
+    mk('engine-workspace', 'active', true, 60),
+    mk('default', 'active', true, 1800),
+    mk('visionmachine', 'active', true, 3 * 3600),
+    mk('plugin-studio', 'active', false, 20 * 60),
+    mk('ironmate', 'active', true, 26 * 3600),
+    mk('nmark', 'parked', false, 9 * 86400),
+    mk('tradyme', 'parked', false, 30 * 86400),
+    mk('media-pipeline', 'parked', false, 2 * 86400),
+    mk('indiegamerockstar', 'parked', false, 14 * 86400),
   ]
 }
 
@@ -608,8 +619,8 @@ function drawPopup(ctx, slot, px, py, theme, W, H, hoverBtn, hitOut, backendDown
   const sub = down
     ? 'BACKEND DOWN'
     : slot.state === 'active'
-      ? fmtMem(slot.memMB) + ' · IDLE ' + fmtIdle(age)
-      : 'PARKED · ' + fmtIdle(age)
+      ? (slot.rssMB ? fmtMem(slot.rssMB) + ' · ' : 'SERVED · ') + 'IDLE ' + fmtIdle(age)
+      : 'PARKED · IDLE ' + fmtIdle(age)
   ctx.fillStyle = down ? '#e5484d' : theme.quat
   ctx.fillText(sub, x + pad + 4, y + pad + 21)
   // buttons
@@ -634,11 +645,13 @@ function drawPopup(ctx, slot, px, py, theme, W, H, hoverBtn, hitOut, backendDown
   if (hitOut) hitOut.popup = { slotId: slot.id, x, y, w: pw, h: ph, btns }
 }
 
-// Torn paper memory plate ("0.9G" / "412M"): jagged-edge sticker by the
+// Torn paper plate ("3D" / "5H" idle age): jagged-edge sticker by the
 // column head, pixel-mono dark text on aged paper — absolutely readable
 // on any asphalt. Slight rotation, seeded tear (stable across frames).
+// (Was a per-profile MB readout; that number does not exist in
+// multiplex mode, so the plate now shows real last-activity age.
 function drawMemPlate(ctx, slot, x, y, theme, rot, alphaMul, txtOverride) {
-  const txt = txtOverride || fmtMem(slot.memMB || 0)
+  const txt = txtOverride || fmtIdle(Math.max(0, nowSec() - (slot.lastActive || nowSec())))
   const w = 36
   const h = 12
   const seed = hashFor(slot.id)
@@ -684,7 +697,7 @@ function drawMemPlate(ctx, slot, x, y, theme, rot, alphaMul, txtOverride) {
 // angled at the car. No taper/canopy/plinth gimmicks.
 function drawColumn(ctx, slot, x, y, tNow, theme, colH, alphaMul) {
   const active = slot.state === 'active'
-  const level = active ? clamp((slot.memMB || 0) / MEM_FULL_MB, 0, 1) : 0
+  const level = active ? 0.85 : 0
   const hue = Math.round((1 - level) * 120)
   const liquid = 'hsl(' + hue + ' 85% 52%)'
   const FW = COL_W
@@ -1093,10 +1106,9 @@ function drawCritter(ctx, c, tNow) {
 }
 
 
-function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, creatures, fades, popup, hoverBtn, backendDown, plateFalls, driveUi) {
+function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, creatures, fades, popup, hoverBtn, backendDown, plateFalls, driveUi, gwInfo) {
   const mono = theme.mono
   const activeSlots = slots.filter((s) => s.state === 'active')
-  const totalMem = activeSlots.reduce((sum, s) => sum + (s.memMB || 0), 0)
   if (hitOut) {
     hitOut.cols = new Map()
     hitOut.buttons = []
@@ -1128,7 +1140,10 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
     ctx.fillText(value, hx + 10 + lw, 12.5)
     hx += w + 6
   }
-  chip('MEM', fmtMem(totalMem))
+  // GW chip = the ONE total gateway footprint from the backend
+  // (private commit preferred: working set swings under OS trimming).
+  // Older callers pass no gwInfo -> honest dash, never a summed fake.
+  chip('GW', gwInfo && gwInfo.privateMB ? fmtMem(gwInfo.privateMB) : gwInfo && gwInfo.rssMB ? fmtMem(gwInfo.rssMB) : '—')
   chip('ON', activeSlots.length + '/' + slots.length)
   const btnIdle = drawButton(ctx, W - PAD - 104, 4, 104, 'PARK IDLE >24H', theme)
   const btnAdd = drawButton(ctx, W - PAD - 104 - 56, 4, 50, '+ CUR', theme)
@@ -1370,12 +1385,12 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
       const colRect = drawColumn(ctx, slot, colX, colY, tNow, theme, colH, colAlphaMul)
       if (hitOut) hitOut.cols.set(slot.id, colRect)
       const fall = plateFalls ? plateFalls.get(slot.id) : undefined
-      const showPlate = slot.state === 'active' && (slot.memMB || 0) > 0
+      const showPlate = slot.state === 'active' && (slot.lastActive || 0) > 0
       if (showPlate && !fall) {
         const px = colX - 38
         const py = topRow ? colY + colH - 12 : colY - 14
         drawMemPlate(ctx, slot, px, py, theme)
-        if (hitOut && hitOut.plates) hitOut.plates.set(slot.id, { x: px, y: py, memMB: slot.memMB })
+        if (hitOut && hitOut.plates) hitOut.plates.set(slot.id, { x: px, y: py, txt: fmtIdle(Math.max(0, nowSec() - (slot.lastActive || nowSec()))) })
       }
       if (fall) {
         const p = clamp((tNow - fall.t0) / 750, 0, 1)
@@ -1480,8 +1495,8 @@ function buildDriveCarSprite(pal, variant, tiltDeg) {
   // interlace/sparsity pass punches odd rows out — geometry dissolves
   // at intersections and the eye completes it. Merged with our palette:
   // cream taillights/plate on an ink rear panel.
-  const COLS = 180
-  const ROWS = 40
+  const COLS = 110
+  const ROWS = 25
   const spr = document.createElement('canvas')
   spr.width = COLS
   spr.height = ROWS
@@ -1568,11 +1583,11 @@ function buildDriveCarSprite(pal, variant, tiltDeg) {
   // flattened the snout — front now stays 1.0, sides read via nose
   // extension below instead of squashing the front end).
   for (const sh of SH) {
-    const xf = (x) => (x < 0.36 ? x * 1.15 : 0.414 + (x - 0.36) * 1.0)
+    const xf = (x) => (x < 0.36 ? x * 1.45 : 0.522 + (x - 0.36) * 0.88)
     if (sh[0] === 'e') {
       const cx0 = sh[1]
       sh[1] = xf(cx0)
-      if (cx0 < 0.36) sh[3] *= 1.15
+      if (cx0 < 0.36) sh[3] *= 1.45
     } else {
       sh[1] = sh[1].map(([x, y]) => [xf(x), y])
     }
@@ -1873,7 +1888,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // --- motion model: chill cruise, periodic surge, lane wander, bumps
   const surgePh = el % 11
   const surge = surgePh < 1.8 ? Math.sin((surgePh / 1.8) * Math.PI) : 0
-  const speedN = clamp(0.68 + 0.18 * Math.sin(el * 0.31) + 0.38 * surge, 0.35, 1.25)
+  const speedN = clamp(1.15 + 0.3 * Math.sin(el * 0.31) + 0.6 * surge, 0.6, 2.1)
   // Integral of speedN: phases must accumulate speed, never multiply
   // elapsed time by the CURRENT speed (that jumps as speed oscillates).
   const surgeIntegral = (tt) => {
@@ -1883,7 +1898,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const part = rem < 1.8 ? (1.8 / Math.PI) * (1 - Math.cos((Math.PI * rem) / 1.8)) : pulse
     return full * pulse + part
   }
-  const speedPhase = 0.68 * el + 0.58 * (1 - Math.cos(el * 0.31)) + 0.38 * surgeIntegral(el)
+  const speedPhase = 1.15 * el + 0.97 * (1 - Math.cos(el * 0.31)) + 0.6 * surgeIntegral(el)
   const lane = (Math.sin(el * 0.13) + 0.6 * Math.sin(el * 0.047 + 2)) / 1.6
   // Suspension as a damped spring: each ground bump fires an analytic
   // oscillator response (deterministic in el, no accumulated state).
@@ -1967,7 +1982,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // under the car), crosses the centre at half width, and tapers to the
   // vanishing point (3/4 W, 1/3 H). Drawn as vertical stepped columns,
   // CONTINUOUS at every phase — hills never cross it.
-  const carW = clamp(Math.min(W * 0.8, H * 3.3), 300, 980)
+  const carW = clamp(Math.min(W * 0.88, H * 4.2), 320, 1100)
   const carCx = carW * 0.40 + lane * W * 0.018
   const roadPt = (x) => {
     const ue = x / Math.max(1, VP.x) // unclamped: ribbon extends past both ends
@@ -2027,7 +2042,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // drawn before the car; near-camera pieces pass IN FRONT of it.
   const drawVegPass = (pass) => {
     for (let i = 0; i < 12; i++) {
-      const s = fract(i / 12 + driveRnd(i, 41) * 0.03 + el * 0.16)
+      const s = fract(i / 12 + driveRnd(i, 41) * 0.03 + el * 0.27)
       const side = driveRnd(i, 43) > 0.35 ? 1 : -1
       const afterCar = side > 0 && s >= 0.55
       if (pass === 0 ? afterCar : !afterCar) continue
@@ -2096,10 +2111,10 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // x — cy + 0.45·hw sits inside the ribbon on the near half through
   // which the car drives. carBaseY remains the coarse fallback /
   // vegetation guard reference.
-  const carBaseY = clamp(rearPt.cy + rearPt.hw * 0.45, H * 0.68, H * 1.02) - heavePx * 0.12
+  const carBaseY = clamp(rearPt.cy + rearPt.hw * 0.92, H * 0.68, H * 1.02) - heavePx * 0.12
   const groundAtX = (x) => {
     const rp = roadPt(clamp(x, 0, VP.x))
-    return rp.cy + rp.hw * 0.45
+    return rp.cy + rp.hw * (0.92 + lane * 0.1)
   }
   drawDriveCar(ctx, pal, variant, carCx, carBaseY, carW, tSec, heavePx, pitchPx, speedN, carTiltDeg, groundAtX)
   drawVegPass(1)
@@ -2181,7 +2196,7 @@ function ParkingPane() {
   // Always an even bay count: odd profile counts get a 'P' placeholder bay.
   const displaySlots =
     slots.length % 2 === 1
-      ? [...slots, { id: '__p__', placeholder: true, state: 'parked', autoStart: false, memMB: 0, lastActive: nowSec() }]
+      ? [...slots, { id: '__p__', placeholder: true, state: 'parked', autoStart: false, rssMB: 0, lastActive: nowSec() }]
       : slots
   const slotsRef = useRef(slots)
   slotsRef.current = displaySlots
@@ -2226,19 +2241,74 @@ function ParkingPane() {
     try { ctx_storage_set(slots) } catch (e) { /* degrade: in-memory only */ }
   }, [slots])
 
-  // TODO(backend): park/wake should spawn/stop the profile gateway
-  // (host.request / ctx.rest). Scaffold animates + flips persisted state.
-  const startToggle = (id, delay) => {
+  // ---- real backend (plugin_api.py via ctx.rest) --------------------
+  // gwRef holds the last /status payload (canvas reads it every frame;
+  // React state only reconciles slots on the 15s poll cadence).
+  const gwRef = useRef(null)
+  const pendingRef = useRef(new Set())
+  const refreshStatus = async () => {
+    const st = await park_rest('/status')
+    if (!st || !st.profiles) return null
+    gwRef.current = st
+    setSlots((prev) => {
+      const byId = new Map(prev.map((s) => [s.id, s]))
+      const merge = (name) => {
+        const p = st.profiles[name]
+        const old = byId.get(name)
+        return {
+          ...(old || {}),
+          id: name,
+          state: p.parked ? 'parked' : 'active',
+          autoStart: old ? old.autoStart : false,
+          rssMB: p.rssMB || 0,
+          lastActive: p.lastActive ? Math.floor(p.lastActive) : old && old.lastActive ? old.lastActive : nowSec(),
+        }
+      }
+      // keep the owner's bay order for known profiles, append new ones
+      const out = prev.filter((s) => st.profiles[s.id]).map((s) => merge(s.id))
+      for (const name of Object.keys(st.profiles)) if (!byId.has(name)) out.push(merge(name))
+      return out.length ? out : prev
+    })
+    return st
+  }
+  useEffect(() => {
+    refreshStatus()
+    const iv = setInterval(refreshStatus, 15000)
+    return () => clearInterval(iv)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // Park/wake runs the NATIVE lifecycle through the backend
+  // (hermes -p <profile> gateway stop/start) and only animates on a
+  // verified ok. Without a backend it refuses honestly — no fake park.
+  const startToggle = async (id, delay) => {
     const anims = animsRef.current
-    if (anims.has(id)) return
+    if (anims.has(id) || pendingRef.current.has(id)) return
     const slot = slotsRef.current.find((s) => s.id === id)
-    if (!slot) return
+    if (!slot || slot.placeholder) return
     if (gwDown || slot.health === 'down') {
       host.notify({ kind: 'warn', message: `parking: ${id} unavailable — backend down, operation blocked` })
       return
     }
-    const phase = slot.state === 'active' ? 'leaving' : 'arriving'
-    anims.set(id, { phase, t0: performance.now(), dur: phase === 'leaving' ? LEAVE_MS : ARRIVE_MS, delay: delay || 0 })
+    const leaving = slot.state === 'active'
+    if (!REST) {
+      host.notify({ kind: 'warn', message: `parking: backend unavailable (ctx.rest missing — enable the agent-parking backend in plugins.enabled) — ${id} NOT ${leaving ? 'parked' : 'woken'}` })
+      return
+    }
+    pendingRef.current.add(id)
+    const res = leaving ? await park_rest('/park', { profile: id }) : await park_rest('/wake', { profile: id })
+    pendingRef.current.delete(id)
+    if (!res || !res.ok) {
+      const why = (res && (res.error || res.refused)) || 'backend unreachable'
+      host.notify({ kind: 'warn', message: `parking: ${leaving ? 'park' : 'wake'} ${id} failed — ${why}` })
+      refreshStatus()
+      return
+    }
+    const phase = leaving ? 'leaving' : 'arriving'
+    const dur = leaving ? LEAVE_MS : ARRIVE_MS
+    anims.set(id, { phase, t0: performance.now(), dur, delay: delay || 0 })
+    // re-sync slot truth from the backend right after the animation lands
+    setTimeout(refreshStatus, (delay || 0) + dur + 500)
   }
 
   const parkIdle = () => {
@@ -2246,9 +2316,22 @@ function ParkingPane() {
       host.notify({ kind: 'warn', message: 'parking: backend down — bulk park blocked' })
       return
     }
+    if (!gwRef.current) {
+      // idle ages come from the backend's state.db read; without a
+      // status payload they would be seed-stale — refuse, don't guess.
+      host.notify({ kind: 'warn', message: 'parking: backend status unavailable — bulk park blocked (idle data would be stale)' })
+      return
+    }
     const t = nowSec()
     const targets = slotsRef.current.filter(
-      (s) => s.state === 'active' && s.health !== 'down' && t - (s.lastActive || t) > IDLE_PARK_SEC && !animsRef.current.has(s.id),
+      (s) =>
+        !s.placeholder &&
+        s.state === 'active' &&
+        s.id !== currentProfileRef.current &&
+        s.health !== 'down' &&
+        t - (s.lastActive || t) > IDLE_PARK_SEC &&
+        !animsRef.current.has(s.id) &&
+        !pendingRef.current.has(s.id),
     )
     targets.forEach((s, i) => startToggle(s.id, i * 140))
     host.notify({
@@ -2264,7 +2347,7 @@ function ParkingPane() {
     if (slotsRef.current.some((s) => s.id === currentProfile)) return
     setSlots((prev) => [
       ...prev,
-      { id: currentProfile, state: 'parked', autoStart: false, memMB: 0, lastActive: nowSec() },
+      { id: currentProfile, state: 'parked', autoStart: false, rssMB: 0, lastActive: nowSec() },
     ])
   }
 
@@ -2395,13 +2478,13 @@ function ParkingPane() {
           if (m.x >= b.x && m.x <= b.x + b.w && m.y >= b.y && m.y <= b.y + b.h) hoverRef.current = b.id
         }
       }
-      // memory-cleaned event: a visible plate whose slot just lost its
-      // value (parked / memMB -> 0) detaches and rolls off screen
+      // park event: a visible age plate whose slot just parked
+      // detaches and rolls off screen
       for (const s of slotsRef.current) {
-        const show = !s.placeholder && s.state === 'active' && (s.memMB || 0) > 0
+        const show = !s.placeholder && s.state === 'active' && (s.lastActive || 0) > 0
         if (!show && hits.plates && hits.plates.has(s.id) && !fallsRef.current.has(s.id)) {
           const pp = hits.plates.get(s.id)
-          fallsRef.current.set(s.id, { t0: tNow, x: pp.x, y: pp.y, rot: -0.06, dir: hashFor(s.id) % 2 ? 1 : -1, txt: fmtMem(pp.memMB || 0) })
+          fallsRef.current.set(s.id, { t0: tNow, x: pp.x, y: pp.y, rot: -0.06, dir: hashFor(s.id) % 2 ? 1 : -1, txt: pp.txt || fmtIdle(Math.max(0, nowSec() - (s.lastActive || nowSec()))) })
           hits.plates.delete(s.id)
         }
       }
@@ -2415,7 +2498,7 @@ function ParkingPane() {
         drawDrive(ctx, W, H, theme, tNow, { palette: driveRef.current.palette, profileId: currentProfileRef.current, enteredAt: driveRef.current.enteredAt, hoverExit: hov }, hits)
         return
       }
-      maxScrollRef.current = drawParking(ctx, W, H, slotsRef.current, scrollRef.current, theme, tNow, animsRef.current, hits, crittersRef.current, fadesRef.current, popupRef.current, hoverRef.current, gwDown, fallsRef.current, { palette: driveRef.current.palette, profileId: currentProfileRef.current })
+      maxScrollRef.current = drawParking(ctx, W, H, slotsRef.current, scrollRef.current, theme, tNow, animsRef.current, hits, crittersRef.current, fadesRef.current, popupRef.current, hoverRef.current, gwDown, fallsRef.current, { palette: driveRef.current.palette, profileId: currentProfileRef.current }, gwRef.current)
     }
 
     const finalize = (tNow) => {
