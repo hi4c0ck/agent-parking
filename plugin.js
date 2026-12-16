@@ -649,9 +649,9 @@ function drawPopup(ctx, slot, px, py, theme, W, H, hoverBtn, hitOut, backendDown
 // column head, pixel-mono dark text on aged paper — absolutely readable
 // on any asphalt. Slight rotation, seeded tear (stable across frames).
 // (Was a per-profile MB readout; that number does not exist in
-// multiplex mode, so the plate now shows real last-activity age.
+// multiplex mode, so the plate now shows real last-activity age).
 function drawMemPlate(ctx, slot, x, y, theme, rot, alphaMul, txtOverride) {
-  const txt = txtOverride || fmtIdle(Math.max(0, nowSec() - (slot.lastActive || nowSec())))
+  const txt = txtOverride || fmtAge(Math.max(0, nowSec() - (slot.lastActive || nowSec())))
   const w = 36
   const h = 12
   const seed = hashFor(slot.id)
@@ -1390,7 +1390,7 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
         const px = colX - 38
         const py = topRow ? colY + colH - 12 : colY - 14
         drawMemPlate(ctx, slot, px, py, theme)
-        if (hitOut && hitOut.plates) hitOut.plates.set(slot.id, { x: px, y: py, txt: fmtIdle(Math.max(0, nowSec() - (slot.lastActive || nowSec()))) })
+        if (hitOut && hitOut.plates) hitOut.plates.set(slot.id, { x: px, y: py, txt: fmtAge(Math.max(0, nowSec() - (slot.lastActive || nowSec()))) })
       }
       if (fall) {
         const p = clamp((tNow - fall.t0) / 750, 0, 1)
@@ -1708,7 +1708,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     const srcY0 = Math.max(0, ty - ovY)
     const srcY1 = Math.min(spr.height, ty + th + ovY)
     // whole-band sideways drift, re-stepped every 3 frames (4 Hz)
-    const rowShiftBase = (blkHash(tileRow, Math.floor(blkFrame / 3), 7, 1) - 0.5) * 2 * tileWpx * scale * 0.08
+    const rowShiftBase = (blkHash(tileRow, Math.floor(blkFrame / 3), 7, 1) - 0.5) * 2 * tileWpx * scale * 0.012
     let tileCol = 0
     for (let sx = 0; sx < spr.width; sx += tileWpx, tileCol++) {
       const tw = Math.min(tileWpx, spr.width - sx)
@@ -1724,7 +1724,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
       const damp = tileBotV > cv - 0.18 ? 1 - 0.85 * wheelProx : 1
       const rowShift = Math.round(rowShiftBase * (tileBotV > cv - 0.18 ? 1 - 0.5 * wheelProx : 1))
       // per-brick wobble re-stepped every 2 frames (6 Hz), whole px
-      const wob = Math.round((blkHash(tileCol, tileRow, blkFrame >> 1, 3) - 0.5) * 2 * tileHpx * (dh / spr.height) * 0.06) * damp
+      const wob = Math.round((blkHash(tileCol, tileRow, blkFrame >> 1, 3) - 0.5) * 2 * tileHpx * (dh / spr.height) * 0.01) * damp
       const destX = Math.round(left + srcX0 * scale) + rowShift
       const destY = Math.round(gy + dy + wob - cv * dh + (srcY0 / spr.height) * dh)
       ctx.drawImage(spr, srcX0, srcY0, srcX1 - srcX0, srcY1 - srcY0, destX, destY, Math.ceil((srcX1 - srcX0) * scale) + 1, Math.ceil(((srcY1 - srcY0) / spr.height) * dh) + 1)
@@ -1975,97 +1975,98 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     }
   }
   // Far hill = accent ground mass against the tinted sky, dark contour on top.
-  const farTopAt = (x) => terrainTopAt(x, H * 0.42, H * 0.035, 1.7)
-  hillLayer(H * 0.42, H * 0.035, pal.accent, 1, 1.7, pal.dark, (x) => farTopAt(x))
+  const farTopAt = (x) => terrainTopAt(x, VP.y + H * 0.035, H * 0.02, 1.7)
+  hillLayer(VP.y + H * 0.035, H * 0.02, pal.accent, 1, 1.7, pal.dark, (x) => farTopAt(x))
 
   // --- road geometry: the road ENTERS FROM THE LEFT BORDER (wide there,
   // under the car), crosses the centre at half width, and tapers to the
   // vanishing point (3/4 W, 1/3 H). Drawn as vertical stepped columns,
   // CONTINUOUS at every phase — hills never cross it.
-  const carW = clamp(Math.min(W * 0.88, H * 4.2), 320, 1100)
-  const carCx = carW * 0.40 + lane * W * 0.018
-  const roadPt = (x) => {
-    const ue = x / Math.max(1, VP.x) // unclamped: ribbon extends past both ends
-    const nearWiden = Math.pow(Math.max(0, 0.5 - ue) / 0.5, 1.2) * H * 0.3 // near half widened freely (owner)
-    const hw = 2 + Math.pow(Math.max(0, 1 - ue), 1.5) * H * 0.2 + nearWiden
-    let cy
-    if (x < 0) {
-      cy = H * 0.82 - x * 0.16 // exits through the bottom-left corner
-    } else if (x < W * 0.5) {
-      const u = clamp(x / Math.max(1, W * 0.5), 0, 1)
-      cy = H * 0.82 + (H * 0.5 - H * 0.82) * smoothstep(0, 1, u)
-    } else if (x <= VP.x) {
-      const u = clamp((x - W * 0.5) / Math.max(1, VP.x - W * 0.5), 0, 1)
-      cy = H * 0.5 + (farTopAt(VP.x) + 2 - H * 0.5) * smoothstep(0, 1, u) // lands ON the horizon at the VP
-    } else {
-      // beyond the VP the ribbon settles onto the horizon shelf and
-      // runs under the city out to the environment edge (faded there)
-      const u = clamp((x - VP.x) / Math.max(1, W - VP.x), 0, 1)
-      cy = VP.y + (farTopAt(x) + 3 - VP.y) * smoothstep(0, 1, u)
-    }
-    cy += lane * H * 0.01 * clamp(1 - ue, 0, 1)
-    return { cy, hw }
+    // --- proper pseudo-3D road geometry (like a racing game): analytic
+  // centreline + elevation in world metres, pinhole projection with
+  // principal point at the vanishing point. Segments are painted
+  // far -> near, so hills occlude correctly by construction.
+  const roadYAt = (z) => 2.1 * Math.sin(z * 0.021) + 1.05 * Math.sin(z * 0.047 + 1.7) + 0.45 * Math.sin(z * 0.11 + 0.6)
+  const roadXAt = (z) => 5.0 * Math.sin(z * 0.0085 + 0.4) + 2.2 * Math.sin(z * 0.021 + 2.1)
+  const camZ = speedPhase * 6.5
+  const carZ = camZ + 5.4
+  const carLatOff = 0.55 + lane * 0.4
+  const carXW = roadXAt(carZ) + carLatOff
+  const FOCAL = H * 3.4
+  const camX = carXW + (VP.x - W * 0.26) * 5.4 / FOCAL // camera right-behind: car lands left-of-frame, rear protrudes
+  const camY = roadYAt(carZ) + 0.9 // pitched camera: car ground lands in-frame (horizon stays at VP.y)
+  const project = (X, Y, Z) => {
+    const dz = Z - camZ
+    if (dz < 1.2) return null
+    const s = FOCAL / dz
+    return { x: VP.x + (X - camX) * s, y: VP.y - (Y - camY) * s, s, z: Z }
   }
-  // World model along the road: s=0 at the vanishing point, s=1 at the
-  // viewer (left edge). Vegetation lives in s and is projected
-  // through roadPt — one perspective for every roadside element.
-  const worldX = (s) => VP.x * Math.pow(1 - clamp(s, 0, 1), 1.35)
-  // No travelling crest: the crawling hump kept notching across the
-  // road (owner: it still overlaps the road). The road is now drawn
-  // CONTINUOUS from the left border to the VP at every phase; hills
-  // stay behind it (far/near layers drawn before the road columns).
-  // near ground layer (ink, one step lighter than the road) then road
-  // columns from the left border to the vanishing point — always
-  // continuous, no column is ever skipped or faded by a hill.
+  const roadHalfW = 4.1
+  const quad = (a, b, c2, d2, col, alpha) => {
+    ctx.save()
+    if (alpha !== undefined) ctx.globalAlpha *= alpha
+    ctx.fillStyle = col
+    ctx.beginPath()
+    ctx.moveTo(a.x, a.y)
+    ctx.lineTo(b.x, b.y)
+    ctx.lineTo(c2.x, c2.y)
+    ctx.lineTo(d2.x, d2.y)
+    ctx.closePath()
+    ctx.fill()
+    ctx.restore()
+  }
   hillLayer(H * 0.5, H * 0.03, pal.accent, 1, 4.2)
-  for (let x = -40; x <= VP.x + 4; x += 4) {
-    const { cy, hw } = roadPt(x)
-    const fadeF = 1
-    if (hw > 9) {
-      pxRect(ctx, x, cy - hw, 4, hw * 2, pal.dark, fadeF)
-      pxRect(ctx, x, cy - hw, 4, 2, pal.accent, 0.85 * fadeF)
-      pxRect(ctx, x, cy + hw - 2, 4, 2, pal.accent, 0.85 * fadeF)
-    } else {
-      // far thin stretch: dark column + solid accent centre line,
-      // reaching the vanishing point uninterrupted.
-      pxRect(ctx, x, cy - hw, 4, hw * 2, pal.dark, fadeF)
-      pxRect(ctx, x, cy - 1, 4, 2, pal.accent, 0.9 * fadeF)
+  {
+    const segLen = 3
+    const drawDist = 150
+    for (let z = camZ + drawDist; z > camZ + 2; z -= segLen) {
+      const z1 = z
+      const z0 = z - segLen
+      const at = (zz, lat) => project(roadXAt(zz) + lat, roadYAt(zz), zz)
+      const L0 = at(z0, -roadHalfW), R0 = at(z0, roadHalfW), L1 = at(z1, -roadHalfW), R1 = at(z1, roadHalfW)
+      if (!L0 || !R0 || !L1 || !R1) continue
+      quad(L1, R1, R0, L0, pal.dark)
+      const e0 = at(z0, -roadHalfW + 0.18), e1 = at(z1, -roadHalfW + 0.18), e2 = at(z1, roadHalfW - 0.18), e3 = at(z0, roadHalfW - 0.18)
+      if (e0 && e1) quad(L1, e1, e0, L0, pal.accent, 0.85)
+      if (e2 && e3) quad(e3, e2, R1, R0, pal.accent, 0.85)
+      if (Math.floor(z0 / segLen) % 2 === 0) {
+        const c0 = at(z0, -0.09), c1 = at(z1, -0.09), c2 = at(z1, 0.09), c3 = at(z0, 0.09)
+        if (c0 && c1 && c2 && c3) quad(c1, c2, c3, c0, pal.cream, 0.9)
+      }
     }
-    // centre dashes streaming left toward the viewer with speed
-    const dashPh = fract(x / Math.max(20, W * 0.085) + speedPhase * 0.8)
-    if (dashPh < 0.42 && hw > 5) pxRect(ctx, x, cy - 1, 4, Math.max(2, hw * 0.14), pal.cream, 0.9 * fadeF)
   }
 
-  // --- roadside vegetation in WORLD units: EVENLY spaced stream
-  // (same rate for all tufts — no clumps, no voids) travelling
-  // s: VP -> viewer. Two depth passes: far side + mid near side are
-  // drawn before the car; near-camera pieces pass IN FRONT of it.
+  // --- roadside vegetation: world objects at fixed lateral offsets,
+  // streamed by camera travel (uniform spacing in z). Objects nearer
+  // than the car pass IN FRONT of it; farther ones behind. Same
+  // projection as the road — perspective is inherent, not faked.
   const drawVegPass = (pass) => {
-    for (let i = 0; i < 12; i++) {
-      const s = fract(i / 12 + driveRnd(i, 41) * 0.03 + el * 0.27)
-      const side = driveRnd(i, 43) > 0.35 ? 1 : -1
-      const afterCar = side > 0 && s >= 0.55
+    for (let i = 0; i < 26; i++) {
+      const rel = fract(i / 26 + driveRnd(i, 41) * 0.02 + camZ / 140) * 136 + 4
+      const afterCar = rel < 5.4
       if (pass === 0 ? afterCar : !afterCar) continue
-      const latW = 0.3 + driveRnd(i, 48) * 1.1
-      const xRoad = worldX(s)
-      const rp = roadPt(clamp(xRoad, 0, VP.x))
-      const vx = xRoad + side * rp.hw * latW
-      let vy = rp.cy + side * rp.hw * latW
-      if (side < 0) vy = Math.max(vy, terrainTopAt(clamp(vx, 0, W), H * 0.42, H * 0.035, 1.7) - 3)
-      if (vx < -30 || vx > W + 30 || vy > H + 12 || vy < H * 0.18) continue
-      const sz = (0.55 + driveRnd(i, 47) * 0.65) * Math.max(2.5, rp.hw) * 1.35
+      const zAbs = camZ + rel
+      const side = driveRnd(i, 43) > 0.35 ? 1 : -1
+      const lat = roadHalfW + 0.5 + driveRnd(i, 48) * 1.8
+      const P = project(roadXAt(zAbs) + side * lat, roadYAt(zAbs), zAbs)
+      if (!P) continue
+      const vx = P.x
+      const vy = P.y
+      if (vx < -40 || vx > W + 40 || vy > H + 16 || vy < -10) continue
+      const sz = (0.5 + driveRnd(i, 47) * 0.45) * P.s
       if (pass === 1) {
         const carLeft = carCx - carW / 2
         if (vx > carLeft - 6 && vx < carLeft + carW + 6 && vy - sz * 1.6 < carBaseY) continue
       }
-      const sway = Math.sin(el * 3 + i * 1.7) * sz * 0.1
-      const alpha = clamp(s * 16, 0, 1) * clamp((0.98 - s) / 0.16, 0, 1)
-      const kind = Math.floor(driveRnd(i, 45) * 4)
+      const sway = Math.sin(el * 3 + i * 1.7) * sz * 0.08
+      const alpha = clamp((140 - rel) / 30, 0, 1) * clamp((rel - 2.2) / 2.5, 0, 1)
+      const kindR = driveRnd(i, 45)
+      const kind = kindR < 0.3 ? 0 : kindR < 0.68 ? 1 : kindR < 0.88 ? 2 : 3
       if (kind === 0) {
         for (let b = 0; b < 4; b++) {
           const bx2 = vx + (b - 1.5) * sz * 0.5
           const bh = sz * (0.7 + driveRnd(i * 4 + b, 44) * 0.7)
-          pxRect(ctx, bx2 + sway * (b / 3), vy - bh, Math.max(1.5, sz * 0.22), bh, b === 1 ? pal.accent : pal.ink, alpha * 0.9)
+          pxRect(ctx, bx2 + sway * (b / 3), vy - bh, Math.max(1.5, sz * 0.22), bh, b % 2 === 0 ? pal.ink : pal.accent, alpha * 0.9)
           pxRect(ctx, bx2 + sway * (b / 3), vy - bh, Math.max(1.5, sz * 0.22), 2, pal.accent, alpha)
         }
       } else if (kind === 1) {
@@ -2102,43 +2103,27 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // --- the car: pinned left (rear may bleed offscreen), >= 1/3 of the
   // default pane width, variant cycling while the mode runs
   const variant = Math.floor(el / (DRIVE_VARIANT_MS / 1000)) % 3
-  const rearPt = roadPt(clamp(carCx - carW * 0.45, 0, VP.x))
-  const frontPt = roadPt(clamp(carCx + carW * 0.45, 0, VP.x))
-  const roadPitchDeg = Math.atan2(rearPt.cy - frontPt.cy, carW * 0.9) * (180 / Math.PI)
-  const carTiltDeg = Math.max(0, 13 - roadPitchDeg * 1.6) // authored diagonal minus road slope (exaggerated x1.6 for readability)
-  // Wheel grounding: the painter anchors BOTH tyre bottoms (sprite
-  // contact-line metadata) onto the road surface at their own screen
-  // x — cy + 0.45·hw sits inside the ribbon on the near half through
-  // which the car drives. carBaseY remains the coarse fallback /
-  // vegetation guard reference.
-  const carBaseY = clamp(rearPt.cy + rearPt.hw * 0.92, H * 0.68, H * 1.02) - heavePx * 0.12
+  const carGroundP = project(carXW, roadYAt(carZ), carZ)
+  const carScale = carGroundP ? carGroundP.s : FOCAL / 5.4
+  const carW = clamp(4.9 * carScale * 1.06, 260, W * 0.92)
+  const carCx = carGroundP ? carGroundP.x : W * 0.3
+  const roadPitchDeg = Math.atan((roadYAt(carZ + 3.2) - roadYAt(carZ - 3.2)) / 6.4) * (180 / Math.PI)
+  const carTiltDeg = clamp(13 - roadPitchDeg * 1.6, 0, 20)
+  const carBaseY = clamp(carGroundP ? carGroundP.y : H * 0.8, H * 0.55, H * 1.05) - heavePx * 0.12
   const groundAtX = (x) => {
-    const rp = roadPt(clamp(x, 0, VP.x))
-    return rp.cy + rp.hw * (0.92 + lane * 0.1)
+    // sprite u -> world z along the car (u 0.5 = car centre): the wheel
+    // contact line through the lane point at that z (stable, no search)
+    const u = (x - (carCx - carW / 2)) / Math.max(1, carW)
+    const z = carZ + (u - 0.5) * 4.9
+    const P = project(roadXAt(z) + carLatOff, roadYAt(z), z)
+    return P ? P.y : carBaseY
   }
   drawDriveCar(ctx, pal, variant, carCx, carBaseY, carW, tSec, heavePx, pitchPx, speedN, carTiltDeg, groundAtX)
   drawVegPass(1)
-  // --- foreground parallax tufts: near-plain roadside pieces sweeping
-  // past the camera at bottom-right (the roadside ones at left hide
-  // behind the car; these guarantee the rush-past read).
-  for (let j = 0; j < 3; j++) {
-    const ph2 = fract(el / 6.5 + j / 3 + driveRnd(j, 88) * 0.05)
-    const fx = W * (0.99 - 0.34 * ph2) // ends right of the nose, fading into camera
-    const fy = H * (0.8 + 0.17 * ph2)
-    const fsz = (10 + ph2 * 34) * hs
-    const fa = Math.sin(ph2 * Math.PI) * 0.95
-    if (j === 0) {
-      pxRect(ctx, fx - fsz * 0.9, fy - fsz * 0.55, fsz * 1.8, fsz * 0.55, pal.dark, fa)
-      pxRect(ctx, fx - fsz * 0.6, fy - fsz * 0.95, fsz * 1.2, fsz * 0.45, pal.dark, fa)
-      pxRect(ctx, fx - fsz * 0.6, fy - fsz * 0.95, fsz * 1.2, 2, pal.accent, fa)
-    } else if (j === 1) {
-      for (let b = 0; b < 5; b++) {
-        const bh = fsz * (0.8 + driveRnd(j * 7 + b, 89) * 0.6)
-        pxRect(ctx, fx + (b - 2) * fsz * 0.4, fy - bh, Math.max(2, fsz * 0.18), bh, b === 2 ? pal.accent : pal.ink, fa)
-      }
-    } else {
-      pxRect(ctx, fx - fsz * 0.7, fy - fsz * 0.45, fsz * 1.4, fsz * 0.45, pal.dark, fa)
-      pxRect(ctx, fx - fsz * 0.7, fy - fsz * 0.45, fsz * 1.4, 3, pal.accent, fa * 0.9)
+  // --- sparse echo dashes dissolving the right field (reference texture)
+  for (let ey = 12; ey < H - 8; ey += 9) {
+    for (let ex = W * 0.45; ex < W - 8; ex += 13) {
+      if (fract(Math.sin(ex * 12.9898 + ey * 78.233) * 43758.5453) > 0.982) pxRect(ctx, ex, ey, 3, 2, pal.dark, 0.35)
     }
   }
 
@@ -2484,7 +2469,7 @@ function ParkingPane() {
         const show = !s.placeholder && s.state === 'active' && (s.lastActive || 0) > 0
         if (!show && hits.plates && hits.plates.has(s.id) && !fallsRef.current.has(s.id)) {
           const pp = hits.plates.get(s.id)
-          fallsRef.current.set(s.id, { t0: tNow, x: pp.x, y: pp.y, rot: -0.06, dir: hashFor(s.id) % 2 ? 1 : -1, txt: pp.txt || fmtIdle(Math.max(0, nowSec() - (s.lastActive || nowSec()))) })
+          fallsRef.current.set(s.id, { t0: tNow, x: pp.x, y: pp.y, rot: -0.06, dir: hashFor(s.id) % 2 ? 1 : -1, txt: pp.txt || fmtAge(Math.max(0, nowSec() - (s.lastActive || nowSec()))) })
           hits.plates.delete(s.id)
         }
       }
@@ -2634,12 +2619,29 @@ function ctx_storage_set_key(k, v) {
   if (STORAGE) STORAGE.set(k, v)
 }
 
+// ctx.rest is bound in register() alongside storage: it reaches this
+// plugin's Python backend (backend/dashboard/plugin_api.py) mounted
+// at /api/plugins/agent-parking/. Null on older hosts -> park/wake
+// refuse honestly (see startToggle) instead of faking a park.
+let REST = null
+async function park_rest(path, body) {
+  if (!REST) return null
+  try {
+    const res = body ? await REST(path, { method: 'POST', body }) : await REST(path)
+    if (res && typeof res.json === 'function') return await res.json()
+    return res && typeof res === 'object' ? res : null
+  } catch (e) {
+    return null
+  }
+}
+
 export default {
   id: ID, // must match the folder name: desktop-plugins/agent-parking/
   name: 'Agent Parking',
   defaultEnabled: true,
   register(ctx) {
     STORAGE = ctx.storage || null
+    REST = ctx && typeof ctx.rest === 'function' ? ctx.rest : null
     ctx.register({
       id: 'agent-parking',
       area: 'panes',
