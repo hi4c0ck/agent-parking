@@ -2055,6 +2055,40 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   }
   tufts.sort((a, b) => b.zAbs - a.zAbs)
   let tuftIdx = 0
+  // Near-plane clipping in WORLD space: quads crossing the camera plane
+  // are clipped at dz=NEAR before projection. (Clamping dz bent geometry
+  // behind the camera into arcs sweeping the viewport — owner diagnosis.)
+  const NEAR = 2.2
+  const clipNear = (pts) => {
+    const out = []
+    for (let i = 0; i < pts.length; i++) {
+      const cur = pts[i]
+      const prev = pts[(i + pts.length - 1) % pts.length]
+      const dc = cur[2] - camZ - NEAR
+      const dp = prev[2] - camZ - NEAR
+      if ((dc >= 0) !== (dp >= 0)) {
+        const t = dp / (dp - dc)
+        out.push([prev[0] + (cur[0] - prev[0]) * t, prev[1] + (cur[1] - prev[1]) * t, prev[2] + (cur[2] - prev[2]) * t])
+      }
+      if (dc >= 0) out.push(cur)
+    }
+    return out
+  }
+  const quadW = (wpts, col) => {
+    const cp = clipNear(wpts)
+    if (cp.length < 3) return
+    ctx.save()
+    ctx.fillStyle = col
+    ctx.beginPath()
+    cp.forEach(([X, Y, Z], i) => {
+      const p = project(X, Y, Z)
+      if (i) ctx.lineTo(p.x, p.y)
+      else ctx.moveTo(p.x, p.y)
+    })
+    ctx.closePath()
+    ctx.fill()
+    ctx.restore()
+  }
   {
     const segLen = 3
     const drawDist = 150
@@ -2062,21 +2096,19 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     for (let z = zTop; z > camZ - 2; z -= segLen) {
       const z1 = z
       const z0 = z - segLen
-      const at = (zz, lat) => project(roadXAt(zz) + lat, roadYAt(zz), zz)
       const ov = 0.18 // overlap: AA fringes blend over same colour (no transverse seams)
-      const L0 = at(z0 - ov, -roadHalfW), R0 = at(z0 - ov, roadHalfW), L1 = at(z1 + ov, -roadHalfW), R1 = at(z1 + ov, roadHalfW)
-      if (!L0 || !R0 || !L1 || !R1) continue
-      const latExt = clamp(8000 / Math.max(1, L0.s) - 20, 0, 170) // total quad extent < ~8k px at ANY pane height (rasterizer limit)
-      const GL0 = at(z0 - ov, -roadHalfW - latExt), GL1 = at(z1 + ov, -roadHalfW - latExt), GR0 = at(z0 - ov, roadHalfW + latExt), GR1 = at(z1 + ov, roadHalfW + latExt)
-      if (GL0 && GL1) quad(GL1, L1, L0, GL0, pal.accent)
-      if (GR0 && GR1) quad(R1, GR1, GR0, R0, pal.accent)
-      quad(L1, R1, R0, L0, pal.dark)
-      const e0 = at(z0 - ov, -roadHalfW + 0.18), e1 = at(z1 + ov, -roadHalfW + 0.18), e2 = at(z1 + ov, roadHalfW - 0.18), e3 = at(z0 - ov, roadHalfW - 0.18)
-      if (e0 && e1) quad(L1, e1, e0, L0, pal.accent)
-      if (e2 && e3) quad(e3, e2, R1, R0, pal.accent)
+      const W = (zz, lat) => [roadXAt(zz) + lat, roadYAt(zz), zz]
+      const L0 = W(z0 - ov, -roadHalfW), R0 = W(z0 - ov, roadHalfW), L1 = W(z1 + ov, -roadHalfW), R1 = W(z1 + ov, roadHalfW)
+      const latExt = clamp(8000 / Math.max(1, FOCAL / Math.max(z0 - ov - camZ, 2.2)) - 20, 0, 170) // quad extent < ~8k px at ANY pane height
+      quadW([W(z1 + ov, -roadHalfW - latExt), L1, L0, W(z0 - ov, -roadHalfW - latExt)], pal.accent)
+      quadW([R1, W(z1 + ov, roadHalfW + latExt), W(z0 - ov, roadHalfW + latExt), R0], pal.accent)
+      quadW([L1, R1, R0, L0], pal.dark)
+      const e0 = W(z0 - ov, -roadHalfW + 0.18), e1 = W(z1 + ov, -roadHalfW + 0.18), e2 = W(z1 + ov, roadHalfW - 0.18), e3 = W(z0 - ov, roadHalfW - 0.18)
+      quadW([L1, e1, e0, L0], pal.accent)
+      quadW([e3, e2, R1, R0], pal.accent)
       if (Math.floor(z0 / segLen) % 2 === 0) {
-        const c0 = at(z0 - ov, -0.09), c1 = at(z1 + ov, -0.09), c2 = at(z1 + ov, 0.09), c3 = at(z0 - ov, 0.09)
-        if (c0 && c1 && c2 && c3) quad(c1, c2, c3, c0, pal.cream)
+        const c0 = W(z0 - ov, -0.09), c1 = W(z1 + ov, -0.09), c2 = W(z1 + ov, 0.09), c3 = W(z0 - ov, 0.09)
+        quadW([c1, c2, c3, c0], pal.cream)
       }
       while (tuftIdx < tufts.length && !tufts[tuftIdx].afterCar && tufts[tuftIdx].zAbs > z0) {
         tufts[tuftIdx].draw(false)
