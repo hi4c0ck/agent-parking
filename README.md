@@ -58,14 +58,24 @@ in the top-right corner, which returns to the parking lot.
   radio dot off rebuilds the ramp from the current profile's paint.
 - **Road** enters wide from the **left border** under the car, crosses
   the centre at half width and tapers to the vanishing point
-  (3/4 width, 1/3 height), diving behind a crest hill just before it;
-  centre dashes stream toward the viewer with speed.
+  (3/4 width, 1/3 height), landing on the horizon shelf at the VP;
+  centre dashes stream toward the viewer with speed. The road is
+  drawn **continuous at every phase** — no travelling crest crosses
+  it (hills stay behind the road columns).
 - **Car** is a rear three-quarter sports car (dark rear panel with
   wrap taillights + plate, two-row spoiler wing, cabin offset right,
-  bigger/lower rear wheel) pinned to the left edge, drawn in vertical
-  strips with a travelling block-shift wave; bumps lift the rear first,
-  periodic surges/lane wander keep the cruise alive. Wing variants
-  (big wing / ducktail / lower wing + roof box) cycle while driving.
+  bigger/lower rear wheel) pinned to the left edge, built from the
+  authored polygon reference with the front stretched past the front
+  hub (proper hood overhang, no flattened snout). Both tyre bottoms
+  are anchored onto the road surface line at their own screen x
+  (contact-line metadata from the sprite), so all wheels stay on the
+  road while the spring suspension flexes the bodywork between the
+  hubs. The sprite is drawn as a grid of blocks with its-in-your-head
+  style animation: discrete 12fps stepped tile wobble plus whole
+  scanline-band sideways drift, damped at the planted tyres. Bumps
+  lift the rear first, periodic surges/lane wander keep the cruise
+  alive. Wing variants (big wing / ducktail / lower wing + roof box)
+  cycle while driving.
 - **Backgrounds cycle** every ~16 s as **local clusters** rising from
   behind the horizon on the right third: tower cluster with comic
   diagonal shadows, striped synthwave sun, two-row pine cluster,

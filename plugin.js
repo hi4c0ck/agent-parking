@@ -1567,13 +1567,15 @@ function buildDriveCarSprite(pal, variant, tiltDeg) {
     }
   }
   // Turn slightly toward the viewer: rear zone stretched wide,
-  // side gear compressed a touch (fisheye will forgive the rest).
+  // side gear kept at full length (the old 0.82 front compression
+  // flattened the snout — front now stays 1.0, sides read via nose
+  // extension below instead of squashing the front end).
   for (const sh of SH) {
-    const xf = (x) => (x < 0.36 ? x * 1.28 : 0.4608 + (x - 0.36) * 0.82)
+    const xf = (x) => (x < 0.36 ? x * 1.15 : 0.414 + (x - 0.36) * 1.0)
     if (sh[0] === 'e') {
       const cx0 = sh[1]
       sh[1] = xf(cx0)
-      if (cx0 < 0.36) sh[3] *= 1.28
+      if (cx0 < 0.36) sh[3] *= 1.15
     } else {
       sh[1] = sh[1].map(([x, y]) => [xf(x), y])
     }
@@ -1583,6 +1585,32 @@ function buildDriveCarSprite(pal, variant, tiltDeg) {
     if (sh[0] === 'e') continue
     sh[1] = sh[1].map(([x, y]) => (x > 0.14 && x < 0.60 && y > 0.15 && y < 0.48 ? [x, 0.32 + (y - 0.32) * 1.38] : [x, y]))
   }
+  // Nose extension: the authored reference ends at x~0.67 — only ~0.08
+  // of overhang past the front hub, so the snout reads as a blunt
+  // flattened drop. Stretch ONLY past the front hub (pivot = front
+  // wheel centre after all transforms, so the wheel itself never
+  // moves or ovalises — ellipse centres shift, radii don't).
+  const wheelEllipse = (ry) => SH.find((sh) => sh[0] === 'e' && Math.abs(sh[4] - ry) < 0.01)
+  const frontWheel0 = wheelEllipse(0.125)
+  if (frontWheel0) {
+    const pivot = frontWheel0[1]
+    const NOSE_STRETCH = 2.4
+    const xf2 = (x) => (x > pivot ? pivot + (x - pivot) * NOSE_STRETCH : x)
+    for (const sh of SH) {
+      if (sh[0] === 'e') sh[1] = xf2(sh[1])
+      else sh[1] = sh[1].map(([x, y]) => [xf2(x), y])
+    }
+  }
+  // Wheel contact metadata for the painter: post-transform hub u and
+  // tyre-bottom v of the two ground wheels (rear ry 0.185, front
+  // 0.125 in authored units — radii survive every transform above).
+  // drawDriveCar anchors these onto the road line so BOTH tyres sit
+  // on the road instead of floating off the sprite's empty bottom.
+  const rearWheel0 = wheelEllipse(0.185)
+  spr.__wheels = [rearWheel0, frontWheel0]
+    .filter(Boolean)
+    .map((sh) => ({ u: sh[1], vBot: sh[2] + sh[4] }))
+    .sort((a, b) => a.u - b.u)
   const pathOf = (sh) => {
     c.beginPath()
     if (sh[0] === 'e') {
@@ -1632,7 +1660,7 @@ function buildDriveCarSprite(pal, variant, tiltDeg) {
   return spr
 }
 
-function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx, speedN, tiltDeg) {
+function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx, speedN, tiltDeg, groundAtX) {
   const spr = buildDriveCarSprite(pal, variant, tiltDeg)
   const scale = carW / spr.width
   const carH = carW * (spr.height / spr.width)
@@ -1640,20 +1668,77 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   ctx.save()
   ctx.imageSmoothingEnabled = false
   const strip = Math.max(1, Math.round(4 / Math.max(0.5, scale)))
-  // Springs live at the wheels: strips near a wheel hub barely move,
-  // bodywork between/above them compresses — blocky 2px-quantised dy.
-  const wheelMask = (u) => clamp(Math.min(Math.abs(u - 0.19), Math.abs(u - 0.79)) / 0.16, 0, 1)
+  // Ground contact: the sprite's empty bottom rows used to be the
+  // anchor, so both tyres floated (front worst — its bottom sits at
+  // v~0.65 of the sprite). Anchor instead on the tyre-contact line
+  // through both wheel bottoms (sprite metadata) mapped onto the
+  // road surface line through the same screen x positions.
+  const wheels = spr.__wheels && spr.__wheels.length === 2 ? spr.__wheels : [{ u: 0.39, vBot: 0.88 }, { u: 0.66, vBot: 0.65 }]
+  const rearW = wheels[0]
+  const frontW = wheels[1]
+  const gRear = groundAtX ? groundAtX(left + rearW.u * carW) : baseY
+  const gFront = groundAtX ? groundAtX(left + frontW.u * carW) : baseY
+  const spanU = Math.max(0.05, frontW.u - rearW.u)
+  const contactAt = (u) => {
+    const t = clamp((u - rearW.u) / spanU, -0.25, 1.25)
+    return { cv: rearW.vBot + (frontW.vBot - rearW.vBot) * t, gy: gRear + (gFront - gRear) * t }
+  }
+  // Springs live at the wheels: strips near a hub barely move,
+  // bodywork between/above them compresses — smooth, quantised dy.
+  // Hubs come from the sprite metadata (the old hard-coded 0.19/0.79
+  // never matched the transformed wheel positions, so the wheels
+  // themselves were being bounced off the ground).
+  const wheelMask = (u) => clamp(Math.min(Math.abs(u - rearW.u), Math.abs(u - frontW.u)) / 0.14, 0, 1)
   const squash = clamp(1 + pitchPx * 0.009, 0.93, 1.07)
   const destH = carH * squash
-  for (let sx = 0; sx < spr.width; sx += strip) {
-    const u = sx / spr.width
+  const springDyAt = (u) => {
     let dy = (bumpPx * (0.3 + 0.7 * (1 - u) * (1 - u)) - pitchPx * (u - 0.4)) * 0.55
     dy *= 0.12 + 0.88 * wheelMask(u)
-    dy += carH * 0.055 * (1 - u) * (1 - u) // fisheye sag: rear sits lower
-    dy = Math.round(dy) // smooth deformation (texture moves with the strip)
-    const bulge = (1 + 0.10 * Math.exp(-Math.pow(u - 0.3, 2) / 0.045)) * (1 + bumpPx * 0.0035)
-    const dh = destH * bulge
-    ctx.drawImage(spr, sx, 0, strip, spr.height, Math.round(left + sx * scale), Math.round(baseY - dh + dy), Math.ceil(strip * scale) + 1, dh)
+    return Math.round(dy)
+  }
+  // Block animation, its-in-your-head style: the sprite is drawn as
+  // a grid of BLOCKS stepped at a discrete 12fps cadence — whole
+  // scanline bands slide sideways in whole steps (line-by-line
+  // drift) and individual bricks wobble in whole pixels, both from
+  // a deterministic hash (no per-block state, harness-safe). Tiles
+  // near a planted tyre are damped so contact with the road holds.
+  const blkFrame = Math.floor(tSec * 12)
+  const blkHash = (a, b, c, d) => {
+    let n = (a * 374761393 + b * 668265263 + c * 1274126177 + d * 2246822519) ^ (a * b * 668265263 + c * d * 3266489917)
+    n = (n ^ (n >> 13)) * 1274126177
+    return ((n ^ (n >> 16)) >>> 0) / 4294967295
+  }
+  const tileWpx = Math.max(3, strip * 3)
+  const tileHpx = Math.max(4, Math.round(spr.height / 5))
+  const ovX = 3
+  const ovY = 2
+  let tileRow = 0
+  for (let ty = 0; ty < spr.height; ty += tileHpx, tileRow++) {
+    const th = Math.min(tileHpx, spr.height - ty)
+    const srcY0 = Math.max(0, ty - ovY)
+    const srcY1 = Math.min(spr.height, ty + th + ovY)
+    // whole-band sideways drift, re-stepped every 3 frames (4 Hz)
+    const rowShiftBase = (blkHash(tileRow, Math.floor(blkFrame / 3), 7, 1) - 0.5) * 2 * tileWpx * scale * 0.3
+    let tileCol = 0
+    for (let sx = 0; sx < spr.width; sx += tileWpx, tileCol++) {
+      const tw = Math.min(tileWpx, spr.width - sx)
+      const u = (sx + tw / 2) / spr.width
+      const srcX0 = Math.max(0, sx - ovX)
+      const srcX1 = Math.min(spr.width, sx + tw + ovX)
+      const { cv, gy } = contactAt(u)
+      const dy = springDyAt(u)
+      const bulge = (1 + 0.1 * Math.exp(-Math.pow(u - 0.3, 2) / 0.045)) * (1 + bumpPx * 0.0035)
+      const dh = destH * bulge
+      const wheelProx = 1 - wheelMask(u)
+      const tileBotV = (ty + th) / spr.height
+      const damp = tileBotV > cv - 0.18 ? 1 - 0.85 * wheelProx : 1
+      const rowShift = Math.round(rowShiftBase * (tileBotV > cv - 0.18 ? 1 - 0.5 * wheelProx : 1))
+      // per-brick wobble re-stepped every 2 frames (6 Hz), whole px
+      const wob = Math.round((blkHash(tileCol, tileRow, blkFrame >> 1, 3) - 0.5) * 2 * tileHpx * (dh / spr.height) * 0.35) * damp
+      const destX = Math.round(left + srcX0 * scale) + rowShift
+      const destY = Math.round(gy + dy + wob - cv * dh + (srcY0 / spr.height) * dh)
+      ctx.drawImage(spr, srcX0, srcY0, srcX1 - srcX0, srcY1 - srcY0, destX, destY, Math.ceil((srcX1 - srcX0) * scale) + 1, Math.ceil(((srcY1 - srcY0) / spr.height) * dh) + 1)
+    }
   }
   ctx.restore()
   return carH
@@ -1905,9 +1990,8 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
 
   // --- road geometry: the road ENTERS FROM THE LEFT BORDER (wide there,
   // under the car), crosses the centre at half width, and tapers to the
-  // vanishing point (3/4 W, 1/3 H). Drawn as vertical stepped columns;
-  // a crest hill occludes a short stretch just before the VP while the
-  // thin line still reaches it.
+  // vanishing point (3/4 W, 1/3 H). Drawn as vertical stepped columns,
+  // CONTINUOUS at every phase — hills never cross it.
   const carW = clamp(Math.min(W * 0.8, H * 3.9), 300, 980)
   const carCx = carW * 0.40 + lane * W * 0.018
   const roadPt = (x) => {
@@ -1932,48 +2016,27 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     return { cy, hw }
   }
   // World model along the road: s=0 at the vanishing point, s=1 at the
-  // viewer (left edge). Crest + vegetation live in s and are projected
+  // viewer (left edge). Vegetation lives in s and is projected
   // through roadPt — one perspective for every roadside element.
   const worldX = (s) => VP.x * Math.pow(1 - clamp(s, 0, 1), 1.35)
-  const worldS = (x) => 1 - Math.pow(clamp(x / VP.x, 0, 1), 1 / 1.35)
-  const crestCyc = fract(el / 26)
-  const crestS = crestCyc < 0.75 ? -0.06 + 0.38 * (crestCyc / 0.75) : -0.06
-  const crestHalfS = 0.085
-  const crestX0 = worldX(clamp(crestS + crestHalfS, 0, 1))
-  const crestX1 = worldX(clamp(crestS - crestHalfS, 0, 1))
-  const humpTopAt = (x) => {
-    const ds = (worldS(x) - crestS) / crestHalfS
-    const prof = Math.pow(Math.max(0, 1 - ds * ds), 0.75)
-    const rp = roadPt(clamp(x, 0, VP.x))
-    return rp.cy - Math.min(H * 0.42, 2.1 * rp.hw * prof) + Math.sin(x * 0.05 + hillOff * 0.02) * 1.6
-  }
-  for (let x = crestX0; x < crestX1; x += 6) {
-    if (x < -8 || x > W + 8) continue
-    const top = humpTopAt(x)
-    const rpC = roadPt(clamp(x, 0, VP.x))
-    const bot = rpC.cy + rpC.hw + 8
-    if (bot <= top) continue
-    if (top >= farTopAt(x) + 2) continue // below horizon crest merges into ground (no crack across the road)
-    pxRect(ctx, x, snap3(top), 6, bot - top, mixHex(pal.accent, pal.dark, 0.12))
-    pxRect(ctx, x, snap3(top), 6, 2, pal.dark, 0.8) // crest contour line
-  }
+  // No travelling crest: the crawling hump kept notching across the
+  // road (owner: it still overlaps the road). The road is now drawn
+  // CONTINUOUS from the left border to the VP at every phase; hills
+  // stay behind it (far/near layers drawn before the road columns).
   // near ground layer (ink, one step lighter than the road) then road
-  // columns from the left border to the vanishing point; columns whose
-  // centre sits below the crest silhouette are occluded by the hill.
+  // columns from the left border to the vanishing point — always
+  // continuous, no column is ever skipped or faded by a hill.
   hillLayer(H * 0.5, H * 0.03, pal.accent, 1, 4.2)
   for (let x = -40; x <= VP.x + 4; x += 4) {
     const { cy, hw } = roadPt(x)
-    if (x >= crestX0 && x <= crestX1 && cy > humpTopAt(x) - 2) continue
-    const occFade = x >= crestX0 && x <= crestX1 ? clamp((humpTopAt(x) - cy) / 40, 0, 1) : 1
-    const fadeF = occFade
+    const fadeF = 1
     if (hw > 9) {
       pxRect(ctx, x, cy - hw, 4, hw * 2, pal.dark, fadeF)
       pxRect(ctx, x, cy - hw, 4, 2, pal.accent, 0.85 * fadeF)
       pxRect(ctx, x, cy + hw - 2, 4, 2, pal.accent, 0.85 * fadeF)
     } else {
-      // far thin stretch: dark column + solid accent centre line; the
-      // crest occlusion above hides the middle slice, the line
-      // re-emerges beyond the crest and reaches the vanishing point.
+      // far thin stretch: dark column + solid accent centre line,
+      // reaching the vanishing point uninterrupted.
       pxRect(ctx, x, cy - hw, 4, hw * 2, pal.dark, fadeF)
       pxRect(ctx, x, cy - 1, 4, 2, pal.accent, 0.9 * fadeF)
     }
@@ -2052,9 +2115,17 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const frontPt = roadPt(clamp(carCx + carW * 0.45, 0, VP.x))
   const roadPitchDeg = Math.atan2(rearPt.cy - frontPt.cy, carW * 0.9) * (180 / Math.PI)
   const carTiltDeg = Math.max(0, 13 - roadPitchDeg * 1.6) // authored diagonal minus road slope (exaggerated x1.6 for readability)
-  const carRoad = rearPt
-  const carBaseY = clamp(carRoad.cy + carRoad.hw * 0.5, H * 0.68, H * 1.02) - heavePx * 0.12
-  drawDriveCar(ctx, pal, variant, carCx, carBaseY, carW, tSec, heavePx, pitchPx, speedN, carTiltDeg)
+  // Wheel grounding: the painter anchors BOTH tyre bottoms (sprite
+  // contact-line metadata) onto the road surface at their own screen
+  // x — cy + 0.45·hw sits inside the ribbon on the near half through
+  // which the car drives. carBaseY remains the coarse fallback /
+  // vegetation guard reference.
+  const carBaseY = clamp(rearPt.cy + rearPt.hw * 0.45, H * 0.68, H * 1.02) - heavePx * 0.12
+  const groundAtX = (x) => {
+    const rp = roadPt(clamp(x, 0, VP.x))
+    return rp.cy + rp.hw * 0.45
+  }
+  drawDriveCar(ctx, pal, variant, carCx, carBaseY, carW, tSec, heavePx, pitchPx, speedN, carTiltDeg, groundAtX)
   drawVegPass(1)
   // --- foreground parallax tufts: near-plain roadside pieces sweeping
   // past the camera at bottom-right (the roadside ones at left hide
