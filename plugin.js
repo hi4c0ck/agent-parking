@@ -1544,6 +1544,28 @@ function buildDriveCarSprite(pal, variant) {
     }
     SH.push(['p', [[0.20, 0.125], [0.30, 0.11], [0.305, 0.20], [0.205, 0.215]], 'base'])
   }
+  // Untilt: reference car sits on a diagonal axis (its road is diagonal);
+  // our road is level, so rotate authored points by -13deg in pixel
+  // space. Ellipse centers move, radii stay — wheels remain upright.
+  const UNTILT = (13 * Math.PI) / 180
+  const pcx = 0.34 * COLS
+  const pcy = 0.55 * ROWS
+  const rotPt = (x, y) => {
+    const dx = x * COLS - pcx
+    const dy = y * ROWS - pcy
+    const ca = Math.cos(UNTILT)
+    const sa = Math.sin(UNTILT)
+    return [(pcx + dx * ca - dy * sa) / COLS, (pcy + dx * sa + dy * ca) / ROWS]
+  }
+  for (const sh of SH) {
+    if (sh[0] === 'e') {
+      const [nx, ny] = rotPt(sh[1], sh[2])
+      sh[1] = nx
+      sh[2] = ny
+    } else {
+      sh[1] = sh[1].map(([x, y]) => rotPt(x, y))
+    }
+  }
   const pathOf = (sh) => {
     c.beginPath()
     if (sh[0] === 'e') {
