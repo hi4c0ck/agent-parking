@@ -1516,16 +1516,16 @@ function buildDriveCarSprite(pal, variant, tiltDeg) {
     ['p', [[0.10, 0.24], [0.36, 0.19], [0.51, 0.36], [0.28, 0.43], [0.04, 0.45]], 'base'],
     ['p', [[0.11, 0.27], [0.27, 0.24], [0.26, 0.40], [0.07, 0.42]], 'ink'],
     ['p', [[0.31, 0.23], [0.36, 0.22], [0.48, 0.34], [0.30, 0.40]], 'ink'],
-    ['p', [[0.08, 0.15], [0.10, 0.145], [0.09, 0.245], [0.07, 0.25]], 'base', 'wing'],
-    ['p', [[0.24, 0.125], [0.26, 0.12], [0.25, 0.215], [0.23, 0.22]], 'base', 'wing'],
+    ['p', [[0.072, 0.15], [0.108, 0.145], [0.098, 0.245], [0.062, 0.25]], 'base', 'wing'],
+    ['p', [[0.232, 0.125], [0.268, 0.12], [0.258, 0.215], [0.222, 0.22]], 'base', 'wing'],
     ['p', [[0.03, 0.10], [0.30, 0.06], [0.31, 0.10], [0.02, 0.14]], 'base', 'wing'],
     ['p', [[0.015, 0.08], [0.035, 0.078], [0.03, 0.165], [0.01, 0.168]], 'base', 'wing'],
     ['p', [[0.295, 0.04], [0.318, 0.037], [0.313, 0.125], [0.29, 0.128]], 'base', 'wing'],
-    ['e', 0.34, 0.70, 0.048, 0.185, 'ink'],
-    ['e', 0.345, 0.70, 0.026, 0.100, 'base'],
+    ['e', 0.34, 0.70, 0.055, 0.185, 'ink'],
+    ['e', 0.345, 0.70, 0.030, 0.100, 'base'],
     ['e', 0.345, 0.70, 0.010, 0.036, 'ink'],
-    ['e', 0.59, 0.52, 0.034, 0.125, 'ink'],
-    ['e', 0.593, 0.52, 0.018, 0.066, 'base'],
+    ['e', 0.59, 0.52, 0.050, 0.125, 'ink'],
+    ['e', 0.593, 0.52, 0.027, 0.066, 'base'],
     ['e', 0.593, 0.52, 0.007, 0.024, 'ink'],
   ]
   if (variant === 1) {
@@ -1580,7 +1580,7 @@ function buildDriveCarSprite(pal, variant, tiltDeg) {
   // Cabin vertical stretch: greenhouse was squashed by untilt+aspect.
   for (const sh of SH) {
     if (sh[0] === 'e') continue
-    sh[1] = sh[1].map(([x, y]) => (x > 0.14 && x < 0.60 && y > 0.15 && y < 0.48 ? [x, 0.32 + (y - 0.32) * 1.38] : [x, y]))
+    sh[1] = sh[1].map(([x, y]) => (x > 0.14 && x < 0.60 && y > 0.15 && y < 0.48 ? [x, 0.32 + (y - 0.32) * 1.5] : [x, y]))
   }
   // Nose extension: the authored reference ends at x~0.67 — only ~0.08
   // of overhang past the front hub, so the snout reads as a blunt
@@ -1971,7 +1971,8 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const carCx = carW * 0.40 + lane * W * 0.018
   const roadPt = (x) => {
     const ue = x / Math.max(1, VP.x) // unclamped: ribbon extends past both ends
-    const hw = 2 + Math.pow(Math.max(0, 1 - ue), 1.5) * H * 0.2
+    const nearWiden = Math.pow(Math.max(0, 0.5 - ue) / 0.5, 1.2) * H * 0.3 // near half widened freely (owner)
+    const hw = 2 + Math.pow(Math.max(0, 1 - ue), 1.5) * H * 0.2 + nearWiden
     let cy
     if (x < 0) {
       cy = H * 0.82 - x * 0.16 // exits through the bottom-left corner
