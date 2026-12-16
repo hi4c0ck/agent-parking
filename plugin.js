@@ -1734,7 +1734,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     const cA = contactAt(u)
     const prof = spr.__bottomProfile
     const cv = prof ? prof[Math.min(spr.width - 1, Math.floor(u * spr.width))] : cA.cv
-    const gy = groundAtX ? groundAtX(left + u * carW) : cA.gy
+    const gy = cA.gy // screen-space contact line (axle-exact at wheels): true per-strip projection pushed the rear half below frame
     const dy = springDyAt(u)
     const dh = destH
     ctx.drawImage(spr, sx, 0, stw, spr.height, Math.round(left + sx * scale), Math.round(gy + dy - cv * dh), Math.ceil(stw * scale) + 1, dh)
