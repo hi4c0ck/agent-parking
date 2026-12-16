@@ -1678,6 +1678,17 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
       }
     }
     c.putImageData(img, 0, 0)
+    // Bottom profile (last opaque row per column, v fraction): the painter
+    // anchors each strip's actual content bottom on the road surface, so
+    // shadow/splitter/wheels never float or sink between the hubs.
+    const bp = new Array(COLS).fill(0)
+    for (let y = 0; y < ROWS; y++) {
+      const base = y * COLS * 4
+      for (let x = 0; x < COLS; x++) {
+        if (d[base + x * 4 + 3] > 0) bp[x] = (y + 1) / ROWS
+      }
+    }
+    spr.__bottomProfile = bp
     spr.__wheels = DRIVE_CAR_WHEELS
     return spr
   }
@@ -1722,7 +1733,10 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   for (let sx = 0; sx < spr.width; sx += strip) {
     const stw = Math.min(strip, spr.width - sx)
     const u = (sx + stw / 2) / spr.width
-    const { cv, gy } = contactAt(u)
+    const cA = contactAt(u)
+    const prof = spr.__bottomProfile
+    const cv = prof ? prof[Math.min(spr.width - 1, Math.floor(u * spr.width))] : cA.cv
+    const gy = groundAtX ? groundAtX(left + u * carW) : cA.gy
     const dy = springDyAt(u)
     const dh = destH
     ctx.drawImage(spr, sx, 0, stw, spr.height, Math.round(left + sx * scale), Math.round(gy + dy - cv * dh), Math.ceil(stw * scale) + 1, dh)
@@ -2145,10 +2159,14 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const roadPitchDeg = Math.atan((roadYAt(carZ + 3.2) - roadYAt(carZ - 3.2)) / 6.4) * (180 / Math.PI)
   const carBaseY = clamp(carGroundP ? carGroundP.y : H * 0.8, H * 0.55, H * 1.05) - heavePx * 0.12
   const groundAtX = (x) => {
-    // sprite u -> world z along the car (u 0.5 = car centre): the wheel
-    // contact line through the lane point at that z (stable, no search)
+    // sprite u -> world z, calibrated EXACTLY at the axles (rear carZ-1.35,
+    // front carZ+1.45): elevation changes land on the tyres, not between
+    // them (the front wheel used to fly on crests).
     const u = (x - (carCx - carW / 2)) / Math.max(1, carW)
-    const z = carZ + (u - 0.5) * 4.9
+    const rw = DRIVE_CAR_WHEELS[0]
+    const fw = DRIVE_CAR_WHEELS[1]
+    const t = clamp((u - rw.u) / Math.max(0.05, fw.u - rw.u), -1.5, 2.5)
+    const z = carZ - 1.35 + t * 2.8
     const P = project(roadXAt(z) + carLatOff, roadYAt(z), z)
     return P ? P.y : carBaseY
   }
