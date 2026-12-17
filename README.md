@@ -1,4 +1,4 @@
-# Agent Parking
+# Agent Parking — profile control center
 
 Bottom-strip parking-lot widget for Hermes profiles (desktop plugin):
 each profile is a bay with a pixel car, a bubbling fuel column by the
@@ -7,11 +7,32 @@ with a central driving aisle. Everything is drawn on a single canvas
 in the its-in-your-head portrait style (rAF loop, sprite-baked cars,
 theme vars resolved off the canvas element).
 
+**Positioning:** Hermes operators juggle many profiles and lose track
+of what is actually running, what is doing work, and what is safe to
+quiet down. This pane is the control tower: live state analytics
+(served/parked, real idle ages, total gateway footprint, stale-data
+marker) plus one-click **parking = access control** — a parked
+profile's bots and cron are offline, so it cannot perform background
+operations until explicitly woken. In multiplex mode parking frees no
+RAM (measured) — its value is *blocking unnecessary operations*, not
+memory.
+
 ## Interactions
 
 - **Fuel column click** — park/unpark: the car drives out to the right
   (or back in from the left) with a turn manoeuvre; the bay keeps its
   painted profile disc.
+- **Power icon** (disc SE rim) — gateway status at a glance, from the
+  backend: filled paint glyph = served, filled + corner dot =
+  standalone own-process, hollow grey = parked, blinking = park/wake
+  in flight, red = gateway down. Clicking it parks/wakes directly;
+  the car/disc click still opens the popup.
+- **Toggle queue** — park/wake clicks are never dropped: they enqueue
+  FIFO and one worker runs them strictly sequentially (backend call →
+  drive animation → finalize → next). A click on a still-queued bay
+  cancels its pending toggle; a click on the running bay queues its
+  inverse. The 15 s status poll never flips a busy bay's state
+  mid-animation.
 - **Car / empty-disc click** — pixel popup: profile name + memory/idle
   line, buttons **Park/Unpark**, **New Chat** (`host.newChat(profile)`),
   **Last Chat** (`session.list` -> `host.openSession`). The first
@@ -82,20 +103,43 @@ in the top-right corner, which returns to the parking lot.
   aurora contour bands + stepped clouds. Sparse pixel tufts and speed
   streaks rush past on the roadside.
 
-Deploy note: keep the deployed folder **standalone** (no
+Deploy note: keep the deployed **desktop** folder **standalone** (no
 `.hermes-package.json` marker) — a marker makes the loader treat it as
 an opt-in package half and reloads stop activating new incarnations
-(see `tools/deploy.sh`).
+(see `tools/deploy.sh`). The Python backend half lives separately in
+`~/.hermes/plugins/agent-parking/dashboard/` (manifest + `plugin_api.py`)
+and only imports when `agent-parking` is in `plugins.enabled`.
 
 ## Status / honesty
 
-Scaffold: slot state is real and persisted via `ctx.storage`, but
+Real backend (`backend/dashboard/plugin_api.py`, mounted at
+`/api/plugins/agent-parking/`, reached via `ctx.rest`, polled every
+15 s):
 
-- `memMB` values are **seed fixtures**, not measured — there is no RSS
-  sensor yet (needs a backend poller; seams are ready: `slot.memMB`,
-  `slot.health`, `host.state.gateway`).
-- Park/unpark flips persisted state + animation only; it does **not**
-  spawn/stop profile gateways yet (backend seam TODO in code).
+- Slot served/parked state, per-profile last-activity (state.db
+  `sessions.last_activity_at`) and the **total gateway footprint**
+  (header `GW` chip: private commit preferred, working set swings
+  under OS trimming; a `≈` prefix means the last poll failed and the
+  figure is aging — the pane->host->gateway chain transiently fails
+  with `gateway ensure timed out` / `Gateway starting (deadline)`;
+  polls retry 3x with backoff, keep the last good payload and flag it
+  stale instead of silently freezing). There is no
+  per-profile MB in multiplex mode — that number does not exist for
+  one shared process — so plates show idle age and the fuel column is
+  a served indicator. Per-profile RSS appears only for standalone
+  profiles (own process).
+- Park/wake call the native `hermes -p <profile> gateway stop/start`
+  and animate only on a verified ok; without the backend the toggle
+  refuses with a warn instead of faking a park. `PARK IDLE >24H`
+  uses the real last-activity ages and never parks the current
+  profile; the backend additionally refuses profiles active within
+  120 s unless `interrupt` is passed.
+- **Measured multiplex effect (owner machine):** parking
+  `plugin-studio` moved the gateway working set 809 -> 817 MB
+  (noise) — parking frees no measurable RAM in multiplex mode; it
+  takes that profile's bots + cron offline (marker + unserve).
+  Standalone profiles (`gateway.standalone: true`) free their full
+  process RSS on stop, at the cost of one process per awake profile.
 
 ## Develop
 

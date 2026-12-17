@@ -1206,8 +1206,13 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
   }
   // GW chip = the ONE total gateway footprint from the backend
   // (private commit preferred: working set swings under OS trimming).
+  // "≈" prefix = stale payload (poll failing: gateway ensure/starting).
   // Older callers pass no gwInfo -> honest dash, never a summed fake.
-  chip('GW', gwInfo && gwInfo.privateMB ? fmtMem(gwInfo.privateMB) : gwInfo && gwInfo.rssMB ? fmtMem(gwInfo.rssMB) : '—')
+  const gwVal =
+    gwInfo && (gwInfo.privateMB || gwInfo.rssMB)
+      ? (gwInfo.staleAt ? '≈' : '') + fmtMem(gwInfo.privateMB || gwInfo.rssMB)
+      : '—'
+  chip('GW', gwVal)
   chip('ON', activeSlots.length + '/' + slots.length)
   const btnIdle = drawButton(ctx, W - PAD - 104, 4, 104, 'PARK IDLE >24H', theme)
   const btnAdd = drawButton(ctx, W - PAD - 104 - 56, 4, 50, '+ CUR', theme)
@@ -2305,11 +2310,24 @@ function ParkingPane() {
   // rAF loop's finalize() when that car's animation lands.
   const toggleQueueRef = useRef([])
   const queueWorkerRef = useRef(false)
-  const queueRunningIdRef = useRef(null)
   const animWaitersRef = useRef(new Map())
   const refreshStatus = async () => {
-    const st = await park_rest('/status')
-    if (!st || !st.profiles) return null
+    // The pane->host->gateway chain can transiently fail ("gateway
+    // ensure timed out", "Gateway starting (deadline)"): retry with a
+    // short backoff instead of dropping the whole poll cycle.
+    let st = null
+    for (let attempt = 0; attempt < 3; attempt++) {
+      st = await park_rest('/status')
+      if (st && st.profiles) break
+      await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)))
+    }
+    if (!st || !st.profiles) {
+      // Keep the LAST GOOD payload but mark it stale — the chip shows
+      // "≈" so the operator knows this figure is aging, never silently
+      // freezing. Slots keep their truth; the next 15s tick retries.
+      if (gwRef.current) gwRef.current = { ...gwRef.current, staleAt: nowSec() }
+      return null
+    }
     gwRef.current = st
     setSlots((prev) => {
       const byId = new Map(prev.map((s) => [s.id, s]))
@@ -2395,18 +2413,15 @@ function ParkingPane() {
     try {
       while (toggleQueueRef.current.length) {
         const id = toggleQueueRef.current.shift()
-        queueRunningIdRef.current = id
         try {
           await runToggle(id)
         } catch (e) {
           /* runToggle notifies on its own failures; a throw must never stall the queue */
         }
-        queueRunningIdRef.current = null
         if (!toggleQueueRef.current.includes(id)) pendingRef.current.delete(id)
       }
     } finally {
       queueWorkerRef.current = false
-      queueRunningIdRef.current = null
     }
   }
 
