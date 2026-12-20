@@ -48,7 +48,7 @@ const GATE_ICON_B64 =
 const GATE_ICON_IDX = { telegram: 0, email: 1, discord: 2, slack: 3, whatsapp: 4, signal: 5, matrix: 6 }
 let gateSprite = null
 // Runtime tint: the strip bakes off-white, but pane themes (dark/light/wet)
-// change context, so repaint silhouettes with theme.sec at render time
+// change context, so repaint silhouettes with theme.accent at render time
 // (per-color cache; source-in keeps the alpha profile intact).
 const gateTints = new Map()
 function gateTinted(color) {
@@ -1610,7 +1610,7 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
       if (gates) {
         const n = gates.length
         const gy = topRow ? y + rowH - 9 : y + 9
-        drawGateRow(ctx, x + 6 + n * 8 + (n - 1) * 2, gy, gates, tNow, theme.sec)
+        drawGateRow(ctx, x + 6 + n * 8 + (n - 1) * 2, gy, gates, tNow, theme.accent)
       }
     }
   }
