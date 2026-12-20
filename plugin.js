@@ -44,9 +44,29 @@ const ZOO_STORAGE_KEY = 'zoo.v1'
 // gear(generic). Loaded once into an offscreen canvas; drawParking skips
 // the row until it is ready (honest, no placeholder squares).
 const GATE_ICON_B64 =
-  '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'
+  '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'
 const GATE_ICON_IDX = { telegram: 0, email: 1, discord: 2, slack: 3, whatsapp: 4, signal: 5, matrix: 6 }
 let gateSprite = null
+// Runtime tint: the strip bakes off-white, but pane themes (dark/light/wet)
+// change context, so repaint silhouettes with theme.sec at render time
+// (per-color cache; source-in keeps the alpha profile intact).
+const gateTints = new Map()
+function gateTinted(color) {
+  if (!color || !gateSprite) return gateSprite
+  let c = gateTints.get(color)
+  if (!c) {
+    c = document.createElement('canvas')
+    c.width = 256
+    c.height = 32
+    const g = c.getContext('2d')
+    g.drawImage(gateSprite, 0, 0)
+    g.globalCompositeOperation = 'source-in'
+    g.fillStyle = color
+    g.fillRect(0, 0, 256, 32)
+    gateTints.set(color, c)
+  }
+  return c
+}
 try {
   const _gi = new Image()
   _gi.onload = () => {
@@ -665,8 +685,9 @@ function drawPowerIcon(ctx, cx, cy, s, state, tNow, paint) {
 //   retry  -> blinking (reconnecting / needs attention)
 //   silent -> near-invisible + red strike (profile parked: no access)
 // Icons come from the Agnes-baked strip; unknown platform => gear.
-function drawGateRow(ctx, cx, cy, gates, tNow) {
+function drawGateRow(ctx, cx, cy, gates, tNow, color) {
   if (!gateSprite || !gates || !gates.length) return
+  const spr = gateTinted(color)
   const size = 8
   const gap = 2
   const rowW = gates.length * size + (gates.length - 1) * gap
@@ -684,7 +705,7 @@ function drawGateRow(ctx, cx, cy, gates, tNow) {
     else if (g.s === 'silent') alpha = 0.18
     else if (g.s === 'retry') alpha = 0.45 + 0.55 * Math.abs(Math.sin(tNow / 260))
     ctx.globalAlpha = alpha
-    ctx.drawImage(gateSprite, idx * 32, 0, 32, 32, x, cy - size / 2, size, size)
+    ctx.drawImage(spr, idx * 32, 0, 32, 32, x, cy - size / 2, size, size)
     if (g.s === 'silent') {
       ctx.globalAlpha = 0.5
       ctx.fillStyle = '#e5484d'
@@ -1589,7 +1610,7 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
       if (gates) {
         const n = gates.length
         const gy = topRow ? y + rowH - 9 : y + 9
-        drawGateRow(ctx, x + 6 + n * 8 + (n - 1) * 2, gy, gates, tNow)
+        drawGateRow(ctx, x + 6 + n * 8 + (n - 1) * 2, gy, gates, tNow, theme.sec)
       }
     }
   }
