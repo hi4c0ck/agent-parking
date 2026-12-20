@@ -34,10 +34,40 @@ const ID = 'agent-parking'
 const STORAGE_KEY = 'slots.v1'
 const IDLE_PARK_SEC = 24 * 3600
 const BAY_W = 132
-const BAY_GAP = 6
-const AISLE_H = 22
+const BAY_GAP = 4
+const AISLE_H = 16
 const HEADER_H = 24
 const PAD = 8
+const ZOO_STORAGE_KEY = 'zoo.v1'
+// Gate-icon strip (Agnes pixel-art, 8 cells × 32px, white silhouette on
+// transparent): telegram, email, discord, slack, whatsapp, signal, matrix,
+// gear(generic). Loaded once into an offscreen canvas; drawParking skips
+// the row until it is ready (honest, no placeholder squares).
+const GATE_ICON_B64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAQAAAAAgCAYAAAD9qabkAAACtElEQVR4nO2dwW7sIAxFM9Hsu3kL/v/rsuimX9AqizzRNBAgxr6Ge6RRpSaDHWOwgTC8FkO2z6/v8O/jtf+1kL/LTl2Ldcrdl0OijKuySsus/Y5GPbTorCV/U/LDHr7QWu66KLMrf3wWUM66tegqUYYmWvrl6l5DB0vZiL6g3gEgGaNGtsS9rc9a+z30DhatAW4GtkKpH5UOwEPUP8jpWKK/h2c8Y90AvAQBbV+T0O2unEdjkTvBiwPicRPqGLB2zFdzv3U9Wc8BbQDPXzNvU6LvcX/JHNB7EcLakLPxdCIJBdQIbIHU0PEus4h9x3wOgBBiR5flCI8pmLYeJakfGZ+g7AePhwBSCo6SwhLimeIhgJdZfEI8EzoGxquyizqA0Ru+9TIYIVYkhwB0UEL06dnuzisAfzoA1HVwQmZgU3oVOm5/b0Z6DGpf6kErn/gcfqq/B8DoTwgO694g2SgxYXQmvfmfAbATGLfxs25Jil9DgCMb6OUwdES8H+Agc7PO7jhMs8nMvDQbCuJ21Fmx2gNBsLajvy0bv1e4pEZ6oLE57uy73A780ICl1wiezQJgfUHuBSBpA5YYmeRtZWEz1lNFB0Bj1dnA07sVKHpq6hHLCmAZSO+9ACYZAIqTeYiC0kOMeGk3JQMlAmvoYSUXtU2sozxIT3o/Y20ncPXJlXv3vzuZ0jyV1fp9lPmbYLgv4yzj0TJg6RIGwmksaKe4pMpvsaPkSTGWJ/OU6KHVUDcj+Tm5pXWTu1fsV4Gv0siW46sIFjXOo80M8sOF/ePMsDSgXL3nIbYKgJBGStE7LZSyifVklXXdWsvXJDdJ2eqvqWti5wKQfk7dOvnnteGlIqAVwfEk4V05q3SBtUss1pEtpYOkXlcR1NqpNU40lsBahwBgg550WQYc3WgzgFCHCDosg/MDKV77m1f9ofQAAAAASUVORK5CYII='
+const GATE_ICON_IDX = { telegram: 0, email: 1, discord: 2, slack: 3, whatsapp: 4, signal: 5, matrix: 6 }
+let gateSprite = null
+try {
+  const _gi = new Image()
+  _gi.onload = () => {
+    const _c = document.createElement('canvas')
+    _c.width = 256
+    _c.height = 32
+    _c.getContext('2d').drawImage(_gi, 0, 0)
+    gateSprite = _c
+  }
+  _gi.src = 'data:image/png;base64,' + GATE_ICON_B64
+} catch (e) { /* no DOM yet: rows stay hidden until reload */ }
+// Ambient critter roster: only ONE is on stage at a time (this resolution
+// is too small for a herd); each walks in from behind a lot edge, roams,
+// then walks back out. The ZOO toolbar button suspends the whole zoo.
+const CRITTER_KINDS = [
+  { kind: 'cat', speed: 13 },
+  { kind: 'dog', speed: 10 },
+  { kind: 'bird', speed: 21 },
+  { kind: 'cat', speed: 11, fur: '#8b93a0' },
+  { kind: 'bird', speed: 17 },
+]
 // fuel column level is a served indicator (0.85 served / 0 parked);
 // per-profile RSS does not exist in multiplex mode, so no MB scale.
 const COL_W = 18
@@ -628,6 +658,43 @@ function drawPowerIcon(ctx, cx, cy, s, state, tNow, paint) {
   return { x: cx - s / 2 - 4, y: cy - s / 2 - 4, w: s + 8, h: s + 8 }
 }
 
+// Observed gateway adapters of a bay as a compact row of 8px pixel icons,
+// right-aligned at (cx, cy) [cx = the row's right edge]. States:
+//   up     -> bright (adapter connected)
+//   down   -> dimmed 35% (adapter disconnected)
+//   retry  -> blinking (reconnecting / needs attention)
+//   silent -> near-invisible + red strike (profile parked: no access)
+// Icons come from the Agnes-baked strip; unknown platform => gear.
+function drawGateRow(ctx, cx, cy, gates, tNow) {
+  if (!gateSprite || !gates || !gates.length) return
+  const size = 8
+  const gap = 2
+  const rowW = gates.length * size + (gates.length - 1) * gap
+  let x = cx - rowW
+  ctx.save()
+  ctx.globalAlpha = 0.55
+  ctx.fillStyle = '#101318'
+  ctx.fillRect(cx - rowW - 2, cy - size / 2 - 2, rowW + 4, size + 4)
+  ctx.globalAlpha = 1
+  ctx.imageSmoothingEnabled = false
+  for (const g of gates) {
+    const idx = g.p != null && g.p in GATE_ICON_IDX ? GATE_ICON_IDX[g.p] : 7
+    let alpha = 1
+    if (g.s === 'down') alpha = 0.35
+    else if (g.s === 'silent') alpha = 0.18
+    else if (g.s === 'retry') alpha = 0.45 + 0.55 * Math.abs(Math.sin(tNow / 260))
+    ctx.globalAlpha = alpha
+    ctx.drawImage(gateSprite, idx * 32, 0, 32, 32, x, cy - size / 2, size, size)
+    if (g.s === 'silent') {
+      ctx.globalAlpha = 0.5
+      ctx.fillStyle = '#e5484d'
+      ctx.fillRect(x - 1, cy - 0.5, size + 2, 1)
+    }
+    x += size + gap
+  }
+  ctx.restore()
+}
+
 
 // Pixel-style popup opened by clicking a car (or an empty disc): two-line
 // title up top (name + memory/state, smaller than buttons, high contrast),
@@ -1169,7 +1236,7 @@ function drawCritter(ctx, c, tNow) {
 }
 
 
-function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, creatures, fades, popup, hoverBtn, backendDown, plateFalls, driveUi, gwInfo) {
+function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, creatures, fades, popup, hoverBtn, backendDown, plateFalls, driveUi, gwInfo, zoo) {
   const mono = theme.mono
   const activeSlots = slots.filter((s) => s.state === 'active')
   if (hitOut) {
@@ -1214,14 +1281,41 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
       : '—'
   chip('GW', gwVal)
   chip('ON', activeSlots.length + '/' + slots.length)
+  // GATE = observed live adapters fleet-wide (up/total) — shown only when
+  // the fleet actually has tracked gateways; CRON = jobs silenced by
+  // parking, shown only when non-zero (honest, no permanent clutter).
+  const fleet = gwInfo && gwInfo.fleet
+  if (fleet && fleet.gates && fleet.gates.total > 0) chip('GATE', fleet.gates.up + '/' + fleet.gates.total)
+  if (fleet && fleet.blockedCron > 0) chip('CRON', '\u2715' + fleet.blockedCron)
   const btnIdle = drawButton(ctx, W - PAD - 104, 4, 104, 'PARK IDLE >24H', theme)
   const btnAdd = drawButton(ctx, W - PAD - 104 - 56, 4, 50, '+ CUR', theme)
+  // ZOO button: suspends the ambient critters entirely (led square:
+  // filled = zoo on, hollow = off; label dims to match).
+  const zooOn = !!(zoo && zoo.on)
+  const btnZooW = 44
+  const btnZoo = drawButton(ctx, W - PAD - 104 - 56 - 6 - btnZooW, 4, btnZooW, 'ZOO', theme)
+  ctx.save()
+  ctx.strokeStyle = zooOn ? theme.sec : theme.quat
+  ctx.lineWidth = 1
+  if (zooOn) {
+    ctx.fillStyle = theme.sec
+    ctx.fillRect(btnZoo.x + 7, 9, 3, 3)
+  } else {
+    ctx.strokeRect(btnZoo.x + 7.5, 9.5, 3, 3)
+    // repaint the label dimmed (drawButton painted it bright at y + h/2 + 1)
+    ctx.fillStyle = theme.quat
+    ctx.font = '8px ' + theme.mono
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText('ZOO', btnZoo.x + btnZooW / 2, 13)
+  }
+  ctx.restore()
   // DRIVE button: pixel spoiler-car glyph; the dot at its left is a radio
   // toggle for the drive palette source — filled dark-goldenrod yellow by
   // default (art-deco gold palette on), profile paint when toggled off.
   const driveUiX = driveUi || { palette: 'gold', profileId: 'default' }
   const driveBtnW = 76
-  const driveBtnX = W - PAD - 104 - 56 - 6 - driveBtnW
+  const driveBtnX = W - PAD - 104 - 56 - 6 - btnZooW - 6 - driveBtnW
   const btnDrive = drawButton(ctx, driveBtnX, 4, driveBtnW, '', theme)
   const radioRect = { x: driveBtnX + 2, y: 4, w: 16, h: 16 }
   const radioCx = driveBtnX + 10
@@ -1257,12 +1351,12 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
   if (hitOut) {
     // radio rect first: handleClick takes the first hit, so the palette
     // toggle wins inside its sub-rect, the rest of the button drives.
-    hitOut.buttons.push({ id: 'drivePalette', rect: radioRect }, { id: 'drive', rect: btnDrive }, { id: 'parkIdle', rect: btnIdle }, { id: 'addCur', rect: btnAdd })
+    hitOut.buttons.push({ id: 'drivePalette', rect: radioRect }, { id: 'drive', rect: btnDrive }, { id: 'zoo', rect: btnZoo }, { id: 'parkIdle', rect: btnIdle }, { id: 'addCur', rect: btnAdd })
   }
   ctx.restore()
 
   // ---- lot geometry (cars scale with the row height; no per-bay UI text)
-  const lotY = HEADER_H + 4
+  const lotY = HEADER_H + 2
   const lotH = Math.max(60, H - lotY - PAD)
   const rowH = (lotH - AISLE_H - BAY_GAP) / 2
   const carLen = Math.max(18, rowH - 16)
@@ -1487,6 +1581,16 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
       const rr = clamp(rowH * 0.36, 11, 26)
       const prect = drawPowerIcon(ctx, carCx + rr * 0.78, carCy + rr * 0.78, clamp(rowH * 0.34, 13, 20), pState, tNow, paintFor(slot.id))
       if (hitOut && hitOut.powers) hitOut.powers.set(slot.id, prect)
+      // gate row: observed adapters in the bay's aisle-side left corner
+      // (top row => bay bottom, bottom row => bay top), left-aligned, so it
+      // never collides with car / wheel-stops / power icon. up bright /
+      // down dimmed / retry blinking / silent struck-through.
+      const gates = gp && gp.gates && gp.gates.length ? gp.gates : null
+      if (gates) {
+        const n = gates.length
+        const gy = topRow ? y + rowH - 9 : y + 9
+        drawGateRow(ctx, x + 6 + n * 8 + (n - 1) * 2, gy, gates, tNow)
+      }
     }
   }
 
@@ -2264,15 +2368,20 @@ function ParkingPane() {
   const hoverRef = useRef(null)
   const hitRef = useRef(null)
   const canvasRef = useRef(null)
+  // Ambient critters: a ZOO state object, not a herd — at this
+  // resolution only ONE critter is on stage at a time. It walks in
+  // from behind a lot edge ("из-за угла"), roams, then walks back out;
+  // the next one enters after a pause. The toolbar ZOO button flips
+  // `on` (persisted) and suspends the whole zoo; `active` is the single
+  // critter or null while the spawn timer counts down.
   const crittersRef = useRef(null)
   if (!crittersRef.current) {
-    crittersRef.current = [
-      { kind: 'cat', x: 140, y: 0, dir: 1, speed: 13, seed: 1.7, tx: 420, state: 'walk', stateT: 0 },
-      { kind: 'dog', x: 640, y: 0, dir: -1, speed: 10, seed: 4.2, tx: 260, state: 'walk', stateT: 0 },
-      { kind: 'bird', x: 320, y: 0, dir: 1, speed: 21, seed: 2.9, tx: 760, state: 'walk', stateT: 0 },
-      { kind: 'cat', x: 900, y: 0, dir: -1, speed: 11, seed: 6.1, tx: 480, state: 'walk', stateT: 0, fur: '#8b93a0' },
-      { kind: 'bird', x: 180, y: 0, dir: 1, speed: 17, seed: 8.4, tx: 560, state: 'walk', stateT: 0 },
-    ]
+    let on = true
+    try {
+      const saved = ctx_storage_get_key(ZOO_STORAGE_KEY)
+      if (saved === false || saved === '0') on = false
+    } catch (e) { /* default: zoo on */ }
+    crittersRef.current = { on, active: null, spawnIn: 1.5, seq: 0 }
   }
 
   const [drivePalette, setDrivePalette] = useState(() => {
@@ -2592,7 +2701,8 @@ function ParkingPane() {
           driveRef.current.active = true
           driveRef.current.enteredAt = performance.now()
           popupRef.current = null
-        } else if (b.id === 'parkIdle') parkIdle()
+        } else if (b.id === 'zoo') toggleZoo()
+        else if (b.id === 'parkIdle') parkIdle()
         else if (b.id === 'addCur') addCurrent()
         return
       }
@@ -2646,7 +2756,9 @@ function ParkingPane() {
         drawDrive(ctx, W, H, theme, tNow, { palette: driveRef.current.palette, profileId: currentProfileRef.current, enteredAt: driveRef.current.enteredAt, hoverExit: hov }, hits)
         return
       }
-      maxScrollRef.current = drawParking(ctx, W, H, slotsRef.current, scrollRef.current, theme, tNow, animsRef.current, hits, crittersRef.current, fadesRef.current, popupRef.current, hoverRef.current, gwDown, fallsRef.current, { palette: driveRef.current.palette, profileId: currentProfileRef.current }, gwRef.current ? { ...gwRef.current, pendingIds: pendingRef.current } : null)
+      const zoo = crittersRef.current
+      const creatures = zoo && zoo.on && zoo.active ? [zoo.active] : []
+      maxScrollRef.current = drawParking(ctx, W, H, slotsRef.current, scrollRef.current, theme, tNow, animsRef.current, hits, creatures, fadesRef.current, popupRef.current, hoverRef.current, gwDown, fallsRef.current, { palette: driveRef.current.palette, profileId: currentProfileRef.current }, gwRef.current ? { ...gwRef.current, pendingIds: pendingRef.current } : null, zoo)
     }
 
     const finalize = (tNow) => {
@@ -2682,40 +2794,85 @@ function ParkingPane() {
       }
     }
 
+    const toggleZoo = () => {
+      const z = crittersRef.current
+      z.on = !z.on
+      if (!z.on) z.active = null
+      else z.spawnIn = 0.5
+      try { ctx_storage_set_key(ZOO_STORAGE_KEY, z.on) } catch (e) { /* in-memory only */ }
+      host.notify({ kind: 'info', message: `parking: zoo ${z.on ? 'on — critters strolling' : 'off — lot cleared'}` })
+    }
+
     const updateCritters = (dt) => {
-      const list = crittersRef.current
-      if (!list) return
+      const zoo = crittersRef.current
+      if (!zoo || !zoo.on) {
+        if (zoo) zoo.active = null
+        return
+      }
       const box = canvas.getBoundingClientRect()
       const W = Math.max(1, box.width)
       const geom = (hitRef.current && hitRef.current.geom) || { laneY: 100, lotY: 30, lotH: 140 }
       const loX = PAD + 16
       const hiX = Math.max(loX + 10, W - PAD - 16)
-      for (const c of list) {
-        if (c.kind === 'bird') c.y = geom.laneY + Math.sin(performance.now() / 700 + c.seed) * 7
-        else if (c.kind === 'cat') c.y = geom.lotY + 11
-        else c.y = geom.lotY + geom.lotH - 11
-        c.stateT -= dt
-        if (c.state === 'walk') {
-          const dx = c.tx - c.x
-          c.dir = dx >= 0 ? 1 : -1
-          c.x += c.dir * c.speed * dt
-          if (Math.abs(dx) < 5) {
-            c.state = 'sit'
-            c.stateT = 2 + Math.random() * 2.5
+      if (!zoo.active) {
+        // spawn timer: one critter at a time, entering from behind an edge
+        zoo.spawnIn -= dt
+        if (zoo.spawnIn > 0) return
+        const spec = CRITTER_KINDS[zoo.seq % CRITTER_KINDS.length]
+        zoo.seq += 1
+        const fromLeft = zoo.seq % 2 === 0
+        const roamW = Math.max(10, (hiX - loX - 60) * 0.5)
+        zoo.active = {
+          kind: spec.kind,
+          fur: spec.fur,
+          x: fromLeft ? loX - 24 : hiX + 24, // off-stage, behind the lot corner
+          y: 0,
+          dir: fromLeft ? 1 : -1,
+          speed: spec.speed * (0.9 + Math.random() * 0.3),
+          seed: (zoo.seq * 1.31) % 9,
+          // roam briefly in-lot, then farewell-walk off the far edge
+          tx: fromLeft ? loX + 30 + Math.random() * roamW : hiX - 30 - Math.random() * roamW,
+          exitX: fromLeft ? hiX + 24 : loX - 24,
+          farewell: false,
+          state: 'walk',
+          stateT: 0,
+        }
+        return
+      }
+      const c = zoo.active
+      if (c.kind === 'bird') c.y = geom.laneY + Math.sin(performance.now() / 700 + c.seed) * 7
+      else if (c.kind === 'cat') c.y = geom.lotY + 11
+      else c.y = geom.lotY + geom.lotH - 11
+      c.stateT -= dt
+      if (c.state === 'walk') {
+        const dx = c.tx - c.x
+        c.dir = dx >= 0 ? 1 : -1
+        c.x += c.dir * c.speed * dt
+        if (Math.abs(dx) < 5) {
+          if (c.farewell) {
+            // left the lot — despawn, schedule the next entrance
+            zoo.active = null
+            zoo.spawnIn = 4 + Math.random() * 8
+          } else {
+            c.state = c.kind === 'bird' ? 'peck' : 'sit'
+            c.stateT = 1.5 + Math.random() * 2
           }
-          if (c.x < loX) { c.x = loX; c.tx = hiX }
-          if (c.x > hiX) { c.x = hiX; c.tx = loX }
-        } else if (c.state === 'sit') {
-          if (c.stateT <= 0) {
-            c.state = c.kind === 'bird' ? 'peck' : 'scratch'
-            c.stateT = 1.2 + Math.random() * 1.4
-          }
-        } else {
-          // scratch / peck done -> pick a random new destination
-          if (c.stateT <= 0) {
-            c.tx = loX + Math.random() * (hiX - loX)
-            c.state = 'walk'
-          }
+        }
+        // failsafe: never run past the off-stage spawn/exit margin
+        if (c.x < loX - 28) c.x = loX - 28
+        if (c.x > hiX + 28) c.x = hiX + 28
+      } else if (c.state === 'sit') {
+        if (c.stateT <= 0) {
+          c.state = 'scratch'
+          c.stateT = 1.2 + Math.random() * 1.4
+        }
+      } else {
+        // scratch / peck done — farewell: walk off the far edge
+        if (!c.farewell) {
+          c.farewell = true
+          c.tx = c.exitX
+          c.state = 'walk'
+          c.stateT = 0
         }
       }
     }

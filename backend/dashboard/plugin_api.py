@@ -242,7 +242,49 @@ def _pid_alive(pid) -> bool:
 
 # ---------------------------------------------------------------- status
 
-def _profile_entry(name, profile_dir: Path, host_pid, served_list, parked_keys):
+def _profile_gates(name, parked, host_platforms, own_platforms, standalone):
+    """Observed gateway adapters (platforms) for this profile. Sources of
+    truth: the host's gateway_state.platforms map (multiplex; keys are
+    '<profile>:<platform>', bare keys belong to the default profile) and,
+    for standalone gateways, the profile's own gateway_state.json.
+    State is observed, not guessed: connected => up, disconnected while
+    retrying / needs attention => retry, otherwise down. A parked
+    profile silences all of its gates ('silent'): bots/cron cannot fire.
+    Best state wins on merge (up > retry > down); 4 caps the row width."""
+    best = {}
+    rank = {"up": 2, "retry": 1, "down": 0}
+
+    def absorb(plat_map, bare):
+        for key, info in (plat_map or {}).items():
+            if not isinstance(info, dict):
+                continue
+            if ":" in key:
+                prof, plat = key.split(":", 1)
+                if prof != name:
+                    continue
+            else:
+                if not bare:
+                    continue
+                plat = key
+            state = (info.get("state") or "").lower()
+            if state == "connected":
+                s = "up"
+            elif info.get("needs_attention") or info.get("retrying_since"):
+                s = "retry"
+            else:
+                s = "down"
+            if rank[s] > rank.get(best.get(plat), -1):
+                best[plat] = s
+
+    if standalone:
+        absorb(own_platforms, True)  # own gateway's bare platform keys
+    absorb(host_platforms, name == "default")
+    if parked:
+        best = {k: "silent" for k in best}
+    return [{"p": k, "s": v} for k, v in sorted(best.items())][:4]
+
+
+def _profile_entry(name, profile_dir: Path, host_pid, served_list, parked_keys, host_platforms=None):
     marker = (profile_dir / "gateway.parked").exists()
     parked_keys_hit = name in parked_keys
     own_state = _gateway_state(profile_dir / "gateway_state.json") if name != "default" else {}
@@ -269,6 +311,11 @@ def _profile_entry(name, profile_dir: Path, host_pid, served_list, parked_keys):
         "mode": "standalone" if standalone else "multiplex",
         "rssMB": rss_mb,  # None in multiplex: per-profile RSS does not exist there
         "lastActive": _last_active(profile_dir),
+        # background-operations exposure: cron jobs this profile owns;
+        # parked => these are excluded from dispatch (access control)
+        "cronJobs": _cron_job_count(profile_dir),
+        # observed gateway adapters for this profile (see _profile_gates)
+        "gates": _profile_gates(name, parked, host_platforms, own_state.get("platforms"), standalone),
     }
 
 
@@ -279,13 +326,36 @@ def _status():
     served_list = host.get("served_profiles") or []
     parked_map = host.get("parked_profiles") or {}
     parked_keys = set(parked_map.keys()) if isinstance(parked_map, dict) else set(parked_map)
+    host_platforms = host.get("platforms") or {}
     profiles = {}
     for name, pdir in _profile_dirs(home):
-        profiles[name] = _profile_entry(name, pdir, host_pid, served_list, parked_keys)
+        profiles[name] = _profile_entry(name, pdir, host_pid, served_list, parked_keys, host_platforms)
     ws_mb, private_mb = _pid_mem_mb(host_pid)
+    now = time.time()
+    parkable = []
+    blocked_cron = 0
+    idle_gt24h = 0
+    gates_up = gates_total = gates_retry = 0
+    for name, p in profiles.items():
+        for g in p.get("gates", []):
+            gates_total += 1
+            if g.get("s") == "up":
+                gates_up += 1
+            elif g.get("s") == "retry":
+                gates_retry += 1
+        if p.get("parked"):
+            blocked_cron += int(p.get("cronJobs") or 0)
+            continue
+        last = p.get("lastActive")
+        if last:
+            age_h = (now - last) / 3600.0
+            if age_h > 24:
+                idle_gt24h += 1
+                if p.get("served"):
+                    parkable.append(name)
     return {
         "ok": True,
-        "ts": time.time(),
+        "ts": now,
         "pid": host_pid,
         "rssMB": ws_mb,
         "privateMB": private_mb,
@@ -294,6 +364,18 @@ def _status():
         "served": [n for n, p in profiles.items() if p["served"]],
         "parked": [n for n, p in profiles.items() if p["parked"]],
         "profiles": profiles,
+        # control-center analytics: what parking actually buys
+        "fleet": {
+            "served": sum(1 for p in profiles.values() if p.get("served")),
+            "parked": sum(1 for p in profiles.values() if p.get("parked")),
+            "idleGt24h": idle_gt24h,
+            # profiles idle >24h still served: one-click PARK IDLE >24H targets
+            "parkableNow": parkable,
+            # cron jobs currently blocked by parking (operations silenced)
+            "blockedCron": blocked_cron,
+            # observed gateway adapters across the fleet (up / total / retrying)
+            "gates": {"up": gates_up, "total": gates_total, "retry": gates_retry},
+        },
     }
 
 
@@ -368,8 +450,89 @@ def _entry(profile: str):
     return _status()["profiles"].get(profile, {})
 
 
+# ---------------------------------------------------------------- audit log
+# Every park/wake attempt (including refusals) appends one JSON line to
+# <root>/plugins/agent-parking/audit.jsonl — the "who parked what when"
+# trail the control-center role needs (operations on OTHER profiles
+# bypass the ticket scope gate by design; the log keeps it accountable).
+_AUDIT_PATH = None
+
+
+def _audit_path() -> Path:
+    global _AUDIT_PATH
+    if _AUDIT_PATH is None:
+        try:
+            _AUDIT_PATH = _home() / "plugins" / "agent-parking" / "audit.jsonl"
+            _AUDIT_PATH.parent.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            _AUDIT_PATH = Path("") / "audit.jsonl"
+    return _AUDIT_PATH
+
+
+def _audit_write(verb: str, payload, resp):
+    target = ""
+    if isinstance(payload, dict):
+        target = str(payload.get("target") or payload.get("profile") or "")[:64]
+    row = {
+        "ts": time.time(),
+        "verb": verb,
+        "target": target,
+        "ok": bool(resp.get("ok")) if isinstance(resp, dict) else None,
+        "verified": resp.get("verified") if isinstance(resp, dict) else None,
+        "refused": resp.get("refused") if isinstance(resp, dict) else None,
+        "already": resp.get("already") if isinstance(resp, dict) else None,
+        "rc": resp.get("rc") if isinstance(resp, dict) else None,
+        "elapsedSec": resp.get("elapsedSec") if isinstance(resp, dict) else None,
+        "error": (resp.get("error") or "")[:160] if isinstance(resp, dict) else "",
+    }
+    try:
+        with _audit_path().open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+@router.get("/audit")
+def audit(limit: int = 50):
+    """Last N audit rows (newest last): park/wake attempts incl. refusals."""
+    path = _audit_path()
+    rows = []
+    try:
+        text = path.read_text(encoding="utf-8", errors="ignore") if path.exists() else ""
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rows.append(json.loads(line))
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return {"ok": True, "total": len(rows), "rows": rows[-max(1, int(limit)):]}
+
+
 @router.post("/park")
 def park(payload: dict = Body(...)):
+    resp = _park_impl(payload)
+    try:
+        _audit_write("park", payload, resp)
+    except Exception:
+        pass
+    return resp
+
+
+@router.post("/wake")
+def wake(payload: dict = Body(...)):
+    resp = _wake_impl(payload)
+    try:
+        _audit_write("wake", payload, resp)
+    except Exception:
+        pass
+    return resp
+
+
+def _park_impl(payload: dict = Body(...)):
     """Native multiplex park: hermes -p <p> gateway stop
     (marker + unserve adapters + cron excluded; host process stays)."""
     profile, err = _validate(payload)
@@ -408,8 +571,7 @@ def park(payload: dict = Body(...)):
     }
 
 
-@router.post("/wake")
-def wake(payload: dict = Body(...)):
+def _wake_impl(payload: dict = Body(...)):
     """Native unpark: hermes -p <p> gateway start (marker removed, host re-serves)."""
     profile, err = _validate(payload)
     if err:
