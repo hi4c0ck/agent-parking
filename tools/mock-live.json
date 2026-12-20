@@ -1,10 +1,10 @@
 {
   "ok": true,
-  "ts": 1797799387.6052787,
+  "ts": 1797800583.7415226,
   "pid": 20904,
-  "rssMB": 566.5,
-  "privateMB": 1219.7,
-  "activeAgents": 2,
+  "rssMB": 285.8,
+  "privateMB": 1302.9,
+  "activeAgents": 3,
   "multiplex": true,
   "served": [
     "default",
@@ -32,12 +32,24 @@
         {
           "n": "IronMate Web Progress Audit",
           "s": "every 15m",
-          "on": false
+          "on": false,
+          "st": "paused",
+          "d": "Run an incremental progress audit of the IronMate web fronte",
+          "last": "delivery_failed",
+          "lts": "now",
+          "nts": "now",
+          "fs": 0
         },
         {
           "n": "Hermes issues watch (command center)",
           "s": "every 180m",
-          "on": true
+          "on": true,
+          "st": "scheduled",
+          "d": "You are the follow-up watcher for the user's Hermes desktop/",
+          "last": "ok",
+          "lts": "now",
+          "nts": "in 2h",
+          "fs": 0
         }
       ],
       "gates": [
@@ -57,7 +69,7 @@
       "parked": false,
       "mode": "multiplex",
       "rssMB": null,
-      "lastActive": 1797799343.076728,
+      "lastActive": 1797800573.9544873,
       "cronJobs": 0,
       "cron": [],
       "gates": []
@@ -68,43 +80,85 @@
       "parked": false,
       "mode": "multiplex",
       "rssMB": null,
-      "lastActive": 1797798209.4397683,
+      "lastActive": 1797800437.6445978,
       "cronJobs": 7,
       "cron": [
         {
           "n": "tg-autopaste",
           "s": "every 30m",
-          "on": true
+          "on": true,
+          "st": "scheduled",
+          "d": "Auto-publisher: posts the first due queue item to the Telegr",
+          "last": "ok",
+          "lts": "now",
+          "nts": "in 10m",
+          "fs": 0
         },
         {
           "n": "tg-weekly-stats",
           "s": "every monday 9am",
-          "on": true
+          "on": true,
+          "st": "scheduled",
+          "d": "Weekly stats: aggregates the current ISO week from stats/pos",
+          "last": "ok",
+          "lts": "now",
+          "nts": "in 8h",
+          "fs": 0
         },
         {
           "n": "research-pipeline",
           "s": "every 360m",
-          "on": true
+          "on": true,
+          "st": "scheduled",
+          "d": "0) OPTIONAL browser firehose (owner-approved 2026-12-06, bes",
+          "last": "ok",
+          "lts": "now",
+          "nts": "in 5h",
+          "fs": 0
         },
         {
           "n": "tg-veto-preview",
           "s": "every 15m",
-          "on": true
+          "on": true,
+          "st": "scheduled",
+          "d": "tg_veto_preview.py",
+          "last": "ok",
+          "lts": "now",
+          "nts": "in 2m",
+          "fs": 0
         },
         {
           "n": "git-snapshot-daily",
           "s": "30 9 * * *",
-          "on": true
+          "on": true,
+          "st": "scheduled",
+          "d": "git_snapshot.py",
+          "last": "ok",
+          "lts": "now",
+          "nts": "in 9h",
+          "fs": 0
         },
         {
           "n": "x-autopost",
           "s": "every 15m",
-          "on": true
+          "on": true,
+          "st": "scheduled",
+          "d": "X cross-post for Glimmer Aisle (@GlimmerOfAisles), AUTHENTIC",
+          "last": "ok",
+          "lts": "now",
+          "nts": "in 2m",
+          "fs": 0
         },
         {
           "n": "appid-sweep",
           "s": "every 30m",
-          "on": true
+          "on": true,
+          "st": "scheduled",
+          "d": "Glimmer Aisle ops \u2014 appid frontier sweep tick (raw new-relea",
+          "last": "ok",
+          "lts": "now",
+          "nts": "in 29m",
+          "fs": 0
         }
       ],
       "gates": [
@@ -148,7 +202,13 @@
         {
           "n": "crouton-watch",
           "s": "every 5m",
-          "on": true
+          "on": true,
+          "st": "scheduled",
+          "d": "crouton watchdog (script-driven, no LLM)",
+          "last": "ok",
+          "lts": "now",
+          "nts": "now",
+          "fs": 0
         }
       ],
       "gates": []
@@ -159,7 +219,7 @@
       "parked": false,
       "mode": "multiplex",
       "rssMB": null,
-      "lastActive": 1797799324.0527396,
+      "lastActive": 1797800190.8746269,
       "cronJobs": 0,
       "cron": [],
       "gates": []

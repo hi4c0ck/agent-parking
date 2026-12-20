@@ -767,44 +767,59 @@ function drawCronMark(ctx, cx, cy, n, blocked, theme) {
   return { x: x0 - 2, y: cy - 6, w: total + 4, h: 12 }
 }
 
-// Hover tooltip for a bay's gate row / cron mark: a pixel panel anchored
-// under (or over) the hovered rect, listing each item by name + state.
-// Content comes from gwInfo (backend-observed truth), capped at 6 lines;
-// drawn after the popup so it is always on top.
-function drawHoverTip(ctx, tip, W, H, theme, gwInfo) {
+// Hover tooltip for a bay's gate row / cron mark: a narrow pixel panel
+// anchored under (or over) the hovered rect. Cron jobs render as two-line
+// blocks — name + state word / 'last · next · what-it-is' — split into
+// pages by the pane's usable height, auto-rotating while the pointer
+// rests. Content comes from gwInfo (backend-observed truth); drawn after
+// the popup so it is always on top.
+function drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow) {
   const gp = gwInfo && gwInfo.profiles ? gwInfo.profiles[tip.slotId] : null
   if (!gp) return
-  const lines = []
+  const mono = theme.mono
+  const rows = []
   if (tip.kind === 'gates') {
     for (const g of gp.gates || []) {
       const word = g.s === 'up' ? 'UP' : g.s === 'retry' ? 'RETRY' : g.s === 'silent' ? 'SILENT' : (g.s || '?').toUpperCase()
-      lines.push({ a: (g.p || '?').toUpperCase(), b: word, c: g.s === 'up' ? '#4bdd94' : g.s === 'retry' ? '#e8b93c' : g.s === 'silent' ? '#e5484d' : theme.quat })
+      rows.push({ main: (g.p || '?').toUpperCase(), word, c: g.s === 'up' ? '#4bdd94' : g.s === 'retry' ? '#e8b93c' : g.s === 'silent' ? '#e5484d' : theme.quat, sub: '', sc: theme.quat })
     }
   } else {
     const jobs = gp.cron || []
     if (jobs.length) {
       for (const j of jobs) {
-        const off = j.on === false
-        lines.push({ a: j.n || '?', b: (j.s ? j.s + ' \u00b7 ' : '') + (gp.parked ? 'SILENCED' : off ? 'OFF' : 'ON'), c: gp.parked ? '#e5484d' : off ? theme.quat : '#4bdd94' })
+        let word, c
+        if (gp.parked) { word = 'SILENCED'; c = '#e5484d' }
+        else if (j.st === 'paused') { word = 'PAUSED'; c = '#e5484d' }
+        else if (j.on === false) { word = 'OFF'; c = theme.quat }
+        else if (!j.last) { word = 'NEW'; c = theme.quat }
+        else if (j.last === 'ok') { word = 'OK'; c = '#4bdd94' }
+        else { word = 'FAIL' + (j.fs > 1 ? '\u00d7' + j.fs : ''); c = '#e5484d' }
+        const desc = j.d ? String(j.d).replace(/\s+/g, ' ').slice(0, 26) : ''
+        const sub = [j.lts, j.nts, desc].filter(Boolean).join(' \u00b7 ')
+        rows.push({ main: j.n || '?', word, c, sub, sc: gp.parked ? '#e5484d' : theme.quat })
       }
     } else if (gp.cronJobs > 0) {
-      // serving backend predates the cron-detail field: honest count,
+      // serving backend predates the cron-detail fields: honest count,
       // no invented names (the pane shows the row, not fake data)
-      lines.push({ a: gp.cronJobs + ' jobs', b: (gp.parked ? 'SILENCED \u00b7 ' : '') + 'details offline (backend pending)', c: gp.parked ? '#e5484d' : theme.quat })
+      rows.push({ main: gp.cronJobs + ' jobs', word: '', c: theme.quat, sub: (gp.parked ? 'SILENCED \u00b7 ' : '') + 'details offline (backend pending)', sc: gp.parked ? '#e5484d' : theme.quat })
     }
   }
-  if (!lines.length) return
+  if (!rows.length) return
   const pal = theme.wet ? { panel: '#1d2129', border: '#cfd6e4' } : { panel: '#f2f3f5', border: '#3a4048' }
   ctx.save()
-  ctx.font = '8px ' + theme.mono
-  const shown = lines.slice(0, 6)
-  let maxW = 0
-  for (const l of shown) maxW = Math.max(maxW, ctx.measureText(l.a).width + 8 + ctx.measureText(l.b).width)
-  ctx.font = '700 9px ' + theme.mono
-  maxW = Math.max(maxW, ctx.measureText(tip.slotId.toUpperCase()).width)
   const lh = 11
+  // narrow list: two-line blocks per page = what the pane height can show
+  const per = clamp(Math.floor((H - 2 * PAD - 20) / (2 * lh)), 1, 10)
+  const pages = Math.max(1, Math.ceil(rows.length / per))
+  const page = pages > 1 ? Math.floor((tNow || 0) / 900) % pages : 0
+  const shown = rows.slice(page * per, page * per + per)
+  ctx.font = '8px ' + mono
+  let maxW = 0
+  for (const r of shown) maxW = Math.max(maxW, ctx.measureText(r.main).width + 8 + ctx.measureText(r.word).width, ctx.measureText(r.sub).width + 8)
+  ctx.font = '700 9px ' + mono
+  maxW = Math.max(maxW, ctx.measureText(tip.slotId.toUpperCase()).width + 8)
   const pw = maxW + 16
-  const ph = 20 + shown.length * lh + (lines.length > 6 ? lh : 0)
+  const ph = 20 + shown.length * 2 * lh + (pages > 1 ? lh : 0)
   const x = clamp(tip.x, PAD, Math.max(PAD, W - pw - PAD))
   let y = tip.y + tip.h + 4
   if (y + ph > H - PAD) y = Math.max(PAD, tip.y - ph - 4)
@@ -817,22 +832,36 @@ function drawHoverTip(ctx, tip, W, H, theme, gwInfo) {
   ctx.strokeRect(x + 1, y + 1, pw - 2, ph - 2)
   ctx.textAlign = 'left'
   ctx.textBaseline = 'middle'
-  ctx.font = '700 9px ' + theme.mono
+  ctx.font = '700 9px ' + mono
   ctx.fillStyle = theme.sec
   ctx.fillText(tip.slotId.toUpperCase(), x + 8, y + 10)
-  ctx.font = '8px ' + theme.mono
   let ly = y + 20
-  for (const l of shown) {
-    const nw = ctx.measureText(l.a).width
+  for (const r of shown) {
+    ctx.font = '8px ' + mono
+    const nw = ctx.measureText(r.main).width
     ctx.fillStyle = theme.sec
-    ctx.fillText(l.a, x + 8, ly + 5)
-    ctx.fillStyle = l.c
-    ctx.fillText(l.b, x + 8 + nw + 8, ly + 5)
-    ly += lh
+    ctx.fillText(r.main, x + 8, ly + 5)
+    if (r.word) {
+      ctx.font = '700 8px ' + mono
+      ctx.fillStyle = r.c
+      ctx.fillText(r.word, x + 8 + nw + 8, ly + 5)
+    }
+    if (r.sub) {
+      let s = r.sub
+      const avail = pw - 16
+      while (s.length > 6 && ctx.measureText(s + '\u2026').width > avail) s = s.slice(0, -1)
+      ctx.font = '8px ' + mono
+      ctx.fillStyle = r.sc
+      ctx.fillText(s + (s.length < r.sub.length ? '\u2026' : ''), x + 8, ly + 5 + lh)
+    }
+    ly += 2 * lh
   }
-  if (lines.length > 6) {
+  if (pages > 1) {
+    ctx.font = '8px ' + mono
     ctx.fillStyle = theme.quat
-    ctx.fillText('+' + (lines.length - 6) + ' more', x + 8, ly + 5)
+    ctx.textAlign = 'right'
+    ctx.fillText('p' + (page + 1) + '/' + pages + ' \u00b7 auto', x + pw - 8, ly + 5)
+    ctx.textAlign = 'left'
   }
   ctx.restore()
 }
@@ -1764,7 +1793,7 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
     if (pSlot) drawPopup(ctx, pSlot, popup.x, popup.y, theme, W, H, hoverBtn, hitOut, backendDown)
   }
   // hover tooltip on top of everything (gate row / cron mark details)
-  if (tip) drawHoverTip(ctx, tip, W, H, theme, gwInfo)
+  if (tip) drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow)
   return maxScroll
 
 }
@@ -2872,6 +2901,9 @@ function ParkingPane() {
     let theme = resolveTheme(canvas)
     const hits = { cols: new Map(), buttons: [], cars: new Map(), popup: null, plates: new Map(), gates: new Map(), crons: new Map() }
     hitRef.current = hits
+    // overall lot hint (the native title tooltip) — shown over EMPTY space
+    // only; specific targets get their own info and suppress it (per-frame)
+    const LOT_TITLE = 'AGENT PARKING · click a fuel column to park / wake a profile (wheel pans) · DRIVE button opens the drive scene'
 
     const draw = (tNow) => {
       const box = canvas.getBoundingClientRect()
@@ -2927,6 +2959,23 @@ function ParkingPane() {
           }
           if (tip) break
         }
+      }
+      // specific targets (icon rows, columns, cars, buttons, popup) own
+      // their hover info — suppress the overall hint over them
+      const cv = canvasRef.current
+      if (cv) {
+        const inR = (r) => !!(m2 && r && m2.x >= r.x && m2.x <= r.x + r.w && m2.y >= r.y && m2.y <= r.y + r.h)
+        let over = !!tip || !!hoverRef.current || driveRef.current.active
+        if (!over) {
+          for (const map of [hits.cols, hits.cars, hits.gates, hits.crons]) {
+            if (over) break
+            if (!map || !map.size) continue
+            for (const r of map.values()) if (inR(r)) { over = true; break }
+          }
+          if (!over && inR(hits.popup)) over = true
+          if (!over) for (const b of hits.buttons) if (b && inR(b.rect)) { over = true; break }
+        }
+        cv.title = over ? '' : LOT_TITLE
       }
       maxScrollRef.current = drawParking(ctx, W, H, slotsRef.current, scrollRef.current, theme, tNow, animsRef.current, hits, creatures, fadesRef.current, popupRef.current, hoverRef.current, gwDown, fallsRef.current, { palette: driveRef.current.palette, profileId: currentProfileRef.current }, gwRef.current ? { ...gwRef.current, pendingIds: pendingRef.current } : null, zoo, tip)
     }
@@ -3088,7 +3137,8 @@ function ParkingPane() {
     children: jsx('canvas', {
       ref: canvasRef,
       'aria-label': 'Agent parking lot',
-      title: 'AGENT PARKING · click a fuel column to park / wake a profile (wheel pans) · DRIVE button opens the drive scene',
+      // native title tooltip is managed per-frame in the rAF loop
+      // (shown over empty space only — see LOT_TITLE there)
       onClick: (e) => handleClick(e.nativeEvent.offsetX, e.nativeEvent.offsetY),
       onPointerMove: (e) => {
         mouseRef.current = { x: e.nativeEvent.offsetX, y: e.nativeEvent.offsetY }

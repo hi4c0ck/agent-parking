@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes as _wt
+import datetime
 import json
 import os
 import re
@@ -193,10 +194,38 @@ def _cron_job_count(profile_dir: Path) -> int:
     return 0
 
 
+def _cron_rel(iso_ts, future: bool) -> str:
+    """Compact relative form of a cron timestamp ('now' / '5h' / 'in 5m').
+    Unparseable or absent values stay '' — the pane shows no fake time."""
+    if not iso_ts:
+        return ""
+    try:
+        dt = datetime.datetime.fromisoformat(str(iso_ts))
+        if dt.tzinfo is None:
+            dt = dt.astimezone()
+        delta = (dt - datetime.datetime.now(dt.tzinfo)).total_seconds()
+    except Exception:
+        return ""
+    if delta < 60:
+        return "now"
+    if future:
+        m = int(delta / 60) + (1 if delta % 60 else 0)
+    else:
+        m = int(delta / 60 + 0.5)
+    if m < 60:
+        return ("in " if future else "") + str(m) + "m"
+    h = m // 60
+    if h < 48:
+        return ("in " if future else "") + str(h) + "h"
+    return ("in " if future else "") + str(h // 24) + "d"
+
+
 def _cron_jobs(profile_dir: Path):
-    """Cron job summaries for the pane's hover tooltip (name, schedule,
-    enabled) from the profile's cron/jobs.json ([] when absent). Reads
-    the same file _cron_job_count does, so count and list can't drift."""
+    """Cron job summaries for the pane's hover tooltip from the profile's
+    cron/jobs.json ([] when absent): what it is (name + first prompt line),
+    what completed (last_status + when), what's stuck (failure streak,
+    delivery_failed), what's next (next_run_at). Same file
+    _cron_job_count reads, so count and list can't drift."""
     f = profile_dir / "cron" / "jobs.json"
     try:
         data = json.loads(f.read_text(encoding="utf-8"))
@@ -207,10 +236,17 @@ def _cron_jobs(profile_dir: Path):
     for j in jobs or []:
         if not isinstance(j, dict):
             continue
+        desc = str(j.get("prompt") or j.get("script") or "").splitlines()
         out.append({
             "n": j.get("name") or str(j.get("id") or "?")[:12],
             "s": j.get("schedule_display") or ((j.get("schedule") or {}).get("display") or ""),
             "on": bool(j.get("enabled", True)),
+            "st": j.get("state") or "",
+            "d": (desc[0].strip() if desc else "")[:60],
+            "last": j.get("last_status") or "",
+            "lts": _cron_rel(j.get("last_run_at"), future=False),
+            "nts": _cron_rel(j.get("next_run_at"), future=True),
+            "fs": int(j.get("failure_streak") or 0),
         })
     return out
 
