@@ -45,9 +45,9 @@ const gwInfo = {
   privateMB: 795,
   profiles: {
     'engine-workspace': { served: true, parked: false, mode: 'multiplex', gates: [{ p: 'telegram', s: 'up' }] },
-    'default': { served: true, parked: false, mode: 'multiplex', gates: [{ p: 'email', s: 'up' }, { p: 'telegram', s: 'down' }] },
-    'nmark': { served: false, parked: true, mode: 'multiplex', gates: [{ p: 'telegram', s: 'silent' }] },
-    'indiegamerockstar': { served: true, parked: false, mode: 'multiplex', gates: [{ p: 'telegram', s: 'retry' }] },
+    'default': { served: true, parked: false, mode: 'multiplex', cronJobs: 2, gates: [{ p: 'email', s: 'up' }, { p: 'telegram', s: 'down' }] },
+    'nmark': { served: false, parked: true, mode: 'multiplex', cronJobs: 1, gates: [{ p: 'telegram', s: 'silent' }] },
+    'indiegamerockstar': { served: true, parked: false, mode: 'multiplex', cronJobs: 7, gates: [{ p: 'telegram', s: 'retry' }] },
   },
   fleet: { served: 8, parked: 1, idleGt24h: 4, parkableNow: ['ironmate'], blockedCron: 1, gates: { up: 2, total: 4, retry: 1 } },
 }

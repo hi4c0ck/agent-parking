@@ -46,10 +46,23 @@ const ZOO_STORAGE_KEY = 'zoo.v1'
 const GATE_ICON_B64 =
   'iVBORw0KGgoAAAANSUhEUgAAAQAAAAAgCAYAAAD9qabkAAAD6ElEQVR4nO1dy27sIAzNRLPvpgv+/+uy6OZ+wa1mkQohHn7bEI40qiYh2MEPjDHT1+GI6+ff//T99fr89aD/od26l/PUa9eDRB+1vqB9Yp+xkAOFZyv6l5EeaugCtd/zMMaH+ftzBEXJG4VXiT4sYcVfT/YWPHjSjqgL5g6ghOfsj6Et0Zb6rtjnojvYaAZ4OYxVFPmcUWZ9blhkEQZChBZFsBh4G4DnmF1BaUs58VE/akZHYd4iH3Ab/00ndwZR14DYNR+mPeSdyzGThHcO6HJ22KVMRnkbrrxKeu9DCFIDaSEUb6FLwCpiyuloyCbqDOwBqaXjKLLIZeqeA8hRm5VX8/gzoSYHy6Xahj5UtiO4BqlhqK2waBQuab5j/j2iY4qwZbY6krEesJcAGAZ7BmStXNg+JWe6HXlsRMVb04D2LLEmtlz1ALUbSuRQm9RAOYDVjd97GywqajzOwPfKSN9fr1ZupnWvh1OjYm9mJSkHkTKweft7DCnC2WgrfE1WtfvcMUyDPqTpS9TKYLaHT48y3W0IG1g9wRrafY2ja2nQR+8+hb5FoVxJ4z3zbL0SMF6bkkDFFg3l97VrASBYVU8v4tod8gykroBVB0Bl7AiMMgKiREW19haRlVb/ra1TbUCcU6td7x6W/gXkY3QtIk7K2lSzNHQ1cNb+kcbX0wlQz2dI1dIfDN4iybCGvwhAaq0SAdGjDOsx1qysLL/vZOdcODEC5CoS9XmoYt1tynVrVFAPTGm27wGTj5hh/Dc6OQDqyTEt5OFUK+tKCbl6iRKL45izoeUE9rkBPWhuxXcrAT2OyvZ4gFy/cUcB0Y1P8qQXpj1nhtY+tPUkJOfj6OhKQE4YT32mllHv8cilC+Gr9jkehujOdTYkofMxmHqCUMeBKSF6L8TWUFDtyrPZwM3Ce45ZCigvrhPAFhORHECUfWCrPjDvHVGptNGqexg9J1GtR8WscroaEx4110Te+sPWAlAr0aJAuq7bGxHzOx5r4Ejvb8GL2BIAw+is3tYC5SwovcSo5Slq+/eHMbx2DaLsVqQgNsHKAWjst2sm1CwTmJpOAJqAxCi7pUJ61pNo8YSBZzRc0mBV/0HDSGhiw6LEGLs1yFWMES1MOIpVnIjLFihPlrs6kej36GKW21D+yb8KXAsjsSfXZls3PwEY5bHGE+inyvjnkSF0QqlNpuq7AJwBsiraqR1v7fEURWm8t8ueYHxR0NNPqr627on9XwAOrCv2olQJQpWaU0Q1o+F5nTxsYeYk4aifU7pD6Owa4Qcmekk3SaHXZlBvpdas+pSENw8pwBhoQqUScPVBewIiyDACD8fi+AUl8+/31oXfgQAAAABJRU5ErkJggg=='
 const GATE_ICON_IDX = { telegram: 0, email: 1, discord: 2, slack: 3, whatsapp: 4, signal: 5, matrix: 6 }
+// Native platform colours: each gate icon paints in its own brand hue
+// (hard recognisability: tg sky-blue, gmail red, blurple, slack crimson,
+// whatsapp green, signal blue, matrix magenta). Unknown -> pane accent.
+const GATE_COLORS = {
+  telegram: '#2aabee',
+  email: '#ea4335',
+  discord: '#5865f2',
+  slack: '#e01e5a',
+  whatsapp: '#25d366',
+  signal: '#3a76f0',
+  matrix: '#eb4599',
+}
 let gateSprite = null
 // Runtime tint: the strip bakes off-white, but pane themes (dark/light/wet)
-// change context, so repaint silhouettes with theme.accent at render time
-// (per-color cache; source-in keeps the alpha profile intact).
+// change context, so repaint silhouettes in their native platform colour
+// (GATE_COLORS; accent for unknown) at render time (per-color cache;
+// source-in keeps the alpha profile intact).
 const gateTints = new Map()
 function gateTinted(color) {
   if (!color || !gateSprite) return gateSprite
@@ -687,7 +700,6 @@ function drawPowerIcon(ctx, cx, cy, s, state, tNow, paint) {
 // Icons come from the Agnes-baked strip; unknown platform => gear.
 function drawGateRow(ctx, cx, cy, gates, tNow, color) {
   if (!gateSprite || !gates || !gates.length) return
-  const spr = gateTinted(color)
   const size = 8
   const gap = 2
   const rowW = gates.length * size + (gates.length - 1) * gap
@@ -700,6 +712,7 @@ function drawGateRow(ctx, cx, cy, gates, tNow, color) {
   ctx.imageSmoothingEnabled = false
   for (const g of gates) {
     const idx = g.p != null && g.p in GATE_ICON_IDX ? GATE_ICON_IDX[g.p] : 7
+    const spr = gateTinted(GATE_COLORS[g.p] || color)
     let alpha = 1
     if (g.s === 'down') alpha = 0.35
     else if (g.s === 'silent') alpha = 0.18
@@ -713,6 +726,41 @@ function drawGateRow(ctx, cx, cy, gates, tNow, color) {
     }
     x += size + gap
   }
+  ctx.restore()
+}
+
+// Pixel clock + job count: background ops the profile owns (cron jobs).
+// Shown only when the profile owns jobs; RED + struck while the profile is
+// parked (parking silences its cron — the backend's blockedCron truth).
+const CRON_GLYPH = ['..###..', '#......#', '#..#..#', '#..####', '#......#', '#......#', '..###..']
+function drawCronMark(ctx, cx, cy, n, blocked, theme) {
+  const gs = 8
+  ctx.save()
+  ctx.font = '700 8px ' + (theme && theme.mono)
+  const tw = ctx.measureText(String(n)).width
+  const total = gs + 2 + tw
+  const x0 = cx - total
+  ctx.globalAlpha = 0.55
+  ctx.fillStyle = '#101318'
+  ctx.fillRect(x0 - 2, cy - 6, total + 4, 12)
+  const col = blocked ? '#e5484d' : (theme && theme.quat) || '#7c8698'
+  ctx.globalAlpha = blocked ? 0.95 : 1
+  ctx.fillStyle = col
+  const cell = gs / 7
+  for (let r = 0; r < 7; r++) {
+    const row = CRON_GLYPH[r]
+    for (let c2 = 0; c2 < 7; c2++) {
+      if (row[c2] === '#') ctx.fillRect(x0 + c2 * cell, cy - gs / 2 + r * cell, Math.ceil(cell), Math.ceil(cell))
+    }
+  }
+  if (blocked) {
+    ctx.globalAlpha = 0.5
+    ctx.fillRect(x0 - 1, cy - 0.5, gs + 2, 1)
+  }
+  ctx.globalAlpha = blocked ? 0.95 : 1
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'middle'
+  ctx.fillText(String(n), x0 + gs + 2, cy + 0.5)
   ctx.restore()
 }
 
@@ -1607,11 +1655,15 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
       // never collides with car / wheel-stops / power icon. up bright /
       // down dimmed / retry blinking / silent struck-through.
       const gates = gp && gp.gates && gp.gates.length ? gp.gates : null
+      const gy = topRow ? y + rowH - 9 : y + 9
       if (gates) {
         const n = gates.length
-        const gy = topRow ? y + rowH - 9 : y + 9
         drawGateRow(ctx, x + 6 + n * 8 + (n - 1) * 2, gy, gates, tNow, theme.accent)
       }
+      // cron jobs this profile owns (parking silences them): right corner,
+      // aisle side of the same row — never collides with car/column/gates
+      const cj = gp && gp.cronJobs ? gp.cronJobs : 0
+      if (cj > 0) drawCronMark(ctx, x + BAY_W - 8, gy, cj, !!(gp && gp.parked), theme)
     }
   }
 
