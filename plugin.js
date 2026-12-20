@@ -727,6 +727,8 @@ function drawGateRow(ctx, cx, cy, gates, tNow, color) {
     x += size + gap
   }
   ctx.restore()
+  // hover rect = the row's own backing plate (12px tall)
+  return { x: cx - rowW - 2, y: cy - 6, w: rowW + 4, h: 12 }
 }
 
 // Pixel clock + job count: background ops the profile owns (cron jobs).
@@ -761,6 +763,70 @@ function drawCronMark(ctx, cx, cy, n, blocked, theme) {
   ctx.textAlign = 'left'
   ctx.textBaseline = 'middle'
   ctx.fillText(String(n), x0 + gs + 2, cy + 0.5)
+  ctx.restore()
+  return { x: x0 - 2, y: cy - 6, w: total + 4, h: 12 }
+}
+
+// Hover tooltip for a bay's gate row / cron mark: a pixel panel anchored
+// under (or over) the hovered rect, listing each item by name + state.
+// Content comes from gwInfo (backend-observed truth), capped at 6 lines;
+// drawn after the popup so it is always on top.
+function drawHoverTip(ctx, tip, W, H, theme, gwInfo) {
+  const gp = gwInfo && gwInfo.profiles ? gwInfo.profiles[tip.slotId] : null
+  if (!gp) return
+  const lines = []
+  if (tip.kind === 'gates') {
+    for (const g of gp.gates || []) {
+      const word = g.s === 'up' ? 'UP' : g.s === 'retry' ? 'RETRY' : g.s === 'silent' ? 'SILENT' : (g.s || '?').toUpperCase()
+      lines.push({ a: (g.p || '?').toUpperCase(), b: word, c: g.s === 'up' ? '#4bdd94' : g.s === 'retry' ? '#e8b93c' : g.s === 'silent' ? '#e5484d' : theme.quat })
+    }
+  } else {
+    for (const j of gp.cron || []) {
+      const off = j.on === false
+      lines.push({ a: j.n || '?', b: (j.s ? j.s + ' \u00b7 ' : '') + (gp.parked ? 'SILENCED' : off ? 'OFF' : 'ON'), c: gp.parked ? '#e5484d' : off ? theme.quat : '#4bdd94' })
+    }
+  }
+  if (!lines.length) return
+  const pal = theme.wet ? { panel: '#1d2129', border: '#cfd6e4' } : { panel: '#f2f3f5', border: '#3a4048' }
+  ctx.save()
+  ctx.font = '8px ' + theme.mono
+  const shown = lines.slice(0, 6)
+  let maxW = 0
+  for (const l of shown) maxW = Math.max(maxW, ctx.measureText(l.a).width + 8 + ctx.measureText(l.b).width)
+  ctx.font = '700 9px ' + theme.mono
+  maxW = Math.max(maxW, ctx.measureText(tip.slotId.toUpperCase()).width)
+  const lh = 11
+  const pw = maxW + 16
+  const ph = 20 + shown.length * lh + (lines.length > 6 ? lh : 0)
+  const x = clamp(tip.x, PAD, Math.max(PAD, W - pw - PAD))
+  let y = tip.y + tip.h + 4
+  if (y + ph > H - PAD) y = Math.max(PAD, tip.y - ph - 4)
+  ctx.fillStyle = 'rgba(0,0,0,0.4)'
+  ctx.fillRect(x + 3, y + 4, pw, ph)
+  ctx.fillStyle = pal.panel
+  ctx.fillRect(x, y, pw, ph)
+  ctx.strokeStyle = pal.border
+  ctx.lineWidth = 2
+  ctx.strokeRect(x + 1, y + 1, pw - 2, ph - 2)
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'middle'
+  ctx.font = '700 9px ' + theme.mono
+  ctx.fillStyle = theme.sec
+  ctx.fillText(tip.slotId.toUpperCase(), x + 8, y + 10)
+  ctx.font = '8px ' + theme.mono
+  let ly = y + 20
+  for (const l of shown) {
+    const nw = ctx.measureText(l.a).width
+    ctx.fillStyle = theme.sec
+    ctx.fillText(l.a, x + 8, ly + 5)
+    ctx.fillStyle = l.c
+    ctx.fillText(l.b, x + 8 + nw + 8, ly + 5)
+    ly += lh
+  }
+  if (lines.length > 6) {
+    ctx.fillStyle = theme.quat
+    ctx.fillText('+' + (lines.length - 6) + ' more', x + 8, ly + 5)
+  }
   ctx.restore()
 }
 
@@ -1305,13 +1371,15 @@ function drawCritter(ctx, c, tNow) {
 }
 
 
-function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, creatures, fades, popup, hoverBtn, backendDown, plateFalls, driveUi, gwInfo, zoo) {
+function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, creatures, fades, popup, hoverBtn, backendDown, plateFalls, driveUi, gwInfo, zoo, tip) {
   const mono = theme.mono
   const activeSlots = slots.filter((s) => s.state === 'active')
   if (hitOut) {
     hitOut.cols = new Map()
     hitOut.powers = new Map()
     hitOut.buttons = []
+    hitOut.gates = new Map()
+    hitOut.crons = new Map()
   }
 
   // ---- header: title, metric bricks, buttons (clicks wired by caller)
@@ -1658,12 +1726,16 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
       const gy = topRow ? y + rowH - 9 : y + 9
       if (gates) {
         const n = gates.length
-        drawGateRow(ctx, x + 6 + n * 8 + (n - 1) * 2, gy, gates, tNow, theme.accent)
+        const grect = drawGateRow(ctx, x + 6 + n * 8 + (n - 1) * 2, gy, gates, tNow, theme.accent)
+        if (grect && hitOut) hitOut.gates.set(slot.id, grect)
       }
       // cron jobs this profile owns (parking silences them): right corner,
       // aisle side of the same row — never collides with car/column/gates
       const cj = gp && gp.cronJobs ? gp.cronJobs : 0
-      if (cj > 0) drawCronMark(ctx, x + BAY_W - 8, gy, cj, !!(gp && gp.parked), theme)
+      if (cj > 0) {
+        const crect = drawCronMark(ctx, x + BAY_W - 8, gy, cj, !!(gp && gp.parked), theme)
+        if (crect && hitOut) hitOut.crons.set(slot.id, crect)
+      }
     }
   }
 
@@ -1684,6 +1756,8 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
     const pSlot = slots.find((s) => s.id === popup.id)
     if (pSlot) drawPopup(ctx, pSlot, popup.x, popup.y, theme, W, H, hoverBtn, hitOut, backendDown)
   }
+  // hover tooltip on top of everything (gate row / cron mark details)
+  if (tip) drawHoverTip(ctx, tip, W, H, theme, gwInfo)
   return maxScroll
 
 }
@@ -2789,7 +2863,7 @@ function ParkingPane() {
     if (!ctx) return undefined
     const dpr = Math.min(2, (typeof devicePixelRatio !== 'undefined' ? devicePixelRatio : 1) || 1)
     let theme = resolveTheme(canvas)
-    const hits = { cols: new Map(), buttons: [], cars: new Map(), popup: null, plates: new Map() }
+    const hits = { cols: new Map(), buttons: [], cars: new Map(), popup: null, plates: new Map(), gates: new Map(), crons: new Map() }
     hitRef.current = hits
 
     const draw = (tNow) => {
@@ -2831,7 +2905,23 @@ function ParkingPane() {
       }
       const zoo = crittersRef.current
       const creatures = zoo && zoo.on && zoo.active ? [zoo.active] : []
-      maxScrollRef.current = drawParking(ctx, W, H, slotsRef.current, scrollRef.current, theme, tNow, animsRef.current, hits, creatures, fadesRef.current, popupRef.current, hoverRef.current, gwDown, fallsRef.current, { palette: driveRef.current.palette, profileId: currentProfileRef.current }, gwRef.current ? { ...gwRef.current, pendingIds: pendingRef.current } : null, zoo)
+      // bay-side hover targets (gate row / cron mark) registered last frame
+      let tip = null
+      const m2 = mouseRef.current
+      if (m2 && (hits.gates || hits.crons)) {
+        for (const kind of ['gates', 'crons']) {
+          const map = hits[kind]
+          if (!map || !map.size) continue
+          for (const [slotId, r] of map) {
+            if (m2.x >= r.x && m2.x <= r.x + r.w && m2.y >= r.y && m2.y <= r.y + r.h) {
+              tip = { kind, slotId, x: r.x, y: r.y, w: r.w, h: r.h }
+              break
+            }
+          }
+          if (tip) break
+        }
+      }
+      maxScrollRef.current = drawParking(ctx, W, H, slotsRef.current, scrollRef.current, theme, tNow, animsRef.current, hits, creatures, fadesRef.current, popupRef.current, hoverRef.current, gwDown, fallsRef.current, { palette: driveRef.current.palette, profileId: currentProfileRef.current }, gwRef.current ? { ...gwRef.current, pendingIds: pendingRef.current } : null, zoo, tip)
     }
 
     const finalize = (tNow) => {

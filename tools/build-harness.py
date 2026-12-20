@@ -45,13 +45,13 @@ const gwInfo = {
   privateMB: 795,
   profiles: {
     'engine-workspace': { served: true, parked: false, mode: 'multiplex', gates: [{ p: 'telegram', s: 'up' }] },
-    'default': { served: true, parked: false, mode: 'multiplex', cronJobs: 2, gates: [{ p: 'email', s: 'up' }, { p: 'telegram', s: 'down' }] },
-    'nmark': { served: false, parked: true, mode: 'multiplex', cronJobs: 1, gates: [{ p: 'telegram', s: 'silent' }] },
-    'indiegamerockstar': { served: true, parked: false, mode: 'multiplex', cronJobs: 7, gates: [{ p: 'telegram', s: 'retry' }] },
+    'default': { served: true, parked: false, mode: 'multiplex', cronJobs: 2, cron: [{ n: 'sysdoc-rag-sync', s: 'every 15m', on: true }, { n: 'cache-warm', s: 'daily 02:00', on: false }], gates: [{ p: 'email', s: 'up' }, { p: 'telegram', s: 'down' }] },
+    'nmark': { served: false, parked: true, mode: 'multiplex', cronJobs: 1, cron: [{ n: 'crouton-watch', s: 'every 5m', on: true }], gates: [{ p: 'telegram', s: 'silent' }] },
+    'indiegamerockstar': { served: true, parked: false, mode: 'multiplex', cronJobs: 7, cron: [{ n: 'probe-1', s: 'every 5m', on: true }, { n: 'probe-2', s: 'every 15m', on: true }, { n: 'probe-3', s: 'hourly', on: false }, { n: 'probe-4', s: 'daily 06:00', on: true }, { n: 'probe-5', s: 'daily 06:00', on: true }, { n: 'probe-6', s: 'weekly mon', on: true }, { n: 'probe-7', s: 'weekly mon', on: false }], gates: [{ p: 'telegram', s: 'retry' }] },
   },
   fleet: { served: 8, parked: 1, idleGt24h: 4, parkableNow: ['ironmate'], blockedCron: 1, gates: { up: 2, total: 4, retry: 1 } },
 }
-const render = () => drawParking(ctx, 1280, 188, slots, 0, theme, 1200, anims, null, zoo.on && zoo.active ? [zoo.active] : [], new Map(), popup, null, false, falls, undefined, gwInfo, zoo)
+const render = () => drawParking(ctx, 1280, 188, slots, 0, theme, 1200, anims, null, zoo.on && zoo.active ? [zoo.active] : [], new Map(), popup, null, false, falls, undefined, gwInfo, zoo, null)
 render()
 setTimeout(render, 1800)
 """

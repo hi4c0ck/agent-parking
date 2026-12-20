@@ -193,6 +193,28 @@ def _cron_job_count(profile_dir: Path) -> int:
     return 0
 
 
+def _cron_jobs(profile_dir: Path):
+    """Cron job summaries for the pane's hover tooltip (name, schedule,
+    enabled) from the profile's cron/jobs.json ([] when absent). Reads
+    the same file _cron_job_count does, so count and list can't drift."""
+    f = profile_dir / "cron" / "jobs.json"
+    try:
+        data = json.loads(f.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    jobs = data if isinstance(data, list) else (data.get("jobs") or [])
+    out = []
+    for j in jobs or []:
+        if not isinstance(j, dict):
+            continue
+        out.append({
+            "n": j.get("name") or str(j.get("id") or "?")[:12],
+            "s": j.get("schedule_display") or ((j.get("schedule") or {}).get("display") or ""),
+            "on": bool(j.get("enabled", True)),
+        })
+    return out
+
+
 def _profile_bots(name: str, platforms: dict):
     """Live messaging adapters for this profile, from the host's
     gateway_state.platforms map (keys are '<profile>:<platform>', or a
@@ -314,6 +336,8 @@ def _profile_entry(name, profile_dir: Path, host_pid, served_list, parked_keys, 
         # background-operations exposure: cron jobs this profile owns;
         # parked => these are excluded from dispatch (access control)
         "cronJobs": _cron_job_count(profile_dir),
+        # hover-tooltip detail: which background jobs this profile owns
+        "cron": _cron_jobs(profile_dir),
         # observed gateway adapters for this profile (see _profile_gates)
         "gates": _profile_gates(name, parked, host_platforms, own_state.get("platforms"), standalone),
     }
