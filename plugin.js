@@ -628,67 +628,57 @@ function drawSign(ctx, severity, cx, cy, s) {
   ctx.restore()
 }
 
-// Power glyph (7x7 pixel map): stem + broken arc. One icon per bay at
-// the disc's SE rim showing the profile GATEWAY status from the
-// backend, doubling as the park/wake click target:
-//   served     - filled glyph in profile paint (multiplex served)
-//   standalone - filled + corner dot (own process, own RSS)
-//   parked     - hollow grey glyph (bots+cron offline)
-//   pending    - blinking glyph (park/wake REST or drive anim in flight)
-//   down       - red glyph (host gateway atom down)
-// Pre-poll/harness fallback derives served/parked from slot.state.
-const POWER_GLYPH = ['...#...', '..#.#..', '.#...#.', '#..#..#', '#.....#', '.#...#.', '..###..']
-function drawPowerIcon(ctx, cx, cy, s, state, tNow, paint) {
-  const cell = s / 7
-  const colMap = {
-    served: paint,
-    standalone: paint,
-    parked: '#8a94a6',
-    pending: paint,
-    unknown: '#5c6675',
-    down: '#e5484d',
-  }
+// (the 7x7 power glyph was removed with the lighting pass: gateway
+// state now shows as the bay light — hot / dim / blinking / out)
+// Bay lighting (dark theme only): two mini-bulbs on the bay's aisle-side
+// edge, source low at bumper level — cones fall into the spot and light
+// everything in them. Ground pass (under the car): warm cone pools + bulb
+// pixels/halos. Car pass (over the car): underglow + rear rim on the
+// bumper side. `level` drives everything: 0 = out (gateway down), ~0.32
+// dim uniform when no car (the painted bay name stays readable), 1 hot
+// directional with a car, and an oscillating level while a park/wake is
+// in flight — the light under that exact bay is the blink indicator.
+function drawBayLight(ctx, b, phase, theme) {
+  if (!theme.wet || b.level <= 0 || (phase === 'car' && !b.hasCar)) return
+  const warm = b.hasCar ? '255,214,150' : '206,217,233'
+  const lvl = b.level
+  const by = b.topRow ? b.y + b.rowH - 4 : b.y + 4
+  const bxs = [b.x + b.bayW * 0.24, b.x + b.bayW * 0.76]
   ctx.save()
-  // backing disc so the glyph reads over car/disc/asphalt alike
-  ctx.globalAlpha = 0.55
-  ctx.fillStyle = '#101318'
-  ctx.beginPath()
-  ctx.arc(cx, cy, s * 0.64, 0, Math.PI * 2)
-  ctx.fill()
-  ctx.globalAlpha = 1
-  ctx.strokeStyle = colMap[state] || paint
-  ctx.lineWidth = 1.4
-  if (state === 'pending') ctx.globalAlpha = 0.45 + 0.55 * Math.abs(Math.sin(tNow / 220))
-  if (state === 'unknown') ctx.setLineDash([3, 2])
-  ctx.beginPath()
-  ctx.arc(cx, cy, s * 0.64, 0, Math.PI * 2)
-  ctx.stroke()
-  ctx.setLineDash([])
-  let alpha = 1
-  if (state === 'pending') alpha = 0.45 + 0.55 * Math.abs(Math.sin(tNow / 220))
-  else if (state === 'parked') alpha = 0.85
-  else if (state === 'unknown') alpha = 0.55
-  ctx.globalAlpha = alpha
-  ctx.fillStyle = colMap[state] || paint
-  for (let r = 0; r < 7; r++) {
-    const row = POWER_GLYPH[r]
-    for (let c = 0; c < 7; c++) {
-      if (row[c] === '#') ctx.fillRect(cx - s / 2 + c * cell, cy - s / 2 + r * cell, Math.ceil(cell), Math.ceil(cell))
+  ctx.globalCompositeOperation = 'lighter'
+  if (phase === 'ground') {
+    for (const bx of bxs) {
+      // cone: radial gradient with an off-center (into the bay) focus
+      const fy = by + (b.topRow ? -1 : 1) * b.rowH * 0.55
+      const g = ctx.createRadialGradient(bx, by, 1, bx, fy, b.rowH * 0.66)
+      const a = (b.hasCar ? 0.09 : 0.05) * lvl
+      g.addColorStop(0, 'rgba(' + warm + ',' + (a + 0.05 * lvl).toFixed(3) + ')')
+      g.addColorStop(1, 'rgba(' + warm + ',0)')
+      ctx.fillStyle = g
+      ctx.fillRect(b.x + 1, b.y + 1, b.bayW - 2, b.rowH - 2)
     }
-  }
-  if (state === 'standalone') {
-    // corner dot: this gateway is its own process (real per-profile RSS).
-    // Dark backing square first so the dot reads on any asphalt/lettering.
-    ctx.globalAlpha = 1
-    ctx.fillStyle = '#101318'
-    const ds = Math.max(3, cell * 1.6)
-    ctx.fillRect(cx + s * 0.36 - 1, cy - s * 0.38 - 1, ds + 2, ds + 2)
-    ctx.fillStyle = '#f2e9d8'
-    ctx.fillRect(cx + s * 0.36, cy - s * 0.38, ds, ds)
+    for (const bx of bxs) {
+      const h2 = ctx.createRadialGradient(bx, by, 0, bx, by, 9)
+      h2.addColorStop(0, 'rgba(' + warm + ',' + (0.3 * lvl).toFixed(3) + ')')
+      h2.addColorStop(1, 'rgba(' + warm + ',0)')
+      ctx.fillStyle = h2
+      ctx.fillRect(bx - 9, by - 9, 18, 18)
+      ctx.fillStyle = 'rgba(' + warm + ',' + Math.min(1, 0.45 + 0.55 * lvl).toFixed(3) + ')'
+      ctx.fillRect(bx - 1.5, by - 1, 3, 2)
+    }
+  } else {
+    // underglow (bumper-side edge of the car) + rear rim highlight
+    const uy = b.topRow ? b.carCy + b.carLen * 0.5 + 2 : b.carCy - b.carLen * 0.5 - 2
+    const u = ctx.createRadialGradient(b.carCx, uy, 1, b.carCx, uy, b.carWv * 0.72)
+    u.addColorStop(0, 'rgba(255,214,150,' + (0.13 * lvl).toFixed(3) + ')')
+    u.addColorStop(1, 'rgba(255,214,150,0)')
+    ctx.fillStyle = u
+    ctx.fillRect(b.carCx - b.carWv * 0.72, uy - 8, b.carWv * 1.44, 16)
+    const ry = b.topRow ? b.carCy + b.carLen * 0.5 - 2 : b.carCy - b.carLen * 0.5
+    ctx.fillStyle = 'rgba(255,214,150,' + (0.5 * lvl).toFixed(3) + ')'
+    ctx.fillRect(b.carCx - b.carWv * 0.42, ry, b.carWv * 0.84, 2)
   }
   ctx.restore()
-  // generous hit rect (icon is small; the disc popup stays a fat target)
-  return { x: cx - s / 2 - 4, y: cy - s / 2 - 4, w: s + 8, h: s + 8 }
 }
 
 // Observed gateway adapters of a bay as a compact row of 8px pixel icons,
@@ -1412,7 +1402,6 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
   const activeSlots = slots.filter((s) => s.state === 'active')
   if (hitOut) {
     hitOut.cols = new Map()
-    hitOut.powers = new Map()
     hitOut.buttons = []
     hitOut.gates = new Map()
     hitOut.crons = new Map()
@@ -1534,7 +1523,7 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
   const rowH = (lotH - AISLE_H - BAY_GAP) / 2
   const carLen = Math.max(18, rowH - 16)
   const carScale = carLen / 92
-  const colH = clamp(carLen * 0.52, 16, 30)
+  const colH = clamp(carLen * 0.4, 13, 22)
   const laneY = lotY + rowH + BAY_GAP / 2 + AISLE_H / 2
   if (hitOut) hitOut.geom = { laneY, lotY, lotH }
 
@@ -1652,6 +1641,9 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
     const carCx = x + bayW / 2 - 20
     const carCy = topRow ? y + 10 + carLen / 2 : y + rowH - 10 - carLen / 2
     const anim = inAnim(slot)
+    // gateway-observed profile data + in-flight flag (drive the bay lighting)
+    const gp = gwInfo && gwInfo.profiles ? gwInfo.profiles[slot.id] : null
+    const pending = !!anim || (gwInfo && gwInfo.pendingIds ? gwInfo.pendingIds.has(slot.id) : false)
     const geom = { bayCx: carCx, bayCy: carCy, laneY, rotPark, W }
 
     // hit rect for popup: car box when present, disc box when parked-empty
@@ -1701,9 +1693,20 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
     } else if (anim && anim.pending) {
       pose.visible = anim.phase !== 'arriving'
     }
+    // bay lighting, ground pass: cones from the aisle-edge bulbs + bulb
+    // pixels, under the car (dark theme only; the light is the blink)
+    const hasCar = pose.visible
+    let lvl
+    if ((backendDown || slot.health === 'down') && !anim) lvl = 0
+    else if (pending) lvl = 0.2 + 0.8 * (0.5 + 0.5 * Math.sin(tNow / 180))
+    else lvl = hasCar ? 1 : 0.32
+    const bayLight = { x, y, bayW, rowH, topRow, carCx, carWv, carLen, hasCar, level: lvl }
+    if (theme.wet && !slot.placeholder) drawBayLight(ctx, bayLight, 'ground', theme)
     if (pose.visible) {
       drawCar(ctx, slot, pose.x, pose.y, pose.rot, 1, mono, carScale)
     }
+    // car lighting pass: underglow + rear rim on the bumper side
+    if (theme.wet && !slot.placeholder) drawBayLight(ctx, bayLight, 'car', theme)
     // road-sign health marker (down backend / degraded profile)
     if (!slot.placeholder) {
       const sev = backendDown || slot.health === 'down' ? 'down' : slot.health === 'warn' ? 'warn' : null
@@ -1712,21 +1715,20 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
         drawSign(ctx, sev, carCx - rr * 0.78, carCy - rr * 0.78, clamp(rowH * 0.3, 12, 20))
       }
     }
-    // (power-status icon is drawn LAST in the bay, after column/plate,
-    // so its standalone corner dot is never painted over - see below)
-
-    // small isometric fuel column anchored at the bay HEAD beside the nose
-    // (click = park / wake); stands toward the outer edge of its row
+    // receding fuel column: smaller, set back from the nose, slightly
+    // transparent — keeps the bay uncluttered (dirty-picture fix)
+    // (the power-status icon is gone: the bay lighting IS the state blink)
     if (!slot.placeholder) {
-      const colX = carCx + carWv / 2 + 14
-      const colY = topRow ? y + 10 : y + rowH - 10 - colH - 6
-      const colRect = drawColumn(ctx, slot, colX, colY, tNow, theme, colH, colAlphaMul)
+      const colX = carCx + carWv / 2 + 18
+      const colY = topRow ? y + 8 : y + rowH - 8 - colH - 6
+      const colRect = drawColumn(ctx, slot, colX, colY, tNow, theme, colH, colAlphaMul * 0.92)
       if (hitOut) hitOut.cols.set(slot.id, colRect)
       const fall = plateFalls ? plateFalls.get(slot.id) : undefined
       const showPlate = slot.state === 'active' && (slot.lastActive || 0) > 0
       if (showPlate && !fall) {
+        // last-activity age plate (3D / 5H) at the aisle-side corner
         const px = colX - 38
-        const py = topRow ? colY + colH - 12 : colY - 14
+        const py = topRow ? colY + colH + 3 : colY - 15
         drawMemPlate(ctx, slot, px, py, theme)
         if (hitOut && hitOut.plates) hitOut.plates.set(slot.id, { x: px, y: py, txt: fmtAge(Math.max(0, nowSec() - (slot.lastActive || nowSec()))) })
       }
@@ -1738,25 +1740,12 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
       }
     }
 
-    // power-status icon at the disc's SE rim, drawn LAST in the bay
-    // (over column/plate): real gateway state from the backend status
-    // payload (gwInfo), blinking while a park/wake is in flight;
-    // click = park/wake (hits.powers, checked before the car/disc
-    // popup in handleClick). Pre-poll fallback: slot.state.
+    // gate + cron corner marks (gp/pending computed at the top of the bay
+    // loop; the power-status icon was replaced by the bay lighting)
     if (!slot.placeholder) {
-      const gp = gwInfo && gwInfo.profiles ? gwInfo.profiles[slot.id] : null
-      const pending = !!anim || (gwInfo && gwInfo.pendingIds ? gwInfo.pendingIds.has(slot.id) : false)
-      let pState
-      if (backendDown && !anim) pState = 'down'
-      else if (pending) pState = 'pending'
-      else if (gp) pState = gp.parked ? 'parked' : gp.mode === 'standalone' ? 'standalone' : 'served'
-      else pState = slot.state === 'active' ? 'served' : 'parked'
-      const rr = clamp(rowH * 0.36, 11, 26)
-      const prect = drawPowerIcon(ctx, carCx + rr * 0.78, carCy + rr * 0.78, clamp(rowH * 0.34, 13, 20), pState, tNow, paintFor(slot.id))
-      if (hitOut && hitOut.powers) hitOut.powers.set(slot.id, prect)
       // gate row: observed adapters in the bay's aisle-side left corner
       // (top row => bay bottom, bottom row => bay top), left-aligned, so it
-      // never collides with car / wheel-stops / power icon. up bright /
+      // never collides with car / wheel-stops / bay light. up bright /
       // down dimmed / retry blinking / silent struck-through.
       const gates = gp && gp.gates && gp.gates.length ? gp.gates : null
       const gy = topRow ? y + rowH - 9 : y + 9
@@ -2847,15 +2836,8 @@ function ParkingPane() {
       }
       return
     }
-    // power-status icon click -> park/wake directly (wins over the fat
-    // car/disc popup target inside its own small rect)
-    for (const [id, rect] of hits.powers || []) {
-      if (inRect(rect)) {
-        haptic('tap')
-        startToggle(id)
-        return
-      }
-    }
+    // (the power icon was removed with the lighting pass: park/wake now
+    // targets the column / car / disc below)
     // car / empty-disc click → popup anchored at the click point
     for (const [id, rect] of hits.cars || []) {
       if (inRect(rect)) {
