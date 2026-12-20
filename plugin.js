@@ -781,9 +781,16 @@ function drawHoverTip(ctx, tip, W, H, theme, gwInfo) {
       lines.push({ a: (g.p || '?').toUpperCase(), b: word, c: g.s === 'up' ? '#4bdd94' : g.s === 'retry' ? '#e8b93c' : g.s === 'silent' ? '#e5484d' : theme.quat })
     }
   } else {
-    for (const j of gp.cron || []) {
-      const off = j.on === false
-      lines.push({ a: j.n || '?', b: (j.s ? j.s + ' \u00b7 ' : '') + (gp.parked ? 'SILENCED' : off ? 'OFF' : 'ON'), c: gp.parked ? '#e5484d' : off ? theme.quat : '#4bdd94' })
+    const jobs = gp.cron || []
+    if (jobs.length) {
+      for (const j of jobs) {
+        const off = j.on === false
+        lines.push({ a: j.n || '?', b: (j.s ? j.s + ' \u00b7 ' : '') + (gp.parked ? 'SILENCED' : off ? 'OFF' : 'ON'), c: gp.parked ? '#e5484d' : off ? theme.quat : '#4bdd94' })
+      }
+    } else if (gp.cronJobs > 0) {
+      // serving backend predates the cron-detail field: honest count,
+      // no invented names (the pane shows the row, not fake data)
+      lines.push({ a: gp.cronJobs + ' jobs', b: (gp.parked ? 'SILENCED \u00b7 ' : '') + 'details offline (backend pending)', c: gp.parked ? '#e5484d' : theme.quat })
     }
   }
   if (!lines.length) return
