@@ -38,9 +38,11 @@ slots[4].health = 'warn'
 slots[7].health = 'down'
 const popup = POPUP_JS
 const falls = new Map([['nmark', { t0: 900, x: 686, y: 121, rot: -0.06, dir: 1, txt: '512M' }]])
-// mock backend /status payload (same shape; drives chips + bay gate rows):
-// covers all four gate states — up / down / retry / silent (parked nmark).
-const gwInfo = {
+// live /status snapshot (tools/mock-live.json, embedded at build time) —
+// the exact payload the backend served at capture time. FALLBACK_GW is
+// the hand-crafted shape-equivalent mock for builds with no snapshot.
+const LIVE_SNAPSHOT = LIVE_SNAPSHOT_JSON
+const FALLBACK_GW = {
   rssMB: 812,
   privateMB: 795,
   profiles: {
@@ -51,18 +53,44 @@ const gwInfo = {
   },
   fleet: { served: 8, parked: 1, idleGt24h: 4, parkableNow: ['ironmate'], blockedCron: 1, gates: { up: 2, total: 4, retry: 1 } },
 }
-const render = () => drawParking(ctx, 1280, 188, slots, 0, theme, 1200, anims, null, zoo.on && zoo.active ? [zoo.active] : [], new Map(), popup, null, false, falls, undefined, gwInfo, zoo, null)
+const gwInfo = LIVE_SNAPSHOT || FALLBACK_GW
+// debug-only mock state switcher (lives in the harness build, never in the
+// released pane): cycles scenario variants of the snapshot.
+const cloneGw = (o) => JSON.parse(JSON.stringify(o))
+const SCENARIOS = [
+  { name: 'live-snapshot', gw: gwInfo },
+  { name: 'all-parked', gw: (f => { for (const p of Object.values(f.profiles)) { p.parked = true; p.served = false; for (const g of p.gates || []) g.s = 'silent' } f.fleet.parked = Object.keys(f.profiles).length; f.fleet.served = 0; f.fleet.blockedCron = Object.keys(f.profiles).reduce((a, n) => a + (f.profiles[n].cronJobs || 0), 0); return f })(cloneGw(gwInfo)) },
+  { name: 'gates-down', gw: (f => { for (const p of Object.values(f.profiles)) for (const g of p.gates || []) g.s = 'down'; return f })(cloneGw(gwInfo)) },
+  { name: 'retry-storm', gw: (f => { for (const p of Object.values(f.profiles)) for (const g of p.gates || []) g.s = 'retry'; return f })(cloneGw(gwInfo)) },
+  { name: 'no-backend', gw: null },
+]
+let si = 0
+let gwLive = SCENARIOS[0].gw
+const render = () => drawParking(ctx, 1280, 188, slots, 0, theme, 1200, anims, null, zoo.on && zoo.active ? [zoo.active] : [], new Map(), popup, null, false, falls, undefined, gwLive, zoo, null)
+const _mb = document.getElementById('mockBtn')
+if (_mb) {
+  _mb.textContent = 'MOCK: ' + SCENARIOS[0].name
+  _mb.addEventListener('click', () => {
+    si = (si + 1) % SCENARIOS.length
+    gwLive = SCENARIOS[si].gw
+    _mb.textContent = 'MOCK: ' + SCENARIOS[si].name
+    render()
+  })
+}
 render()
 setTimeout(render, 1800)
 """
 
 
-def make(consts: str, body: str, theme_js: str, popup_js: str, bg: str) -> str:
-    tail = BODY_TAIL.replace("POPUP_JS", popup_js)
+def make(consts: str, body: str, theme_js: str, popup_js: str, bg: str, snapshot_js: str = "undefined") -> str:
+    tail = BODY_TAIL.replace("POPUP_JS", popup_js).replace("LIVE_SNAPSHOT_JSON", snapshot_js)
     return (
         "<!DOCTYPE html><html><head><meta charset=utf-8><style>"
         f"body{{margin:0;background:{bg}}}canvas{{display:block}}</style></head><body>\n"
-        '<canvas id=c width=1280 height=188></canvas>\n<script>\n'
+        '<canvas id=c width=1280 height=188 style="margin:14px"></canvas>\n'
+        '<button id="mockBtn" style="position:fixed;top:8px;right:10px;font:11px ui-monospace,monospace;background:#0d1117;color:#e8b93c;border:1px solid #e8b93c;padding:4px 10px;cursor:pointer;z-index:10">MOCK</button>\n'
+        '<div style="position:fixed;top:34px;right:10px;font:10px ui-monospace,monospace;color:#7c8698;z-index:10">DEBUG HARNESS · mock state · never released</div>\n'
+        '<script>\n'
         + consts
         + body
         + "\nconst theme = "
@@ -116,11 +144,13 @@ def main() -> int:
     consts = src[src.index("const IDLE_PARK_SEC") : src.index("// Car paint =")]
     body = src[src.index("const PAINTS") : src.index("function ParkingPane()")]
     OUT.mkdir(exist_ok=True)
+    snap = ROOT / "tools" / "mock-live.json"
+    snapshot_js = snap.read_text(encoding="utf-8") if snap.exists() else "undefined"
     (OUT / "parking-harness.html").write_text(
-        make(consts, body, DARK, "{ id:'ironmate', x:880, y:36 }", "#0d1117"), encoding="utf-8"
+        make(consts, body, DARK, "{ id:'ironmate', x:880, y:36 }", "#0d1117", snapshot_js), encoding="utf-8"
     )
     (OUT / "parking-harness-light.html").write_text(
-        make(consts, body, LIGHT, "{ id:'nmark', x:640, y:80 }", "#e8e9eb"), encoding="utf-8"
+        make(consts, body, LIGHT, "{ id:'nmark', x:640, y:80 }", "#e8e9eb", snapshot_js), encoding="utf-8"
     )
     (OUT / "drive-harness.html").write_text(
         make_drive(consts, body, DARK, "#0d1117"), encoding="utf-8"

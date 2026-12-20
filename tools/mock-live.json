@@ -1,0 +1,205 @@
+{
+  "ok": true,
+  "ts": 1797799387.6052787,
+  "pid": 20904,
+  "rssMB": 566.5,
+  "privateMB": 1219.7,
+  "activeAgents": 2,
+  "multiplex": true,
+  "served": [
+    "default",
+    "engine-workspace",
+    "indiegamerockstar",
+    "media-pipeline",
+    "plugin-studio",
+    "visionmachine"
+  ],
+  "parked": [
+    "ironmate",
+    "nmark",
+    "tradyme"
+  ],
+  "profiles": {
+    "default": {
+      "name": "default",
+      "served": true,
+      "parked": false,
+      "mode": "multiplex",
+      "rssMB": null,
+      "lastActive": 1797797904.9248362,
+      "cronJobs": 2,
+      "cron": [
+        {
+          "n": "IronMate Web Progress Audit",
+          "s": "every 15m",
+          "on": false
+        },
+        {
+          "n": "Hermes issues watch (command center)",
+          "s": "every 180m",
+          "on": true
+        }
+      ],
+      "gates": [
+        {
+          "p": "email",
+          "s": "up"
+        },
+        {
+          "p": "telegram",
+          "s": "down"
+        }
+      ]
+    },
+    "engine-workspace": {
+      "name": "engine-workspace",
+      "served": true,
+      "parked": false,
+      "mode": "multiplex",
+      "rssMB": null,
+      "lastActive": 1797799343.076728,
+      "cronJobs": 0,
+      "cron": [],
+      "gates": []
+    },
+    "indiegamerockstar": {
+      "name": "indiegamerockstar",
+      "served": true,
+      "parked": false,
+      "mode": "multiplex",
+      "rssMB": null,
+      "lastActive": 1797798209.4397683,
+      "cronJobs": 7,
+      "cron": [
+        {
+          "n": "tg-autopaste",
+          "s": "every 30m",
+          "on": true
+        },
+        {
+          "n": "tg-weekly-stats",
+          "s": "every monday 9am",
+          "on": true
+        },
+        {
+          "n": "research-pipeline",
+          "s": "every 360m",
+          "on": true
+        },
+        {
+          "n": "tg-veto-preview",
+          "s": "every 15m",
+          "on": true
+        },
+        {
+          "n": "git-snapshot-daily",
+          "s": "30 9 * * *",
+          "on": true
+        },
+        {
+          "n": "x-autopost",
+          "s": "every 15m",
+          "on": true
+        },
+        {
+          "n": "appid-sweep",
+          "s": "every 30m",
+          "on": true
+        }
+      ],
+      "gates": [
+        {
+          "p": "telegram",
+          "s": "up"
+        }
+      ]
+    },
+    "ironmate": {
+      "name": "ironmate",
+      "served": false,
+      "parked": true,
+      "mode": "multiplex",
+      "rssMB": null,
+      "lastActive": 1797040002.1868143,
+      "cronJobs": 0,
+      "cron": [],
+      "gates": []
+    },
+    "media-pipeline": {
+      "name": "media-pipeline",
+      "served": true,
+      "parked": false,
+      "mode": "multiplex",
+      "rssMB": null,
+      "lastActive": 1797040044.7221217,
+      "cronJobs": 0,
+      "cron": [],
+      "gates": []
+    },
+    "nmark": {
+      "name": "nmark",
+      "served": false,
+      "parked": true,
+      "mode": "multiplex",
+      "rssMB": null,
+      "lastActive": 1796756208.855654,
+      "cronJobs": 1,
+      "cron": [
+        {
+          "n": "crouton-watch",
+          "s": "every 5m",
+          "on": true
+        }
+      ],
+      "gates": []
+    },
+    "plugin-studio": {
+      "name": "plugin-studio",
+      "served": true,
+      "parked": false,
+      "mode": "multiplex",
+      "rssMB": null,
+      "lastActive": 1797799324.0527396,
+      "cronJobs": 0,
+      "cron": [],
+      "gates": []
+    },
+    "tradyme": {
+      "name": "tradyme",
+      "served": false,
+      "parked": true,
+      "mode": "multiplex",
+      "rssMB": null,
+      "lastActive": 1797135188.2831395,
+      "cronJobs": 0,
+      "cron": [],
+      "gates": []
+    },
+    "visionmachine": {
+      "name": "visionmachine",
+      "served": true,
+      "parked": false,
+      "mode": "multiplex",
+      "rssMB": null,
+      "lastActive": 1797407904.4400868,
+      "cronJobs": 0,
+      "cron": [],
+      "gates": []
+    }
+  },
+  "fleet": {
+    "served": 6,
+    "parked": 3,
+    "idleGt24h": 2,
+    "parkableNow": [
+      "media-pipeline",
+      "visionmachine"
+    ],
+    "blockedCron": 1,
+    "gates": {
+      "up": 2,
+      "total": 3,
+      "retry": 0
+    }
+  }
+}
