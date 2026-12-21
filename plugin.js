@@ -2225,8 +2225,8 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   const frontEdgeDist = pivotEdgeDist(pivotFrontX)
   // Independent pivots: front pulled to right edge stronger, rear chases
   // with weaker attraction — creates drift/stretch between axles.
-  const seekT = clamp((frontEdgeSeek - rearEdgeSeek) / Math.max(1, carW * 0.8), 0, 1)
-  const lateralSeek = rearEdgeSeek + (frontEdgeSeek - rearEdgeSeek) * seekT
+  // (frontEdgeSeek / rearEdgeSeek consumed below: rear anchors car center,
+  // front slides body strips toward edge — no whole-car double counting.)
   // Store last pivot telemetry on the sprite for the road painter to read.
   spr.__pivot = { rearX: pivotRearX, frontX: pivotFrontX, rearY: gRear, frontY: gFront,
                   rearEdgeDist, frontEdgeDist, pitch, driftLat }
@@ -2256,10 +2256,16 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   ctx.ellipse(left + 0.6 * carW, midC.gy + carH * 0.04, carW * 0.44, carH * 0.085, 0, 0, Math.PI * 2)
   ctx.fill()
   ctx.restore()
+  // Roof cap: solid fill across top of car body so sparse sprite top rows
+  // never show background through strip gaps when the car drifts/leans.
+  const roofTop = baseY - carH - yLift
+  ctx.fillStyle = pal.accent
+  ctx.fillRect(Math.round(left), Math.round(roofTop), Math.round(carW), Math.round(carH * 0.15))
   // Strip painter: whole vertical strips follow the spring (dy from springDyAt,
   // pinned near hubs), anchored on the tyre-contact line. Drift shifts strips
   // between pivots toward the front slide. The rear overhang stretches/collapses
   // vertically based on pitch physics.
+  let prevDriftX = 0
   for (let sx = 0; sx < spr.width; sx += strip) {
     const stw = Math.min(strip, spr.width - sx)
     const u = (sx + stw / 2) / spr.width
@@ -2267,9 +2273,18 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     const cv = cA.cv
     const gy = cA.gy
     const dy = springDyAt(u)
-    // Drift: strips between pivots shift laterally toward the front drift slide.
+    // Drift: strips between pivots slide toward front edge (frontEdgeSeek).
+    // Rear strips (driftT=0) stay anchored — no whole-car shift, no double
+    // counting between car center and strip drift. Adjacent-strip drift is
+    // clamped so strips never separate enough to show background gaps.
     const driftT = clamp((u - rearW.u) / Math.max(0.05, frontW.u - rearW.u), 0, 1)
-    const driftX = lateralSeek + driftLat * driftT
+    let rawDriftX = frontEdgeSeek * driftT + driftLat * driftT
+    if (sx > 0) {
+      const maxStep = strip * scale * 0.5
+      rawDriftX = prevDriftX + clamp(rawDriftX - prevDriftX, -maxStep, maxStep)
+    }
+    prevDriftX = rawDriftX
+    const driftX = rawDriftX
     // Stretch: rear overhang (incl. spoiler) vertical scale from pitch physics.
     let dh = destH
     if (u <= rearW.u + 0.17) dh = destH * rearStretch
@@ -2794,10 +2809,12 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const rearGap = roadRightEdgeX - rearPivotScreenX
     const frontEdgeSeek = clamp(frontGap - carW * 0.10, 0, carW * 0.8) * 0.7
     const rearEdgeSeek = clamp(rearGap - carW * 0.30, 0, carW * 0.8) * 0.4
-    // Front pivot leans to correct road edge: front edge seek weighs more
-    // than rear, so car center is pulled toward where front wants to be
-    // (near right edge) while rear still chases weakly (drift/stretch).
-    let carCxAdj = carCx + rearEdgeSeek * 0.4 + frontEdgeSeek * 0.6 + 12
+    // Car positioned from rear pivot anchor: rear pivot sits at fixed gap
+    // from right edge. Front body leans toward edge via strip drift
+    // (frontEdgeSeek * driftT), not via car center — no double counting,
+    // clean predictable front pivot pattern.
+    const rearPivotTargetX = roadRightEdgeX - carW * 0.30
+    let carCxAdj = rearPivotTargetX + carW * (0.5 - rearW.u) + 12
     const roadLeftEdgeP = project(roadXAt(carZ) - roadHalfW, roadYAt(carZ), carZ)
     const roadLeftEdgeX = roadLeftEdgeP ? roadLeftEdgeP.x : carCx - carW / 2
     const carMargin = carW * 0.62
