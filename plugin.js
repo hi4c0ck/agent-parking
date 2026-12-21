@@ -2606,6 +2606,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // Deterministic placement along z: gas stations, road motels, truck
   // parking. One every ~40 world metres — not too frequent.
   // Drawn in the segment painter (z-sorted) so hills/road occlude correctly.
+  const drawDist = 150
   const ROAD_OBJ_TYPES = ['gas', 'motel', 'truck']
   const roadObjs = []
   for (let zi = 4; zi < drawDist; zi += 40 + driveRnd(zi, 91) * 12) {
@@ -2677,6 +2678,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     ctx.fill()
     ctx.restore()
   }
+  const canvasW = W
   {
     const segLen = 3
     const drawDist = 150
@@ -2705,7 +2707,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       while (roadObjIdx < roadObjs.length && roadObjs[roadObjIdx].zAbs > z0) {
         const obj = roadObjs[roadObjIdx]
         const pp = obj.P
-        if (pp.x >= -60 && pp.x <= W + 60 && pp.y >= -20 && pp.y <= H + 20) {
+        if (pp.x >= -60 && pp.x <= canvasW + 60 && pp.y >= -20 && pp.y <= H + 20) {
           const sz = Math.min(H * 0.3, (0.5 + driveRnd(obj.zi, 94) * 0.4) * pp.s)
           const alpha = clamp((140 - obj.zi) / 30, 0, 1) * clamp((obj.zi - 2.2) / 2.5, 0, 1)
           drawRoadObject(pp.x, pp.y, sz, obj.type, alpha)
