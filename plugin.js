@@ -2547,12 +2547,19 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   //   scale grows, rear flares). Baseline stays fast.
   const carZBase = camZ + 6.4
   const roadSlopeAhead = roadYAt(carZBase + 16.0) - roadYAt(carZBase)
-  const carZ = carZBase - roadSlopeAhead * 5.0
+  // Inertia: smooth accel/brake — only react to strong slope changes,
+  // keep baseline fast drive, avoid jerky phase switching.
+  drawDrive.carZSmooth = drawDrive.carZSmooth ?? carZBase
+  const strongSlope = Math.abs(roadSlopeAhead) > 0.10
+  const targetOffset = strongSlope ? roadSlopeAhead * 5.0 : 0
+  const carZTarget = carZBase - targetOffset
+  drawDrive.carZSmooth += (carZTarget - drawDrive.carZSmooth) * 0.08
+  const carZ = drawDrive.carZSmooth
   const bendAhead = roadXAt(carZ + 16) - roadXAt(carZ) // road swinging right ahead opens free black area right (owner)
   const carLatOff = clamp(1.9 + bendAhead * 0.45, 0.8, 2.9) + lane * 0.3 // shift left/right with the free road zone
   const carXW = roadXAt(carZ) + carLatOff
   const FOCAL = H * 3.4
-  const camX = roadXAt(camZ) + (VP.x - W * 0.26) * 6.4 / FOCAL // camera rides road center; car sits right-of-frame via carLatOff + edgeSeek
+  const camX = (VP.x - W * 0.26) * 6.4 / FOCAL // static camera: no road-following oscillation (no FOV jumps)
   const camY = roadYAt(carZ - 6) + 0.9 // camera rides terrain 6m behind the car: crests/dips pitch and bob the sprite (owner: ландшафт) // pitched camera: car ground lands in-frame (horizon stays at VP.y)
   const project = (X, Y, Z) => {
     const dz = Z - camZ
@@ -2779,6 +2786,12 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const frontEdgeSeek = clamp(frontGap - carW * 0.10, 0, carW * 0.8) * 0.7
   const rearEdgeSeek = clamp(rearGap - carW * 0.30, 0, carW * 0.8) * 0.4
   const carCxAdj = carCx + rearEdgeSeek + 12
+  // Clamp car to road: keep both pivots within left/right road edges
+  // (screen space) so drift never pushes wheels off-track.
+  const roadLeftEdgeP = project(roadXAt(carZ) - roadHalfW, roadYAt(carZ), carZ)
+  const roadLeftEdgeX = roadLeftEdgeP ? roadLeftEdgeP.x : carCx - carW / 2
+  const carMargin = carW * 0.5
+  carCxAdj = clamp(carCxAdj, roadLeftEdgeX + carMargin, roadRightEdgeX - carMargin)
   const groundAtX = (x) => {
     // Road surface SCREEN y at screen x: scan z around the car for the
     // lane point projecting to x (sprite screen space != world projection,
