@@ -2209,11 +2209,6 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   const driftPh = el * 0.9
   const driftAngle = Math.sin(driftPh) * 0.14 + Math.sin(driftPh * 2.1 + 1) * 0.06
   const driftLat = Math.tan(driftAngle) * pivotSpanX * 0.55
-  // --- Pull toward the road edge: bias drift toward whichever pivot has more
-  // space between itself and the nearest black road edge, so the car rides
-  // close to the edge rather than floating in the middle.
-  const edgeSeek = (frontEdgeDist - rearEdgeDist) * 0.4
-  const driftLatEdge = driftLat + edgeSeek
   // --- Predict distance from each pivot to the nearest road edge
   // (black road edge to surface, measured on screen at the pivot's x).
   const roadHalfScreen = Math.max(24, carW * 0.42)
@@ -2223,6 +2218,11 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   ))
   const rearEdgeDist = pivotEdgeDist(pivotRearX)
   const frontEdgeDist = pivotEdgeDist(pivotFrontX)
+  // --- Pull toward the road edge: bias drift toward whichever pivot has more
+  // space between itself and the nearest black road edge, so the car rides
+  // close to the edge rather than floating in the middle.
+  const edgeSeek = (frontEdgeDist - rearEdgeDist) * 0.4
+  const driftLatEdge = driftLat + edgeSeek
   // Store last pivot telemetry on the sprite for the road painter to read.
   spr.__pivot = { rearX: pivotRearX, frontX: pivotFrontX, rearY: gRear, frontY: gFront,
                   rearEdgeDist, frontEdgeDist, pitch, driftLat }
