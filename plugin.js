@@ -2179,7 +2179,7 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
     spr.__wheels = DRIVE_CAR_WHEELS
     return spr
   }
-function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx, speedN, tiltDeg, groundAtX, el, edgeSeek, gRear, gFront) {
+function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx, speedN, tiltDeg, groundAtX, el, frontEdgeSeek, rearEdgeSeek, gRear, gFront) {
   const spr = buildDriveCarSprite(pal, variant, tiltDeg)
   const scale = carW / spr.width
   const carH = carW * (spr.height / spr.width)
@@ -2217,7 +2217,11 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   ))
   const rearEdgeDist = pivotEdgeDist(pivotRearX)
   const frontEdgeDist = pivotEdgeDist(pivotFrontX)
-  const driftLatEdge = driftLat + (edgeSeek || 0)
+  const driftLatEdge = driftLat
+  // Independent pivots: front pulled to right edge stronger, rear chases
+  // with weaker attraction — creates drift/stretch between axles.
+  const seekT = clamp((frontEdgeSeek - rearEdgeSeek) / Math.max(1, carW * 0.8), 0, 1)
+  const lateralSeek = rearEdgeSeek + (frontEdgeSeek - rearEdgeSeek) * driftT * seekT
   // Store last pivot telemetry on the sprite for the road painter to read.
   spr.__pivot = { rearX: pivotRearX, frontX: pivotFrontX, rearY: gRear, frontY: gFront,
                   rearEdgeDist, frontEdgeDist, pitch, driftLat }
@@ -2260,7 +2264,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     const dy = springDyAt(u)
     // Drift: strips between pivots shift laterally toward the front drift slide.
     const driftT = clamp((u - rearW.u) / Math.max(0.05, frontW.u - rearW.u), 0, 1)
-    const driftX = driftLatEdge * driftT
+    const driftX = lateralSeek + driftLat * driftT
     // Stretch: rear overhang (incl. spoiler) vertical scale from pitch physics.
     let dh = destH
     if (u <= rearW.u + 0.17) dh = destH * rearStretch
@@ -2538,12 +2542,12 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const roadYAt = (z) => 2.1 * Math.sin(z * 0.021) + 1.05 * Math.sin(z * 0.047 + 1.7) + 0.45 * Math.sin(z * 0.11 + 0.6)
   const roadXAt = (z) => 5.0 * Math.sin(z * 0.0085 + 0.4) + 2.2 * Math.sin(z * 0.021 + 2.1)
   const camZ = speedPhase * 6.5
-  // --- Tracking: carZ is not fixed. When the road ahead dips (slope < 0),
-  // the car "accelerates" — dz grows, scale shrinks, it looks like it's
-  // pulling away. When the road rises toward the camera (slope > 0) — the
-  // car "brakes" — dz shrinks, scale grows, rear flares out.
-  const roadSlopeAhead = roadYAt(camZ + 6.4 + 8.0) - roadYAt(camZ + 6.4)
-  const carZ = camZ + 6.4 - roadSlopeAhead * 3.0
+  // --- Tracking: carZ reacts to road slope ahead. Look 16m ahead (not 8),
+  //   stronger multiplier — when the road dips ahead the car visibly speeds
+  //   up (dz grows, scale shrinks), when it rises the car brakes (dz shrinks,
+  //   scale grows, rear flares). Baseline stays fast.
+  const roadSlopeAhead = roadYAt(carZ + 16.0) - roadYAt(carZ)
+  const carZ = camZ + 6.4 - roadSlopeAhead * 5.0
   const bendAhead = roadXAt(carZ + 16) - roadXAt(carZ) // road swinging right ahead opens free black area right (owner)
   const carLatOff = clamp(1.9 + bendAhead * 0.45, 0.8, 2.9) + lane * 0.3 // shift left/right with the free road zone
   const carXW = roadXAt(carZ) + carLatOff
@@ -2622,13 +2626,17 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const drawDist = 150
   const ROAD_OBJ_TYPES = ['gas', 'motel', 'truck']
   const roadObjs = []
-  for (let zi = 10; zi < drawDist; zi += 35 + driveRnd(zi, 91) * 10) {
-    const zAbs = camZ + zi
-    const type = ROAD_OBJ_TYPES[driveRnd(zi, 92) * 3 | 0]
-    const lat = roadHalfW + 0.7 + driveRnd(zi, 93) * 1.2 // left of road edge
+  const nRoadObjs = 8
+  for (let i = 0; i < nRoadObjs; i++) {
+    // Continuous wrapping like tufts: objects stream toward and past the
+    // camera instead of levitating at a fixed distance ahead.
+    const rel = fract(i / nRoadObjs + driveRnd(i, 91) * 0.02 - camZ / 60) * 140 + 10
+    const zAbs = camZ + rel
+    const type = ROAD_OBJ_TYPES[driveRnd(i, 92) * 3 | 0]
+    const lat = roadHalfW + 0.7 + driveRnd(i, 93) * 1.2 // left of road edge
     const P = project(roadXAt(zAbs) - lat, roadYAt(zAbs), zAbs)
     if (!P) continue
-    roadObjs.push({ zAbs, type, lat, P, zi })
+    roadObjs.push({ zAbs, type, lat, P, zi: rel })
   }
   roadObjs.sort((a, b) => b.zAbs - a.zAbs)
   let roadObjIdx = 0
@@ -2758,17 +2766,19 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const carCx = carGroundP ? carGroundP.x : W * (isNarrow ? 0.45 : 0.3)
   const roadPitchDeg = Math.atan((roadYAt(carZ + 3.2) - roadYAt(carZ - 3.2)) / 6.4) * (180 / Math.PI)
   const carBaseY = clamp(carGroundP ? carGroundP.y : H * 0.8, H * 0.55, H * 1.05) - heavePx * 0.12
-  // --- Edge seek: pull the whole car toward the right road edge on screen.
-  //   camX now rides the road center, so carLatOff + edgeSeek move the car
-  //   visibly left/right — the body rides close to the right edge without
-  //   crossing it.
+  // --- Edge seek: front pivot pulled to right road edge stronger, rear
+  //   chases with weaker attraction — independent depth points of attraction
+  //   create drift/stretch between axles.
   const roadRightEdgeP = project(roadXAt(carZ) + roadHalfW, roadYAt(carZ), carZ)
   const roadRightEdgeX = roadRightEdgeP ? roadRightEdgeP.x : carCx + carW / 2
-  const carRightScreenX = carCx + carW / 2
-  const gapToRightEdge = roadRightEdgeX - carRightScreenX
-  // Want a small gap (car sits slightly left of the road edge); close it smoothly.
-  const carEdgeSeek = clamp(gapToRightEdge - carW * 0.2, 0, carW * 0.8) * 0.5
-  const carCxAdj = carCx + carEdgeSeek + 12
+  const frontPivotScreenX = carCx + 0.45 * carW   // u=0.950 -> cx + 0.45*carW
+  const rearPivotScreenX = carCx + 0.20 * carW    // u=0.700 -> cx + 0.20*carW
+  const frontGap = roadRightEdgeX - frontPivotScreenX
+  const rearGap = roadRightEdgeX - rearPivotScreenX
+  // Front wants to nearly touch the edge; rear keeps a bigger gap (drift).
+  const frontEdgeSeek = clamp(frontGap - carW * 0.10, 0, carW * 0.8) * 0.7
+  const rearEdgeSeek = clamp(rearGap - carW * 0.30, 0, carW * 0.8) * 0.4
+  const carCxAdj = carCx + rearEdgeSeek + 12
   const groundAtX = (x) => {
     // Road surface SCREEN y at screen x: scan z around the car for the
     // lane point projecting to x (sprite screen space != world projection,
@@ -2805,7 +2815,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const gFrontP = project(roadXAt(carZ + wheelbase) + carLatOff, roadYAt(carZ + wheelbase), carZ + wheelbase)
   const gRear = gRearP ? gRearP.y : baseY
   const gFront = gFrontP ? gFrontP.y : baseY
-  drawDriveCar(ctx, pal, variant, carCxAdj, carBaseY, carW, tSec, heavePx, pitchPx, speedN, 0, groundAtX, el, carEdgeSeek, gRear, gFront)
+  drawDriveCar(ctx, pal, variant, carCxAdj, carBaseY, carW, tSec, heavePx, pitchPx, speedN, 0, groundAtX, el, frontEdgeSeek, rearEdgeSeek, gRear, gFront)
   for (const t of tufts) if (t.afterCar) t.draw(true)
   // --- sparse echo dashes dissolving the right field (reference texture)
   for (let ey = 12; ey < H - 8; ey += 9) {
