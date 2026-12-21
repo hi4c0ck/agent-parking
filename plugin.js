@@ -1192,7 +1192,7 @@ function drawColumn(ctx, slot, x, y, tNow, theme, colH, alphaMul) {
 }
 
 function drawButton(ctx, x, y, w, label, theme, active) {
-  const h = 16
+  const h = 18
   ctx.save()
   if (active) {
     ctx.fillStyle = theme.sec
@@ -1517,13 +1517,13 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
     const vw = ctx.measureText(value).width
     const w = lw + vw + 16
     ctx.strokeStyle = theme.stroke
-    ctx.strokeRect(hx + 0.5, 4.5, w - 1, 15)
+    ctx.strokeRect(hx + 0.5, 4.5, w - 1, 17)
     ctx.fillStyle = theme.quat
     ctx.font = '8px ' + mono
-    ctx.fillText(label, hx + 6, 12.5)
+    ctx.fillText(label, hx + 6, 13.5)
     ctx.fillStyle = theme.sec
     ctx.font = '600 10px ' + mono
-    ctx.fillText(value, hx + 10 + lw, 12.5)
+    ctx.fillText(value, hx + 10 + lw, 13.5)
     hx += w + 6
   }
   // GW chip = the ONE total gateway footprint from the backend
@@ -1558,9 +1558,9 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
   const driveBtnW = 76
   const driveBtnX = W - PAD - 104 - 56 - 6 - btnZooW - 6 - btnFxW - 6 - driveBtnW
   const btnDrive = drawButton(ctx, driveBtnX, 4, driveBtnW, '', theme)
-  const radioRect = { x: driveBtnX + 2, y: 4, w: 16, h: 16 }
+  const radioRect = { x: driveBtnX + 2, y: 4.5, w: 16, h: 17 }
   const radioCx = driveBtnX + 10
-  const radioCy = 12
+  const radioCy = 13
   const radioCol = driveUiX.palette === 'gold' ? '#D4AF37' : paintFor(driveUiX.profileId || 'default')
   ctx.save()
   ctx.strokeStyle = radioCol
@@ -3160,6 +3160,20 @@ function ParkingPane() {
         cv.title = over ? '' : LOT_TITLE
       }
       maxScrollRef.current = drawParking(ctx, W, H, slotsRef.current, scrollRef.current, theme, tNow, animsRef.current, hits, creatures, fadesRef.current, popupRef.current, hoverRef.current, gwDown, fallsRef.current, { palette: driveRef.current.palette, profileId: currentProfileRef.current }, gwRef.current ? { ...gwRef.current, pendingIds: pendingRef.current } : null, zoo, tip, effectsRef.current.on)
+      // pointer cursor over clickable toolbar buttons (and popup buttons)
+      if (cv && !driveRef.current.active && m2) {
+        let cur = 'default'
+        for (const b of hits.buttons) {
+          const r = b.rect
+          if (m2.x >= r.x && m2.x <= r.x + r.w && m2.y >= r.y && m2.y <= r.y + r.h) { cur = 'pointer'; break }
+        }
+        if (cur === 'default' && hits.popup) {
+          for (const b of hits.popup.btns) if (m2.x >= b.x && m2.x <= b.x + b.w && m2.y >= b.y && m2.y <= b.y + b.h) { cur = 'pointer'; break }
+        }
+        cv.style.cursor = cur
+      } else if (cv) {
+        cv.style.cursor = 'default'
+      }
     }
 
     const finalize = (tNow) => {
