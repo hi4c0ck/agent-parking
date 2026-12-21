@@ -2560,7 +2560,19 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const carXW = roadXAt(carZ) + carLatOff
   const FOCAL = H * 3.4
   const camX = carXW + (VP.x - W * 0.26) * 6.4 / FOCAL // camera follows car laterally; car pinned left (~26% width), road flows left-to-right; no per-frame FOV jumps because camX moves in sync with carXW
-  const camY = roadYAt(carZ - 6) + 0.9 // camera rides terrain 6m behind the car: crests/dips pitch and bob the sprite (owner: ландшафт) // pitched camera: car ground lands in-frame (horizon stays at VP.y)
+  // Predictive camera elevation: if the road rises ahead (descent coming for
+  // the car), lift the camera BEFORE reaching the crest so the road surface
+  // never blocks the view / camera never dips under the landscape. Smooth
+  // inertial return to the normal follow height once the crest is passed.
+  drawDrive.camYSmooth = drawDrive.camYSmooth ?? (roadYAt(carZ - 6) + 0.9)
+  const roadAheadPeak = Math.max(
+    roadYAt(carZ + 4), roadYAt(carZ + 8), roadYAt(carZ + 12), roadYAt(carZ + 16)
+  )
+  const roadRiseAhead = roadAheadPeak - roadYAt(carZ)
+  const camYLift = roadRiseAhead > 0.15 ? roadRiseAhead * 0.6 : 0
+  const camYTarget = roadYAt(carZ - 6) + 0.9 + camYLift
+  drawDrive.camYSmooth += (camYTarget - drawDrive.camYSmooth) * 0.10
+  const camY = drawDrive.camYSmooth
   const project = (X, Y, Z) => {
     const dz = Z - camZ
     const s = FOCAL / Math.max(dz, 2.2) // clamp behind-camera: near quads stay huge, never pop in
@@ -2764,49 +2776,62 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // --- the car: pinned left (rear may bleed offscreen), >= 1/3 of the
   // default pane width, variant cycling while the mode runs
   const variant = Math.floor(el / (DRIVE_VARIANT_MS / 1000)) % 3
-  const carGroundP = project(carXW, roadYAt(carZ), carZ)
-  const carScale = carGroundP ? carGroundP.s : FOCAL / 6.4
-  // Narrow / tall pane: scale the car up and shift it toward center so it
-  // reads "almost from behind" instead of a small left-of-frame sprite.
-  const isNarrow = W < 600
-  const carW = clamp(3.0 * carScale * 1.06, isNarrow ? W * 0.65 : 260, W * 0.92)
-  const carCx = carGroundP ? carGroundP.x : W * (isNarrow ? 0.45 : 0.3)
-  const roadPitchDeg = Math.atan((roadYAt(carZ + 3.2) - roadYAt(carZ - 3.2)) / 6.4) * (180 / Math.PI)
-  const carBaseY = clamp(carGroundP ? carGroundP.y : H * 0.8, H * 0.55, H * 1.05) - heavePx * 0.12
-  // --- Edge seek: front pivot pulled to right road edge stronger, rear
-  //   chases with weaker attraction — independent depth points of attraction
-  //   create drift/stretch between axles.
-  const roadRightEdgeP = project(roadXAt(carZ) + roadHalfW, roadYAt(carZ), carZ)
-  const roadRightEdgeX = roadRightEdgeP ? roadRightEdgeP.x : carCx + carW / 2
-  const frontPivotScreenX = carCx + 0.45 * carW   // u=0.950 -> cx + 0.45*carW
-  const rearPivotScreenX = carCx + 0.20 * carW    // u=0.700 -> cx + 0.20*carW
-  const frontGap = roadRightEdgeX - frontPivotScreenX
-  const rearGap = roadRightEdgeX - rearPivotScreenX
-  // Front wants to nearly touch the edge; rear keeps a bigger gap (drift).
-  const frontEdgeSeek = clamp(frontGap - carW * 0.10, 0, carW * 0.8) * 0.7
-  const rearEdgeSeek = clamp(rearGap - carW * 0.30, 0, carW * 0.8) * 0.4
-  let carCxAdj = carCx + rearEdgeSeek + 12
-  // Clamp car to road: keep both pivots within left/right road edges
-  // (screen space) so drift never pushes wheels off-track.
-  const roadLeftEdgeP = project(roadXAt(carZ) - roadHalfW, roadYAt(carZ), carZ)
-  const roadLeftEdgeX = roadLeftEdgeP ? roadLeftEdgeP.x : carCx - carW / 2
-  const carMargin = carW * 0.62 // extra headroom so drift strip shifts never push wheels past road edge
-  carCxAdj = clamp(carCxAdj, roadLeftEdgeX + carMargin, roadRightEdgeX - carMargin)
-  const groundAtX = (x) => {
-    // Road surface SCREEN y at screen x: scan z around the car for the
-    // lane point projecting to x (sprite screen space != world projection,
-    // so anchor by screen x, not by axle z — wheels land on the visible
-    // surface line exactly where they are drawn).
-    let bestErr = 1e9
-    let bestY = carBaseY
-    for (let z = carZ - 2.6; z <= carZ + 3.4; z += 0.25) {
-      const P = project(roadXAt(z) + carLatOff, roadYAt(z), z)
-      if (!P) continue
-      const err = Math.abs(P.x - x)
-      if (err < bestErr) { bestErr = err; bestY = P.y }
+
+  // ==== Single entry point: all car calculations in one deterministic place.
+  //   No conflicting pulls between axles, camera, and road — one state object,
+  //   computed once per frame, consumed by the draw call below.
+  const car = (() => {
+    // ---- Screen footprint (camX/camY/project computed above, before tufts).
+    const carGroundP = project(carXW, roadYAt(carZ), carZ)
+    const carScale = carGroundP ? carGroundP.s : FOCAL / 6.4
+    const isNarrow = W < 600
+    const carW = clamp(3.0 * carScale * 1.06, isNarrow ? W * 0.65 : 260, W * 0.92)
+    const carCx = carGroundP ? carGroundP.x : W * (isNarrow ? 0.45 : 0.3)
+    const roadPitchDeg = Math.atan((roadYAt(carZ + 3.2) - roadYAt(carZ - 3.2)) / 6.4) * (180 / Math.PI)
+    const carBaseY = clamp(carGroundP ? carGroundP.y : H * 0.8, H * 0.55, H * 1.05) - heavePx * 0.12
+
+    // ---- Edge seek: independent front/rear attraction to right road edge.
+    const roadRightEdgeP = project(roadXAt(carZ) + roadHalfW, roadYAt(carZ), carZ)
+    const roadRightEdgeX = roadRightEdgeP ? roadRightEdgeP.x : carCx + carW / 2
+    const frontPivotScreenX = carCx + 0.45 * carW
+    const rearPivotScreenX = carCx + 0.20 * carW
+    const frontGap = roadRightEdgeX - frontPivotScreenX
+    const rearGap = roadRightEdgeX - rearPivotScreenX
+    const frontEdgeSeek = clamp(frontGap - carW * 0.10, 0, carW * 0.8) * 0.7
+    const rearEdgeSeek = clamp(rearGap - carW * 0.30, 0, carW * 0.8) * 0.4
+    let carCxAdj = carCx + rearEdgeSeek + 12
+    const roadLeftEdgeP = project(roadXAt(carZ) - roadHalfW, roadYAt(carZ), carZ)
+    const roadLeftEdgeX = roadLeftEdgeP ? roadLeftEdgeP.x : carCx - carW / 2
+    const carMargin = carW * 0.62
+    carCxAdj = clamp(carCxAdj, roadLeftEdgeX + carMargin, roadRightEdgeX - carMargin)
+
+    // ---- Ground contact at axles (world-space, z-anchored).
+    const wheelbase = 2.6
+    const gRearP = project(roadXAt(carZ) + carLatOff, roadYAt(carZ), carZ)
+    const gFrontP = project(roadXAt(carZ + wheelbase) + carLatOff, roadYAt(carZ + wheelbase), carZ + wheelbase)
+    const gRear = gRearP ? gRearP.y : carBaseY
+    const gFront = gFrontP ? gFrontP.y : carBaseY
+
+    // ---- groundAtX: road surface screen-y at screen x (for wheel contact).
+    const groundAtX = (x) => {
+      let bestErr = 1e9
+      let bestY = carBaseY
+      for (let z = carZ - 2.6; z <= carZ + 3.4; z += 0.25) {
+        const P = project(roadXAt(z) + carLatOff, roadYAt(z), z)
+        if (!P) continue
+        const err = Math.abs(P.x - x)
+        if (err < bestErr) { bestErr = err; bestY = P.y }
+      }
+      return bestY
     }
-    return bestY
-  }
+
+    return { carW, carCx, carCxAdj, carBaseY, gRear, gFront, roadPitchDeg,
+             frontEdgeSeek, rearEdgeSeek, groundAtX }
+  })()
+
+  const { carW, carCx, carCxAdj, carBaseY, gRear, gFront, roadPitchDeg,
+          frontEdgeSeek, rearEdgeSeek, groundAtX } = car
+
   // Bottom skirt: fills below the near-plane clip line (it lands in-frame
   // as artifact lines at the very bottom when the lagged camera pitches).
   {
@@ -2820,14 +2845,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     quad(atP(zB, -roadHalfW), atP(zB, -roadHalfW + 0.18), atP(zA, -roadHalfW + 0.18), atP(zA, -roadHalfW), pal.accent)
     quad(atP(zB, roadHalfW - 0.18), atP(zB, roadHalfW), atP(zA, roadHalfW), atP(zA, roadHalfW - 0.18), pal.accent)
   }
-  // --- Car axles contact the road surface in world space (z-anchored),
-  //   so both pivots read true terrain height — no screen-x fallback,
-  //   no front-pivot fly-up, no vertical jitter from discrete search.
-  const wheelbase = 2.6
-  const gRearP = project(roadXAt(carZ) + carLatOff, roadYAt(carZ), carZ)
-  const gFrontP = project(roadXAt(carZ + wheelbase) + carLatOff, roadYAt(carZ + wheelbase), carZ + wheelbase)
-  const gRear = gRearP ? gRearP.y : baseY
-  const gFront = gFrontP ? gFrontP.y : baseY
+
   drawDriveCar(ctx, pal, variant, carCxAdj, carBaseY, carW, tSec, heavePx, pitchPx, speedN, 0, groundAtX, el, frontEdgeSeek, rearEdgeSeek, gRear, gFront)
   for (const t of tufts) if (t.afterCar) t.draw(true)
   // --- sparse echo dashes dissolving the right field (reference texture)
