@@ -7,6 +7,11 @@ with a central driving aisle. Everything is drawn on a single canvas
 in the its-in-your-head portrait style (rAF loop, sprite-baked cars,
 theme vars resolved off the canvas element).
 
+**Full stage-by-stage documentation:** see [docs/plugin.md](docs/plugin.md) —
+it covers every feature with description and media placeholders (screenshots,
+GIFs, video) where to drop captures. Catalog registration template:
+[hermes-plugin-catalogue.md](hermes-plugin-catalogue.md).
+
 **Positioning:** Hermes operators juggle many profiles and lose track
 of what is actually running, what is doing work, and what is safe to
 quiet down. This pane is the control tower: live state analytics
