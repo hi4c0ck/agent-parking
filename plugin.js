@@ -1490,7 +1490,7 @@ function drawCritter(ctx, c, tNow) {
 }
 
 
-function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, creatures, fades, popup, hoverBtn, backendDown, plateFalls, driveUi, gwInfo, zoo, tip) {
+function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, creatures, fades, popup, hoverBtn, backendDown, plateFalls, driveUi, gwInfo, zoo, tip, effectsOn) {
   const mono = theme.mono
   const activeSlots = slots.filter((s) => s.state === 'active')
   if (hitOut) {
@@ -1548,10 +1548,9 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
   const zooOn = !!(zoo && zoo.on)
   const btnZooW = 44
   const btnZoo = drawButton(ctx, W - PAD - 104 - 56 - 6 - btnZooW, 4, btnZooW, 'ZOO', theme, zooOn)
-  // FX button: hides profile discs/orbs/icons + fuel columns. Filled = effects off.
-  const fxOff = !effectsRef.current.on
+  // FX button: hides profile discs/orbs/icons + fuel columns. Filled = effects on.
   const btnFxW = 40
-  const btnFx = drawButton(ctx, W - PAD - 104 - 56 - 6 - btnZooW - 6 - btnFxW, 4, btnFxW, 'FX', theme, fxOff)
+  const btnFx = drawButton(ctx, W - PAD - 104 - 56 - 6 - btnZooW - 6 - btnFxW, 4, btnFxW, 'FX', theme, effectsOn)
   // DRIVE button: pixel spoiler-car glyph; the dot at its left is a radio
   // toggle for the drive palette source — filled dark-goldenrod yellow by
   // default (art-deco gold palette on), profile paint when toggled off.
@@ -1822,7 +1821,7 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
     const colAlphaMul = fade0 ? fade0.from + (fade0.to - fade0.from) * fadeP : 1
     const glyphAlphaMul = slot.state === 'parked' && fade0 && fade0.to === 0.6 ? fadeP : 1
     // FX toggle: hides profile discs/orbs/icons + fuel columns
-    if (effectsRef.current.on) drawDisc(ctx, slot, carCx, carCy, clamp(rowH * 0.36, 11, 26), slot.state === 'parked' && !anim, theme, tNow, glyphAlphaMul)
+    if (effectsOn) drawDisc(ctx, slot, carCx, carCy, clamp(rowH * 0.36, 11, 26), slot.state === 'parked' && !anim, theme, tNow, glyphAlphaMul)
 
     // concrete wheel stops at the bay head
     ctx.save()
@@ -1860,7 +1859,7 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
     if (!slot.placeholder) {
       const colX = carCx + carWv / 2 + 18
       const colY = topRow ? y + 8 : y + rowH - 8 - colH - 6
-      const colRect = effectsRef.current.on ? drawColumn(ctx, slot, colX, colY, tNow, theme, colH, colAlphaMul * 0.92) : null
+      const colRect = effectsOn ? drawColumn(ctx, slot, colX, colY, tNow, theme, colH, colAlphaMul * 0.92) : null
       if (hitOut && colRect) hitOut.cols.set(slot.id, colRect)
       const fall = plateFalls ? plateFalls.get(slot.id) : undefined
       const showPlate = slot.state === 'active' && (slot.lastActive || 0) > 0
@@ -3160,7 +3159,7 @@ function ParkingPane() {
         }
         cv.title = over ? '' : LOT_TITLE
       }
-      maxScrollRef.current = drawParking(ctx, W, H, slotsRef.current, scrollRef.current, theme, tNow, animsRef.current, hits, creatures, fadesRef.current, popupRef.current, hoverRef.current, gwDown, fallsRef.current, { palette: driveRef.current.palette, profileId: currentProfileRef.current }, gwRef.current ? { ...gwRef.current, pendingIds: pendingRef.current } : null, zoo, tip)
+      maxScrollRef.current = drawParking(ctx, W, H, slotsRef.current, scrollRef.current, theme, tNow, animsRef.current, hits, creatures, fadesRef.current, popupRef.current, hoverRef.current, gwDown, fallsRef.current, { palette: driveRef.current.palette, profileId: currentProfileRef.current }, gwRef.current ? { ...gwRef.current, pendingIds: pendingRef.current } : null, zoo, tip, effectsRef.current.on)
     }
 
     const finalize = (tNow) => {
