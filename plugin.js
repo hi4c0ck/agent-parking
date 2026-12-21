@@ -2548,7 +2548,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const carLatOff = clamp(1.9 + bendAhead * 0.45, 0.8, 2.9) + lane * 0.3 // shift left/right with the free road zone
   const carXW = roadXAt(carZ) + carLatOff
   const FOCAL = H * 3.4
-  const camX = roadXAt(camZ) + (VP.x - W * 0.5) * 6.4 / FOCAL // camera rides road center, slightly left of frame
+  const camX = carXW + (VP.x - W * 0.26) * 6.4 / FOCAL // camera right-behind: car lands left-of-frame, rear protrudes
   const camY = roadYAt(carZ - 6) + 0.9 // camera rides terrain 6m behind the car: crests/dips pitch and bob the sprite (owner: ландшафт) // pitched camera: car ground lands in-frame (horizon stays at VP.y)
   const project = (X, Y, Z) => {
     const dz = Z - camZ
