@@ -2585,7 +2585,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // occlusion by construction). Nearer-than-car items pass after the car.
   const tufts = []
   for (let i = 0; i < 26; i++) {
-    const rel = fract(i / 26 + driveRnd(i, 41) * 0.02 - camZ / 140) * 136 + 4
+    const rel = fract(i / 26 + driveRnd(i, 41) * 0.02 - camZ / 140) * 100 + 30
     const zAbs = camZ + rel
     const side = driveRnd(i, 43) > 0.25 ? 1 : -1
     const lat = roadHalfW + 0.5 + driveRnd(i, 48) * 1.8
@@ -2594,7 +2594,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const vx = P.x
     const vy = P.y
     const sz = Math.min(H * 0.45, (0.5 + driveRnd(i, 47) * 0.45) * P.s)
-    const alpha = clamp((140 - rel) / 30, 0, 1) * clamp((rel - 2.2) / 2.5, 0, 1)
+    const alpha = clamp((rel - 25) / 40, 0, 1) * clamp((105 - rel) / 35, 0, 1)
     const kindR = driveRnd(i, 45)
     const kind = kindR < 0.3 ? 0 : kindR < 0.68 ? 1 : kindR < 0.88 ? 2 : 3
     const draw = (after) => {
@@ -2637,7 +2637,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   for (let i = 0; i < nRoadObjs; i++) {
     // Continuous wrapping like tufts: objects stream toward and past the
     // camera instead of levitating at a fixed distance ahead.
-    const rel = fract(i / nRoadObjs + driveRnd(i, 91) * 0.02 - camZ / 60) * 140 + 10
+    const rel = fract(i / nRoadObjs + driveRnd(i, 91) * 0.02 - camZ / 60) * 100 + 30
     const zAbs = camZ + rel
     const type = ROAD_OBJ_TYPES[driveRnd(i, 92) * 3 | 0]
     const lat = roadHalfW + 0.7 + driveRnd(i, 93) * 1.2 // left of road edge
@@ -2737,7 +2737,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
         const pp = obj.P
         if (pp.x >= -60 && pp.x <= canvasW + 60 && pp.y >= -20 && pp.y <= H + 20) {
           const sz = Math.min(H * 0.45, (0.8 + driveRnd(obj.zi, 94) * 0.5) * pp.s)
-          const alpha = clamp((140 - obj.zi) / 30, 0, 1) * clamp((obj.zi - 2.2) / 2.5, 0, 1)
+          const alpha = clamp((obj.zi - 25) / 40, 0, 1) * clamp((105 - obj.zi) / 35, 0, 1)
           drawRoadObject(pp.x, pp.y, sz, obj.type, alpha)
         }
         roadObjIdx++
@@ -2790,7 +2790,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // (screen space) so drift never pushes wheels off-track.
   const roadLeftEdgeP = project(roadXAt(carZ) - roadHalfW, roadYAt(carZ), carZ)
   const roadLeftEdgeX = roadLeftEdgeP ? roadLeftEdgeP.x : carCx - carW / 2
-  const carMargin = carW * 0.5
+  const carMargin = carW * 0.62 // extra headroom so drift strip shifts never push wheels past road edge
   carCxAdj = clamp(carCxAdj, roadLeftEdgeX + carMargin, roadRightEdgeX - carMargin)
   const groundAtX = (x) => {
     // Road surface SCREEN y at screen x: scan z around the car for the
