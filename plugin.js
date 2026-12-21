@@ -2191,11 +2191,16 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   const wheels = spr.__wheels && spr.__wheels.length === 2 ? spr.__wheels : [{ u: 0.700, vBot: 0.971 }, { u: 0.950, vBot: 0.765 }]
   const rearW = wheels[0]
   const frontW = wheels[1]
-  // --- Independent pivots: rear and front wheel contact points on screen.
+  // --- Independent pivots: rear and front wheel contact points on screen
+  // (horizontal, for drift/steering). Rear pivot stays at 0.700.
   const pivotRearX = left + rearW.u * carW
   const pivotFrontX = left + frontW.u * carW
   const pivotSpanX = Math.max(1, pivotFrontX - pivotRearX)
-  const gRear = groundAtX ? groundAtX(pivotRearX) : baseY
+  // --- Vertical road-contact metrics: rear contact is at the very start of
+  // the texture (12%), not at the horizontal pivot (70%). This is where the
+  // rear overhang / spoiler is pulled down to the road surface.
+  const rearContactU = 0.12
+  const gRear = groundAtX ? groundAtX(left + rearContactU * carW) : baseY
   const gFront = groundAtX ? groundAtX(pivotFrontX) : baseY
   // Pitch from differential pivot height: how the car body tilts on the road.
   const pitch = Math.atan2(gFront - gRear, pivotSpanX)
@@ -2204,6 +2209,11 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   const driftPh = el * 0.9
   const driftAngle = Math.sin(driftPh) * 0.14 + Math.sin(driftPh * 2.1 + 1) * 0.06
   const driftLat = Math.tan(driftAngle) * pivotSpanX * 0.55
+  // --- Pull toward the road edge: bias drift toward whichever pivot has more
+  // space between itself and the nearest black road edge, so the car rides
+  // close to the edge rather than floating in the middle.
+  const edgeSeek = (frontEdgeDist - rearEdgeDist) * 0.4
+  const driftLatEdge = driftLat + edgeSeek
   // --- Predict distance from each pivot to the nearest road edge
   // (black road edge to surface, measured on screen at the pivot's x).
   const roadHalfScreen = Math.max(24, carW * 0.42)
@@ -2221,7 +2231,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   // Vertical stretch/collapse of the rear overhang + spoiler, aligned to physics:
   // going up hill (pitch > 0) stretches the rear down; pushing down (pitch < 0)
   // collapses the massive spoiler part toward the road.
-  const rearStretch = pitch > 0 ? (1 + pitch * 0.25) : (1 + pitch * 0.08)
+  const rearStretch = pitch > 0 ? (1 + Math.abs(pitch) * 3.0) : (1 - Math.abs(pitch) * 0.6)
   const destH = carH
   const springDyAt = (u) => {
     let dy = (bumpPx * (0.3 + 0.7 * (1 - u) * (1 - u)) - pitchPx * (u - 0.4)) * 0.0 // rigid matrix: no strip shear
@@ -2255,7 +2265,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     const dy = springDyAt(u)
     // Drift: strips between pivots shift laterally toward the front drift slide.
     const driftT = clamp((u - rearW.u) / Math.max(0.05, frontW.u - rearW.u), 0, 1)
-    const driftX = driftLat * driftT
+    const driftX = driftLatEdge * driftT
     // Stretch: rear overhang (incl. spoiler) vertical scale from pitch physics.
     let dh = destH
     if (u <= rearW.u + 0.17) dh = destH * rearStretch
@@ -2494,9 +2504,12 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const f = el / (DRIVE_SCENE_MS / 1000)
     sceneIdx = Math.floor(f) % 4
     const fr = f - Math.floor(f)
-    if (fr > 0.93) {
+    if (fr > 0.85) {
       nextScene = (sceneIdx + 1) % 4
-      nextAlpha = (fr - 0.93) / 0.07
+      // Smooth crossfade over the last 15% of the scene, easing in via sqrt
+      // so the next scene slides up from behind the horizon rather than
+      // popping in abruptly.
+      nextAlpha = Math.pow(clamp((fr - 0.85) / 0.15, 0, 1), 0.5)
     }
   }
   drawDriveScene(ctx, W, H, pal, sceneIdx, tSec, 1, procCycle)
@@ -2609,10 +2622,10 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const drawDist = 150
   const ROAD_OBJ_TYPES = ['gas', 'motel', 'truck']
   const roadObjs = []
-  for (let zi = 4; zi < drawDist; zi += 40 + driveRnd(zi, 91) * 12) {
+  for (let zi = 10; zi < drawDist; zi += 35 + driveRnd(zi, 91) * 10) {
     const zAbs = camZ + zi
     const type = ROAD_OBJ_TYPES[driveRnd(zi, 92) * 3 | 0]
-    const lat = roadHalfW + 0.6 + driveRnd(zi, 93) * 1.4 // left of road edge
+    const lat = roadHalfW + 0.7 + driveRnd(zi, 93) * 1.2 // left of road edge
     const P = project(roadXAt(zAbs) - lat, roadYAt(zAbs), zAbs)
     if (!P) continue
     roadObjs.push({ zAbs, type, lat, P, zi })
@@ -2708,7 +2721,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
         const obj = roadObjs[roadObjIdx]
         const pp = obj.P
         if (pp.x >= -60 && pp.x <= canvasW + 60 && pp.y >= -20 && pp.y <= H + 20) {
-          const sz = Math.min(H * 0.3, (0.5 + driveRnd(obj.zi, 94) * 0.4) * pp.s)
+          const sz = Math.min(H * 0.45, (0.8 + driveRnd(obj.zi, 94) * 0.5) * pp.s)
           const alpha = clamp((140 - obj.zi) / 30, 0, 1) * clamp((obj.zi - 2.2) / 2.5, 0, 1)
           drawRoadObject(pp.x, pp.y, sz, obj.type, alpha)
         }
@@ -2738,8 +2751,11 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const variant = Math.floor(el / (DRIVE_VARIANT_MS / 1000)) % 3
   const carGroundP = project(carXW, roadYAt(carZ), carZ)
   const carScale = carGroundP ? carGroundP.s : FOCAL / 6.4
-  const carW = clamp(3.0 * carScale * 1.06, 260, W * 0.92)
-  const carCx = carGroundP ? carGroundP.x : W * 0.3
+  // Narrow / tall pane: scale the car up and shift it toward center so it
+  // reads "almost from behind" instead of a small left-of-frame sprite.
+  const isNarrow = W < 600
+  const carW = clamp(3.0 * carScale * 1.06, isNarrow ? W * 0.65 : 260, W * 0.92)
+  const carCx = carGroundP ? carGroundP.x : W * (isNarrow ? 0.45 : 0.3)
   const roadPitchDeg = Math.atan((roadYAt(carZ + 3.2) - roadYAt(carZ - 3.2)) / 6.4) * (180 / Math.PI)
   const carBaseY = clamp(carGroundP ? carGroundP.y : H * 0.8, H * 0.55, H * 1.05) - heavePx * 0.12
   const groundAtX = (x) => {
