@@ -2256,11 +2256,11 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   ctx.ellipse(left + 0.6 * carW, midC.gy + carH * 0.04, carW * 0.44, carH * 0.085, 0, 0, Math.PI * 2)
   ctx.fill()
   ctx.restore()
-  // Roof cap: solid fill across top of car body so sparse sprite top rows
-  // never show background through strip gaps when the car drifts/leans.
+  // Roof cap: thin subtle roof line across top of car body so sparse sprite
+  // top rows never show background through strip gaps when the car drifts.
   const roofTop = baseY - carH - yLift
-  ctx.fillStyle = pal.accent
-  ctx.fillRect(Math.round(left), Math.round(roofTop), Math.round(carW), Math.round(carH * 0.15))
+  ctx.fillStyle = pal.shd ?? pal.dark
+  ctx.fillRect(Math.round(left), Math.round(roofTop), Math.round(carW), Math.max(1, Math.round(carH * 0.03)))
   // Strip painter: whole vertical strips follow the spring (dy from springDyAt,
   // pinned near hubs), anchored on the tyre-contact line. Drift shifts strips
   // between pivots toward the front slide. The rear overhang stretches/collapses
