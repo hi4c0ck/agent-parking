@@ -39,6 +39,7 @@ const AISLE_H = 16
 const HEADER_H = 24
 const PAD = 8
 const ZOO_STORAGE_KEY = 'zoo.v1'
+const EFFECTS_STORAGE_KEY = 'fx.v1'
 // Gate-icon strip (Agnes pixel-art, 8 cells × 32px, white silhouette on
 // transparent): telegram, email, discord, slack, whatsapp, signal, matrix,
 // gear(generic). Loaded once into an offscreen canvas; drawParking skips
@@ -367,6 +368,52 @@ function paintCarBody(ctx, slot) {
 }
 
 const carSpriteCache = new Map()
+const carShadeCache = new Map()
+
+// Grayscale shade map derived from the car sprite: white = rear end (faces
+// the bumper-height light from the aisle), black = front/nose (faces away),
+// gray = roof/sides (ambient). Used for directional light/shade on the car
+// body without touching its opacity.
+function carShadeMap(slot) {
+  let sm = carShadeCache.get(slot.id)
+  if (sm) return sm
+  const spr = carSprite(slot)
+  sm = document.createElement('canvas')
+  sm.width = 200
+  sm.height = 116
+  const sctx = sm.getContext('2d')
+  sctx.drawImage(spr, 0, 0)
+  const img = sctx.getImageData(0, 0, 200, 116)
+  const data = img.data
+  const v = variantOf(slot)
+  const halfW = 92 * v.lenF
+  const halfH = 26 * v.widF
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] > 0) {
+      const px = (i / 4) % 200
+      const py = (i / 4 / 200) | 0
+      const cx = clamp((px - 100) / halfW, -1, 1)
+      const cy = clamp((py - 58) / halfH, -1, 1)
+      // Light from rear (left side of sprite). Rear faces light -> bright,
+      // front faces away -> dark. Roof edges get less directional effect.
+      const shade = 0.5 + 0.5 * (-cx) * (1 - 0.4 * Math.abs(cy))
+      const g = Math.round(clamp(shade, 0, 1) * 255)
+      data[i] = g
+      data[i + 1] = g
+      data[i + 2] = g
+      data[i + 3] = 255
+    } else {
+      data[i] = 0
+      data[i + 1] = 0
+      data[i + 2] = 0
+      data[i + 3] = 0
+    }
+  }
+  sctx.putImageData(img, 0, 0)
+  carShadeCache.set(slot.id, sm)
+  return sm
+}
+
 function carSprite(slot) {
   let spr = carSpriteCache.get(slot.id)
   if (spr) return spr
@@ -388,7 +435,7 @@ function carSprite(slot) {
 // Draws the cached sprite rotated nose-to-aisle; destination size keeps the
 // variant's length/width factors, so wider variants (van/coupe) read wider.
 // Initials stay unscaled overlays so they remain readable when compact.
-function drawCar(ctx, slot, cx, cy, rot, alphaMul, mono, scale) {
+function drawCar(ctx, slot, cx, cy, rot, alphaMul, lvl, mono, scale, theme) {
   const v = variantOf(slot)
   const dw = (100 * scale) / v.lenF
   const dh = (58 * scale) / v.lenF
@@ -398,6 +445,20 @@ function drawCar(ctx, slot, cx, cy, rot, alphaMul, mono, scale) {
   ctx.globalAlpha *= alphaMul
   ctx.imageSmoothingEnabled = false
   ctx.drawImage(carSprite(slot), -dw / 2, -dh / 2, dw, dh)
+  // Directional lighting from rear (bumper height, aisle side). Car stands
+  // rear-to-light, so the trunk end catches the light. Added as pure
+  // screen (light only, never darkens) so the car stays opaque and the
+  // "shadow" never flickers — the nose just doesn't get the extra light.
+  if (theme.wet && lvl > 0) {
+    const sm = carShadeMap(slot)
+    const sx = -dw / 2
+    const sy = -dh / 2
+    ctx.save()
+    ctx.globalCompositeOperation = 'screen'
+    ctx.globalAlpha = 0.45 * lvl
+    ctx.drawImage(sm, sx, sy, dw, dh)
+    ctx.restore()
+  }
   ctx.restore()
   // initials upright on the HOOD (viewer-readable at any car rotation),
   // nudged to the car's left in DEEP translucent ink: the bay light carries
@@ -465,7 +526,7 @@ function wrapNameLines(ctx, full, availW) {
 // fits the slot (width-limited, up to 3 rows, height-limited): short names
 // like NMARK balloon to fill the slot, hyphenated ones break at the dash.
 // Soft per-letter tones + halo + worn chips + dirt, like road paint.
-function drawBayName(ctx, slot, x, y, bayW, rowH, topRow, theme) {
+function drawBayName(ctx, slot, x, y, bayW, rowH, topRow, theme, lvl) {
   if (slot.placeholder) return
   const seed = hashFor(slot.id)
   const paint = paintFor(slot.id)
@@ -562,10 +623,16 @@ function drawBayName(ctx, slot, x, y, bayW, rowH, topRow, theme) {
     }
   }
   ctx.shadowColor = rgbaOf(paint, 0.5)
-  ctx.shadowBlur = 5
-  lines.forEach((ln, li) => drawLine(ln, firstBase + li * lineH, theme.wet ? 0.55 : 0.35, li * 31))
+  ctx.shadowBlur = 4
+  // the paint reacts to the local light (lvl): an unlit bay stays dim and
+  // worn (the "forgotten night lot" read — imperfect, hazy), a car's hot
+  // light lifts the letters. Text is NEVER transparent — alpha is solid,
+  // only the tone shifts with light.
+  const haloA = theme.wet ? 0.5 : 0.35
+  const mainA = theme.wet ? 0.85 : 0.95
+  lines.forEach((ln, li) => drawLine(ln, firstBase + li * lineH, haloA, li * 31))
   ctx.shadowBlur = 0
-  lines.forEach((ln, li) => drawLine(ln, firstBase + li * lineH, theme.wet ? 0.85 : 0.95, li * 31))
+  lines.forEach((ln, li) => drawLine(ln, firstBase + li * lineH, mainA, li * 31))
   // chipped paint: asphalt-colored specks eaten into the text block
   ctx.globalAlpha = 1
   ctx.fillStyle = theme.asphalt
@@ -577,6 +644,7 @@ function drawBayName(ctx, slot, x, y, bayW, rowH, topRow, theme) {
     ctx.fillRect(sxp, syp, 1.6, 1.4)
   }
   ctx.restore()
+  return lines.length
 }
 
 // Road-sign health marker: red octagon "!" for a down backend, yellow
@@ -644,15 +712,16 @@ function drawBayLight(ctx, b, phase, theme) {
   if (!theme.wet || b.level <= 0 || (phase === 'car' && !b.hasCar)) return
   const warm = b.hasCar ? '255,214,150' : '206,217,233'
   const lvl = b.level
-  // back edge of the bay: top row => top, bottom row => bottom
-  const by = b.topRow ? b.y + 4 : b.y + b.rowH - 4
+  // rear edge of the bay (aisle side, where the car's trunk sits):
+  // top row => bottom, bottom row => top — opposite the nose direction
+  const by = b.topRow ? b.y + b.rowH - 4 : b.y + 4
   const bxs = [b.x + b.bayW * 0.24, b.x + b.bayW * 0.76]
   ctx.save()
   ctx.globalCompositeOperation = 'lighter'
   if (phase === 'ground') {
     for (const bx of bxs) {
-      // cone: radial gradient with an off-center (into the bay) focus
-      const fy = by + (b.topRow ? 1 : -1) * b.rowH * 0.55
+      // cone: radial gradient falling from rear edge into the bay (toward nose)
+      const fy = by + (b.topRow ? -1 : 1) * b.rowH * 0.55
       const g = ctx.createRadialGradient(bx, by, 1, bx, fy, b.rowH * 0.66)
       const a = (b.hasCar ? 0.12 : 0.06) * lvl
       g.addColorStop(0, 'rgba(' + warm + ',' + (a + 0.05 * lvl).toFixed(3) + ')')
@@ -738,19 +807,21 @@ function drawGateRow(ctx, cx, cy, gates, tNow, color) {
 // Shown only when the profile owns jobs; RED + struck while the profile is
 // parked (parking silences its cron — the backend's blockedCron truth).
 const CRON_GLYPH = ['..###..', '#......#', '#..#..#', '#..####', '#......#', '#......#', '..###..']
-function drawCronMark(ctx, cx, cy, n, blocked, theme) {
-  const gs = 8
+function drawCronMark(ctx, cx, cy, n, blocked, theme, currentProfileId) {
+  const gs = 12
   ctx.save()
-  ctx.font = '700 8px ' + (theme && theme.mono)
+  ctx.font = '700 11px ' + (theme && theme.mono)
   const tw = ctx.measureText(String(n)).width
   const total = gs + 2 + tw
   const x0 = cx - total
   ctx.globalAlpha = 0.55
   ctx.fillStyle = '#101318'
-  ctx.fillRect(x0 - 2, cy - 6, total + 4, 12)
-  const col = blocked ? '#e5484d' : (theme && theme.quat) || '#7c8698'
+  ctx.fillRect(x0 - 2, cy - 8, total + 4, 16)
+  // glyph (clock) = current profile color (same as Drive mode); digit = theme base color
+  const glyphCol = blocked ? '#e5484d' : paintFor(currentProfileId || 'default')
+  const digitCol = blocked ? '#e5484d' : (theme && theme.quat) || '#7c8698'
   ctx.globalAlpha = blocked ? 0.95 : 1
-  ctx.fillStyle = col
+  ctx.fillStyle = glyphCol
   const cell = gs / 7
   for (let r = 0; r < 7; r++) {
     const row = CRON_GLYPH[r]
@@ -763,11 +834,12 @@ function drawCronMark(ctx, cx, cy, n, blocked, theme) {
     ctx.fillRect(x0 - 1, cy - 0.5, gs + 2, 1)
   }
   ctx.globalAlpha = blocked ? 0.95 : 1
+  ctx.fillStyle = digitCol
   ctx.textAlign = 'left'
   ctx.textBaseline = 'middle'
   ctx.fillText(String(n), x0 + gs + 2, cy + 0.5)
   ctx.restore()
-  return { x: x0 - 2, y: cy - 6, w: total + 4, h: 12 }
+  return { x: x0 - 2, y: cy - 8, w: total + 4, h: 16 }
 }
 
 // Hover tooltip for a bay's gate row / cron mark: a narrow pixel panel
@@ -1119,19 +1191,25 @@ function drawColumn(ctx, slot, x, y, tNow, theme, colH, alphaMul) {
   return { x: x - 3, y: y - ISO - 2, w: FW + ISO + 16, h: colH + ISO + 6 }
 }
 
-function drawButton(ctx, x, y, w, label, theme) {
+function drawButton(ctx, x, y, w, label, theme, active) {
   const h = 16
   ctx.save()
-  ctx.strokeStyle = theme.stroke
-  ctx.lineWidth = 1
-  ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1)
-  ctx.fillStyle = theme.sec
+  if (active) {
+    ctx.fillStyle = theme.sec
+    ctx.fillRect(x + 0.5, y + 0.5, w - 1, h - 1)
+    ctx.fillStyle = theme.asphalt
+  } else {
+    ctx.strokeStyle = theme.stroke
+    ctx.lineWidth = 1
+    ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1)
+    ctx.fillStyle = theme.sec
+  }
   ctx.font = '8px ' + theme.mono
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
   ctx.fillText(label, x + w / 2, y + h / 2 + 1)
   ctx.restore()
-  return { x, y, w, h }
+  return { x, y, w, h, active }
 }
 
 // Profile glyphs: tiny 7x7 pixel icons drawn with rects (font-independent,
@@ -1275,7 +1353,9 @@ function drawDisc(ctx, slot, cx, cy, r, showIcon, theme, tNow, glyphAlphaMul) {
     const img = avatarImage(slot.id)
     if (img) {
       const s = Math.max((r * 2) / img.naturalWidth, (r * 2) / img.naturalHeight)
+      ctx.globalAlpha = 0.3 * (glyphAlphaMul === undefined ? 1 : glyphAlphaMul)
       ctx.drawImage(img, cx - (img.naturalWidth * s) / 2, cy - (img.naturalHeight * s) / 2, img.naturalWidth * s, img.naturalHeight * s)
+      ctx.globalAlpha = 1
     } else if (UI_META[slot.id]) {
       drawOrb(ctx, slot, cx, cy, r)
     } else if (showIcon) {
@@ -1464,33 +1544,20 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
   if (fleet && fleet.blockedCron > 0) chip('CRON', '\u2715' + fleet.blockedCron)
   const btnIdle = drawButton(ctx, W - PAD - 104, 4, 104, 'PARK IDLE >24H', theme)
   const btnAdd = drawButton(ctx, W - PAD - 104 - 56, 4, 50, '+ CUR', theme)
-  // ZOO button: suspends the ambient critters entirely (led square:
-  // filled = zoo on, hollow = off; label dims to match).
+  // ZOO button: suspends ambient critters. Filled = on, outline = off.
   const zooOn = !!(zoo && zoo.on)
   const btnZooW = 44
-  const btnZoo = drawButton(ctx, W - PAD - 104 - 56 - 6 - btnZooW, 4, btnZooW, 'ZOO', theme)
-  ctx.save()
-  ctx.strokeStyle = zooOn ? theme.sec : theme.quat
-  ctx.lineWidth = 1
-  if (zooOn) {
-    ctx.fillStyle = theme.sec
-    ctx.fillRect(btnZoo.x + 7, 9, 3, 3)
-  } else {
-    ctx.strokeRect(btnZoo.x + 7.5, 9.5, 3, 3)
-    // repaint the label dimmed (drawButton painted it bright at y + h/2 + 1)
-    ctx.fillStyle = theme.quat
-    ctx.font = '8px ' + theme.mono
-    ctx.textAlign = 'center'
-    ctx.textBaseline = 'middle'
-    ctx.fillText('ZOO', btnZoo.x + btnZooW / 2, 13)
-  }
-  ctx.restore()
+  const btnZoo = drawButton(ctx, W - PAD - 104 - 56 - 6 - btnZooW, 4, btnZooW, 'ZOO', theme, zooOn)
+  // FX button: hides profile discs/orbs/icons + fuel columns. Filled = effects off.
+  const fxOff = !effectsRef.current.on
+  const btnFxW = 40
+  const btnFx = drawButton(ctx, W - PAD - 104 - 56 - 6 - btnZooW - 6 - btnFxW, 4, btnFxW, 'FX', theme, fxOff)
   // DRIVE button: pixel spoiler-car glyph; the dot at its left is a radio
   // toggle for the drive palette source — filled dark-goldenrod yellow by
   // default (art-deco gold palette on), profile paint when toggled off.
   const driveUiX = driveUi || { palette: 'gold', profileId: 'default' }
   const driveBtnW = 76
-  const driveBtnX = W - PAD - 104 - 56 - 6 - btnZooW - 6 - driveBtnW
+  const driveBtnX = W - PAD - 104 - 56 - 6 - btnZooW - 6 - btnFxW - 6 - driveBtnW
   const btnDrive = drawButton(ctx, driveBtnX, 4, driveBtnW, '', theme)
   const radioRect = { x: driveBtnX + 2, y: 4, w: 16, h: 16 }
   const radioCx = driveBtnX + 10
@@ -1526,7 +1593,7 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
   if (hitOut) {
     // radio rect first: handleClick takes the first hit, so the palette
     // toggle wins inside its sub-rect, the rest of the button drives.
-    hitOut.buttons.push({ id: 'drivePalette', rect: radioRect }, { id: 'drive', rect: btnDrive }, { id: 'zoo', rect: btnZoo }, { id: 'parkIdle', rect: btnIdle }, { id: 'addCur', rect: btnAdd })
+    hitOut.buttons.push({ id: 'drivePalette', rect: radioRect }, { id: 'drive', rect: btnDrive }, { id: 'zoo', rect: btnZoo }, { id: 'fx', rect: btnFx }, { id: 'parkIdle', rect: btnIdle }, { id: 'addCur', rect: btnAdd })
   }
   ctx.restore()
 
@@ -1617,38 +1684,41 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
     ctx.fillRect(PAD, lotY, W - PAD * 2, lotH)
   }
 
-  // standing lanterns along the aisle (one at every bay divider): ambient
+  // standing lanterns along the aisle (every OTHER bay divider): ambient
   // light balance so the bay cones don't carry the whole night. Posts are
   // drawn before the cars, so driving cars pass over them. Dark theme:
   // warm pool + lit head; light theme: bare grey posts, no glow.
-  for (let c = 0; c <= cols; c++) {
+  // More dither than solid: skip dividers, dim the pool.
+  for (let c = 0; c <= cols; c += 2) {
     const lx = lotStartX + c * (bayW + BAY_GAP) - BAY_GAP / 2 - scrollX
     if (lx < PAD - 6 || lx > W - PAD + 6) continue
     if (theme.wet) {
       ctx.save()
       ctx.globalCompositeOperation = 'lighter'
-      const lg = ctx.createRadialGradient(lx, laneY, 1, lx, laneY, 30)
-      lg.addColorStop(0, 'rgba(255,198,120,0.2)')
+      const lg = ctx.createRadialGradient(lx, laneY, 1, lx, laneY, 22)
+      lg.addColorStop(0, 'rgba(255,198,120,0.12)')
       lg.addColorStop(1, 'rgba(255,198,120,0)')
       ctx.fillStyle = lg
-      ctx.fillRect(lx - 30, laneY - 30, 60, 60)
+      ctx.fillRect(lx - 22, laneY - 22, 44, 44)
       ctx.restore()
     }
     ctx.save()
-    ctx.globalAlpha = theme.wet ? 0.95 : 0.6
+    ctx.globalAlpha = theme.wet ? 0.5 : 0.6
     // post spans the lane; dark on wet asphalt so it reads against both
     // the asphalt and the white centerline
     ctx.fillStyle = theme.wet ? '#5a6070' : '#9a9da3'
     ctx.fillRect(lx - 1.5, laneY - 7, 3, 14)
     ctx.fillStyle = theme.wet ? '#2c3038' : '#8a8d93'
     ctx.fillRect(lx - 2.5, laneY + 6, 5, 2)
-    // lit lamp head
+    // lit lamp head — smaller, dimmer
     ctx.fillStyle = theme.wet ? '#ffd68a' : '#c9ccd2'
-    ctx.fillRect(lx - 2.5, laneY - 9, 5, 4)
+    ctx.fillRect(lx - 2, laneY - 7, 4, 3)
     ctx.restore()
   }
 
   const lerp = (a, b, t) => a + (b - a) * t
+  const lightQueue = []
+  const carQueue = []
   const inAnim = (slot) => {
     const a = anims ? anims.get(slot.id) : undefined
     if (!a) return null
@@ -1702,6 +1772,38 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
     const pending = !!anim || (gwInfo && gwInfo.pendingIds ? gwInfo.pendingIds.has(slot.id) : false)
     const geom = { bayCx: carCx, bayCy: carCy, laneY, rotPark, W }
 
+    // car pose + bay light level, computed BEFORE the painted name so the
+    // name can react to the local light ("forgotten lot" read): dim & worn
+    // when the bay is unlit, lifted & legible when its car's light is hot.
+    const fade0 = fades ? fades.get(slot.id) : undefined
+    let pose = {
+      x: carCx,
+      y: carCy,
+      rot: rotPark,
+      visible:
+        (slot.state === 'active' && !(fade0 && fade0.to === 0.6)) ||
+        (slot.state === 'parked' && fade0 && fade0.to === 1),
+    }
+    if (anim && !anim.pending) {
+      pose = anim.phase === 'leaving' ? leavingPose(anim.p, geom) : arrivingPose(anim.p, geom)
+    } else if (anim && anim.pending) {
+      pose.visible = anim.phase !== 'arriving'
+    }
+    const hasCar = pose.visible
+    let lvl
+    if ((backendDown || slot.health === 'down') && !anim) lvl = 0
+    else if (pending) {
+      const base = 0.2 + 0.8 * (0.5 + 0.5 * Math.sin(tNow / 180))
+      // smooth the light up as the car arrives so it doesn't snap bright at stop
+      if (anim && anim.phase === 'arriving' && !anim.pending) lvl = lerp(base, 1, anim.p)
+      else lvl = base
+    } else lvl = hasCar ? 1 : 0.32
+    const bayLight = { x, y, bayW, rowH, topRow, carCx, carCy, carWv, carLen, hasCar, level: lvl }
+    lightQueue.push({ bayLight, theme, hasCar, lvl, slot })
+    if (pose.visible) {
+      carQueue.push({ slot, x: pose.x, y: pose.y, rot: pose.rot, lvl, bayCx: bayLight.carCx, bayCy: bayLight.carCy })
+    }
+
     // hit rect for popup: car box when present, disc box when parked-empty
     if (hitOut && hitOut.cars && !slot.placeholder) {
       const tall = slot.state === 'active' || anim
@@ -1709,15 +1811,18 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
       const hh = tall ? carLen / 2 + 8 : 30
       hitOut.cars.set(slot.id, { x: carCx - hw, y: carCy - hh, w: hw * 2, h: hh * 2 })
     }
+    // ground light first (base layer on asphalt, under everything)
+    if (theme.wet && !slot.placeholder) drawBayLight(ctx, bayLight, 'ground', theme)
     // name painted on the asphalt UNDER disc/car/plate/column (zone = whole bay)
-    drawBayName(ctx, slot, x, y, bayW, rowH, topRow, theme)
+    // — its brightness now tracks the bay light level (abandoned-lot haze)
+    const nameLines = drawBayName(ctx, slot, x, y, bayW, rowH, topRow, theme, lvl)
     // painted profile disc on the asphalt (uniform radius; blur disc +
     // avatar/orb/glyph content; fade-in after a drive-out to avoid pops)
-    const fade = fades ? fades.get(slot.id) : undefined
-    const fadeP = fade ? clamp((tNow - fade.t0) / 350, 0, 1) : 1
-    const colAlphaMul = fade ? fade.from + (fade.to - fade.from) * fadeP : 1
-    const glyphAlphaMul = slot.state === 'parked' && fade && fade.to === 0.6 ? fadeP : 1
-    drawDisc(ctx, slot, carCx, carCy, clamp(rowH * 0.36, 11, 26), slot.state === 'parked' && !anim, theme, tNow, glyphAlphaMul)
+    const fadeP = fade0 ? clamp((tNow - fade0.t0) / 350, 0, 1) : 1
+    const colAlphaMul = fade0 ? fade0.from + (fade0.to - fade0.from) * fadeP : 1
+    const glyphAlphaMul = slot.state === 'parked' && fade0 && fade0.to === 0.6 ? fadeP : 1
+    // FX toggle: hides profile discs/orbs/icons + fuel columns
+    if (effectsRef.current.on) drawDisc(ctx, slot, carCx, carCy, clamp(rowH * 0.36, 11, 26), slot.state === 'parked' && !anim, theme, tNow, glyphAlphaMul)
 
     // concrete wheel stops at the bay head
     ctx.save()
@@ -1734,37 +1839,13 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
     // the car (or its drive-out / drive-in animation pose). Just-finalized
     // fades cover the one-frame window where React state still lags the
     // deleted animation: just-left cars must stay gone, just-arrived cars
-    // must stay visible (no one-frame blink at completion).
-    const fade0 = fades ? fades.get(slot.id) : undefined
-    let pose = {
-      x: carCx,
-      y: carCy,
-      rot: rotPark,
-      visible:
-        (slot.state === 'active' && !(fade0 && fade0.to === 0.6)) ||
-        (slot.state === 'parked' && fade0 && fade0.to === 1),
-    }
-    if (anim && !anim.pending) {
-      pose = anim.phase === 'leaving' ? leavingPose(anim.p, geom) : arrivingPose(anim.p, geom)
-    } else if (anim && anim.pending) {
-      pose.visible = anim.phase !== 'arriving'
-    }
-    // bay lighting, ground pass: cones from the back-edge bulbs (the far
-    // wall the nose points at) + bulb pixels, under the car (dark theme
-    // only; the light under that exact bay is the park/wake blink)
-    const hasCar = pose.visible
-    let lvl
-    if ((backendDown || slot.health === 'down') && !anim) lvl = 0
-    else if (pending) lvl = 0.2 + 0.8 * (0.5 + 0.5 * Math.sin(tNow / 180))
-    else lvl = hasCar ? 1 : 0.32
-    const bayLight = { x, y, bayW, rowH, topRow, carCx, carCy, carWv, carLen, hasCar, level: lvl }
-    if (theme.wet && !slot.placeholder) drawBayLight(ctx, bayLight, 'ground', theme)
+    // must stay visible (no one-frame blink at completion). Pose + light
+    // level are precomputed above so the painted name already reacts.
+    // In the dark theme the car body (the profile's "agent icon") recedes
+    // via deep opacity so the LIGHT, not the paint, carries the value.
     if (pose.visible) {
-      drawCar(ctx, slot, pose.x, pose.y, pose.rot, 1, mono, carScale)
+      drawCar(ctx, slot, pose.x, pose.y, pose.rot, theme.wet ? 0.8 : 1, lvl, mono, carScale, theme)
     }
-    // car lighting pass: nose-side underglow + rim (the light source is
-    // the back edge, so the highlight rides on the far side of the car)
-    if (theme.wet && !slot.placeholder) drawBayLight(ctx, bayLight, 'car', theme)
     // road-sign health marker (down backend / degraded profile)
     if (!slot.placeholder) {
       const sev = backendDown || slot.health === 'down' ? 'down' : slot.health === 'warn' ? 'warn' : null
@@ -1779,8 +1860,8 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
     if (!slot.placeholder) {
       const colX = carCx + carWv / 2 + 18
       const colY = topRow ? y + 8 : y + rowH - 8 - colH - 6
-      const colRect = drawColumn(ctx, slot, colX, colY, tNow, theme, colH, colAlphaMul * 0.92)
-      if (hitOut) hitOut.cols.set(slot.id, colRect)
+      const colRect = effectsRef.current.on ? drawColumn(ctx, slot, colX, colY, tNow, theme, colH, colAlphaMul * 0.92) : null
+      if (hitOut && colRect) hitOut.cols.set(slot.id, colRect)
       const fall = plateFalls ? plateFalls.get(slot.id) : undefined
       const showPlate = slot.state === 'active' && (slot.lastActive || 0) > 0
       if (showPlate && !fall) {
@@ -1815,13 +1896,61 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
         if (grect && hitOut) hitOut.gates.set(slot.id, grect)
       }
       // cron jobs this profile owns (parking silences them): right corner,
-      // aisle side of the same row — never collides with car/column/gates
+      // opposite vertical edge from the gate row (gates at outer edge,
+      // cron at inner edge) — geometric distinction, never collides.
       const cj = gp && gp.cronJobs ? gp.cronJobs : 0
       if (cj > 0) {
-        const crect = drawCronMark(ctx, x + BAY_W - 8, gy, cj, !!(gp && gp.parked), theme)
+        let cronX, cronY
+        if (nameLines === 1) {
+          // рядом с бензоколонкой (не на ней): левый край крона на отступе
+          // справа от колонки, по вертикали — центр колонки. Двигаются вместе.
+          const colX = carCx + carWv / 2 + 18
+          const colY = topRow ? y + 8 : y + rowH - 8 - colH - 6
+          const cw = 12 + 2 + ctx.measureText(String(cj)).width + 4 // gs+2+tw+4 = ширина крона
+          cronX = colX + COL_W + 10 + cw // cx так, что левый край = colX + COL_W + 8
+          cronY = colY + colH / 2
+          // если не влезает по правой границе baie — fallback в угол
+          if (cronX + cw / 2 + 2 > x + BAY_W - 4) {
+            cronX = x + BAY_W - 8
+            cronY = topRow ? y + 9 : y + rowH - 9
+          }
+        } else {
+          // 2+ строки на асфальте — крон в углу baie (как было)
+          cronX = x + BAY_W - 8
+          cronY = topRow ? y + 9 : y + rowH - 9
+        }
+        const crect = drawCronMark(ctx, cronX, cronY, cj, !!(gp && gp.parked), theme, driveUi.profileId)
         if (crect && hitOut) hitOut.crons.set(slot.id, crect)
       }
+
     }
+  }
+
+  // ==== Lighting pass: all shadows first, then all lights, so shadows from
+  // each source are computed jointly and never fall on another source's lit
+  // area. Order: car shadows → cars → car underglow/rim. (Ground cones are
+  // drawn per-slot in the bay loop, before names/discs.)
+  if (theme.wet) {
+    for (const cq of carQueue) {
+      const v = variantOf(cq.slot)
+      const dw = (100 * carScale) / v.lenF
+      const dh = (58 * carScale) / v.lenF
+      // shadow on the GROUND at bay position (not glued to the car body),
+      // no rotation — a flat blob on the asphalt under the car.
+      // Only while parked, not during drive-out/drive-in.
+      if (cq.slot.state === 'parked') {
+        ctx.save()
+        ctx.translate(Math.round(cq.bayCx), Math.round(cq.bayCy))
+        ctx.globalAlpha = 0.4 * (cq.lvl || 0.5)
+        ctx.fillStyle = '#000000'
+        ctx.beginPath()
+        ctx.ellipse(0, dh * 0.45, dw * 0.55, dh * 0.18, 0, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.restore()
+      }
+    }
+    for (const cq of carQueue) drawCar(ctx, cq.slot, cq.x, cq.y, cq.rot, theme.wet ? 0.8 : 1, cq.lvl, mono, carScale, theme)
+    for (const lq of lightQueue) if (lq.hasCar) drawBayLight(ctx, lq.bayLight, 'car', theme)
   }
 
   // ambient critters strolling the lot (top sidewalk, bottom sidewalk, aisle)
@@ -2615,6 +2744,17 @@ function ParkingPane() {
     } catch (e) { /* default: zoo on */ }
     crittersRef.current = { on, active: null, spawnIn: 1.5, seq: 0 }
   }
+  // Effects toggle: hides profile discs/orbs/icons + fuel columns.
+  // Default ON — everything visible. Persisted like zoo.
+  const effectsRef = useRef(null)
+  if (!effectsRef.current) {
+    let on = true
+    try {
+      const saved = ctx_storage_get_key(EFFECTS_STORAGE_KEY)
+      if (saved === false || saved === '0') on = false
+    } catch (e) { /* default: effects on */ }
+    effectsRef.current = { on }
+  }
 
   const [drivePalette, setDrivePalette] = useState(() => {
     try {
@@ -2927,6 +3067,7 @@ function ParkingPane() {
           driveRef.current.enteredAt = performance.now()
           popupRef.current = null
         } else if (b.id === 'zoo') toggleZoo()
+        else if (b.id === 'fx') toggleEffects()
         else if (b.id === 'parkIdle') parkIdle()
         else if (b.id === 'addCur') addCurrent()
         return
@@ -3062,6 +3203,12 @@ function ParkingPane() {
       else z.spawnIn = 0.5
       try { ctx_storage_set_key(ZOO_STORAGE_KEY, z.on) } catch (e) { /* in-memory only */ }
       host.notify({ kind: 'info', message: `parking: zoo ${z.on ? 'on — critters strolling' : 'off — lot cleared'}` })
+    }
+
+    const toggleEffects = () => {
+      effectsRef.current.on = !effectsRef.current.on
+      try { ctx_storage_set_key(EFFECTS_STORAGE_KEY, effectsRef.current.on) } catch (e) { /* in-memory only */ }
+      host.notify({ kind: 'info', message: `parking: effects ${effectsRef.current.on ? 'on' : 'off'}` })
     }
 
     const updateCritters = (dt) => {
