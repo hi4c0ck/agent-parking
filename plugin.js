@@ -2546,8 +2546,9 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   //   stronger multiplier — when the road dips ahead the car visibly speeds
   //   up (dz grows, scale shrinks), when it rises the car brakes (dz shrinks,
   //   scale grows, rear flares). Baseline stays fast.
-  const roadSlopeAhead = roadYAt(carZ + 16.0) - roadYAt(carZ)
-  const carZ = camZ + 6.4 - roadSlopeAhead * 5.0
+  const carZBase = camZ + 6.4
+  const roadSlopeAhead = roadYAt(carZBase + 16.0) - roadYAt(carZBase)
+  const carZ = carZBase - roadSlopeAhead * 5.0
   const bendAhead = roadXAt(carZ + 16) - roadXAt(carZ) // road swinging right ahead opens free black area right (owner)
   const carLatOff = clamp(1.9 + bendAhead * 0.45, 0.8, 2.9) + lane * 0.3 // shift left/right with the free road zone
   const carXW = roadXAt(carZ) + carLatOff
