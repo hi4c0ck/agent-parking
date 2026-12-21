@@ -2554,10 +2554,11 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const carZBase = camZ + 6.4
   const roadSlopeAhead = roadYAt(carZBase + 16.0) - roadYAt(carZBase)
   // Inertia: smooth accel/brake — only react to strong slope changes,
+  // smooth deadzone (no hard on/off switch that jerks carZ near the threshold),
   // keep baseline fast drive, avoid jerky phase switching.
   drawDrive.carZSmooth = drawDrive.carZSmooth ?? carZBase
-  const strongSlope = Math.abs(roadSlopeAhead) > 0.10
-  const targetOffset = strongSlope ? roadSlopeAhead * 5.0 : 0
+  const slopeDeadzone = clamp(Math.abs(roadSlopeAhead) - 0.05, 0, 0.30)
+  const targetOffset = Math.sign(roadSlopeAhead) * slopeDeadzone * 5.0
   const carZTarget = carZBase - targetOffset
   drawDrive.carZSmooth += (carZTarget - drawDrive.carZSmooth) * 0.08
   const carZ = drawDrive.carZSmooth
@@ -2569,14 +2570,15 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // Predictive camera elevation: if the road rises ahead (descent coming for
   // the car), lift the camera BEFORE reaching the crest so the road surface
   // never blocks the view / camera never dips under the landscape.
-  // Lifting the camera = looking up = decrease camY (screenY = VP.y - (Y-camY)*s).
+  // Lifting the camera = looking up = increase camY (screenY = VP.y - (Y-camY)*s:
+  // larger camY moves road surface down on screen = looking up).
   drawDrive.camYSmooth = drawDrive.camYSmooth ?? (roadYAt(carZ - 6) + 0.9)
   const roadAheadPeak = Math.max(
     roadYAt(carZ + 4), roadYAt(carZ + 8), roadYAt(carZ + 12), roadYAt(carZ + 16), roadYAt(carZ + 20)
   )
   const roadRiseAhead = roadAheadPeak - roadYAt(carZ)
-  const camYLift = roadRiseAhead > 0.08 ? roadRiseAhead * 1.6 : 0
-  const camYTarget = roadYAt(carZ - 6) + 0.9 - camYLift
+  const camYLift = clamp(roadRiseAhead, 0, 2.0) * 1.6 // smooth lift, no hard threshold flicker
+  const camYTarget = roadYAt(carZ - 6) + 0.9 + camYLift
   drawDrive.camYSmooth += (camYTarget - drawDrive.camYSmooth) * 0.10
   const camY = drawDrive.camYSmooth
   const project = (X, Y, Z) => {
