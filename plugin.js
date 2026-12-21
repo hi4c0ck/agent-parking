@@ -2547,28 +2547,24 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const roadYAt = (z) => 2.1 * Math.sin(z * 0.021) + 1.05 * Math.sin(z * 0.047 + 1.7) + 0.45 * Math.sin(z * 0.11 + 0.6)
   const roadXAt = (z) => 5.0 * Math.sin(z * 0.0085 + 0.4) + 2.2 * Math.sin(z * 0.021 + 2.1)
   const camZ = speedPhase * 6.5
-  // carZ follows camZ smoothly (baseline fast drive). No instantaneous
-  // slope response — roadSlopeAhead oscillates on the wavy centreline and
-  // made the car lurch back/forth every frame. Inertia is preserved by
-  // camZ = speedPhase * 6.5 which is the integral of speedN.
-  const carZBase = camZ + 6.4
+  // Predictive camera elevation: if the road rises ahead, lift camera BEFORE
+  // crest so road never blocks view / camera never dips under landscape.
+  // Lifting camera = looking up = increase camY.
+  // When camera lifts over a crest, surge the car forward (smaller follow
+  // gap) so it passes the hill fast for a good camera view of the crest.
+  const roadAheadPeak = Math.max(
+    roadYAt(camZ + 10), roadYAt(camZ + 14), roadYAt(camZ + 18), roadYAt(camZ + 22), roadYAt(camZ + 26)
+  )
+  const roadRiseAhead = roadAheadPeak - roadYAt(camZ + 6.4)
+  const camYLift = clamp(roadRiseAhead, 0, 2.0) * 1.6 // smooth lift, no hard threshold flicker
+  const carZBase = camZ + 6.4 - camYLift * 0.5 // surge forward when cresting
   const carZ = carZBase
   const bendAhead = roadXAt(carZ + 16) - roadXAt(carZ) // road swinging right ahead opens free black area right (owner)
   const carLatOff = clamp(1.9 + bendAhead * 0.45, 0.8, 2.9) + lane * 0.3 // shift left/right with the free road zone
   const carXW = roadXAt(carZ) + carLatOff
   const FOCAL = H * 3.4
   const camX = carXW + (VP.x - W * 0.26) * 6.4 / FOCAL // camera follows car laterally; car pinned left (~26% width), road flows left-to-right; no per-frame FOV jumps because camX moves in sync with carXW
-  // Predictive camera elevation: if the road rises ahead (descent coming for
-  // the car), lift the camera BEFORE reaching the crest so the road surface
-  // never blocks the view / camera never dips under the landscape.
-  // Lifting the camera = looking up = increase camY (screenY = VP.y - (Y-camY)*s:
-  // larger camY moves road surface down on screen = looking up).
   drawDrive.camYSmooth = drawDrive.camYSmooth ?? (roadYAt(carZ - 6) + 0.9)
-  const roadAheadPeak = Math.max(
-    roadYAt(carZ + 4), roadYAt(carZ + 8), roadYAt(carZ + 12), roadYAt(carZ + 16), roadYAt(carZ + 20)
-  )
-  const roadRiseAhead = roadAheadPeak - roadYAt(carZ)
-  const camYLift = clamp(roadRiseAhead, 0, 2.0) * 1.6 // smooth lift, no hard threshold flicker
   const camYTarget = roadYAt(carZ - 6) + 0.9 + camYLift
   drawDrive.camYSmooth += (camYTarget - drawDrive.camYSmooth) * 0.10
   const camY = drawDrive.camYSmooth
@@ -2798,7 +2794,10 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const rearGap = roadRightEdgeX - rearPivotScreenX
     const frontEdgeSeek = clamp(frontGap - carW * 0.10, 0, carW * 0.8) * 0.7
     const rearEdgeSeek = clamp(rearGap - carW * 0.30, 0, carW * 0.8) * 0.4
-    let carCxAdj = carCx + rearEdgeSeek + 12
+    // Front pivot leans to correct road edge: front edge seek weighs more
+    // than rear, so car center is pulled toward where front wants to be
+    // (near right edge) while rear still chases weakly (drift/stretch).
+    let carCxAdj = carCx + rearEdgeSeek * 0.4 + frontEdgeSeek * 0.6 + 12
     const roadLeftEdgeP = project(roadXAt(carZ) - roadHalfW, roadYAt(carZ), carZ)
     const roadLeftEdgeX = roadLeftEdgeP ? roadLeftEdgeP.x : carCx - carW / 2
     const carMargin = carW * 0.62
