@@ -253,12 +253,12 @@ function resolveTheme(canvas) {
       quat: pick(cs, ['--ui-text-quaternary', '--ui-text-tertiary'], '#7c8698'),
       stroke: pick(cs, ['--ui-stroke-secondary'], '#3a4356'),
       mono: pick(cs, ['--ui-font-mono'], 'ui-monospace, monospace'),
-      asphalt: dark ? '#22252b' : '#b7bac0',
+      asphalt: dark ? '#15171b' : '#b7bac0',
       mark: dark ? 'rgba(232,238,244,0.88)' : 'rgba(250,250,252,0.95)',
       wet: dark,
     }
   } catch (e) {
-    return { accent: '#58c7e8', sec: '#cfd6e4', quat: '#7c8698', stroke: '#3a4356', mono: 'ui-monospace, monospace', asphalt: '#22252b', mark: 'rgba(232,238,244,0.88)', wet: true }
+    return { accent: '#58c7e8', sec: '#cfd6e4', quat: '#7c8698', stroke: '#3a4356', mono: 'ui-monospace, monospace', asphalt: '#15171b', mark: 'rgba(232,238,244,0.88)', wet: true }
   }
 }
 
@@ -399,18 +399,19 @@ function drawCar(ctx, slot, cx, cy, rot, alphaMul, mono, scale) {
   ctx.imageSmoothingEnabled = false
   ctx.drawImage(carSprite(slot), -dw / 2, -dh / 2, dw, dh)
   ctx.restore()
-  // initials upright on the HOOD (viewer-readable at any car rotation)
+  // initials upright on the HOOD (viewer-readable at any car rotation),
+  // nudged to the car's left in DEEP translucent ink: the bay light carries
+  // the state, so the lettering recedes instead of glowing on top of it
   const hoodOff = 92 * scale * v.lenF * 0.3
-  const hx = cx + Math.cos(rot) * hoodOff
-  const hy = cy + Math.sin(rot) * hoodOff
+  const sideOff = 4
+  const hx = cx + Math.cos(rot) * hoodOff + Math.sin(rot) * sideOff
+  const hy = cy + Math.sin(rot) * hoodOff - Math.cos(rot) * sideOff
   ctx.save()
   ctx.globalAlpha = alphaMul
   ctx.font = '700 9px ' + mono
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
-  ctx.fillStyle = 'rgba(0,0,0,0.45)'
-  ctx.fillText(initialsFor(slot.id), hx + 1, hy + 1)
-  ctx.fillStyle = '#ffffff'
+  ctx.fillStyle = 'rgba(16,18,23,0.6)'
   ctx.fillText(initialsFor(slot.id), hx, hy)
   ctx.restore()
 }
@@ -653,7 +654,7 @@ function drawBayLight(ctx, b, phase, theme) {
       // cone: radial gradient with an off-center (into the bay) focus
       const fy = by + (b.topRow ? 1 : -1) * b.rowH * 0.55
       const g = ctx.createRadialGradient(bx, by, 1, bx, fy, b.rowH * 0.66)
-      const a = (b.hasCar ? 0.09 : 0.05) * lvl
+      const a = (b.hasCar ? 0.12 : 0.06) * lvl
       g.addColorStop(0, 'rgba(' + warm + ',' + (a + 0.05 * lvl).toFixed(3) + ')')
       g.addColorStop(1, 'rgba(' + warm + ',0)')
       ctx.fillStyle = g
@@ -661,18 +662,28 @@ function drawBayLight(ctx, b, phase, theme) {
     }
     for (const bx of bxs) {
       const h2 = ctx.createRadialGradient(bx, by, 0, bx, by, 9)
-      h2.addColorStop(0, 'rgba(' + warm + ',' + (0.3 * lvl).toFixed(3) + ')')
+      h2.addColorStop(0, 'rgba(' + warm + ',' + (0.35 * lvl).toFixed(3) + ')')
       h2.addColorStop(1, 'rgba(' + warm + ',0)')
       ctx.fillStyle = h2
       ctx.fillRect(bx - 9, by - 9, 18, 18)
       ctx.fillStyle = 'rgba(' + warm + ',' + Math.min(1, 0.45 + 0.55 * lvl).toFixed(3) + ')'
       ctx.fillRect(bx - 1.5, by - 1, 3, 2)
     }
+    // wide soft pool under a parked car: lifts the car off the dark
+    // asphalt so it reads as the lot's most valuable element (volumetric
+    // cue — the light seems to fill the air around the car, not just touch it)
+    if (b.hasCar) {
+      const p = ctx.createRadialGradient(b.carCx, b.carCy, 2, b.carCx, b.carCy, b.carWv * 1.5)
+      p.addColorStop(0, 'rgba(' + warm + ',' + (0.1 * lvl).toFixed(3) + ')')
+      p.addColorStop(1, 'rgba(' + warm + ',0)')
+      ctx.fillStyle = p
+      ctx.fillRect(b.carCx - b.carWv * 1.5, b.carCy - b.carWv * 1.5, b.carWv * 3, b.carWv * 3)
+    }
   } else {
     // nose-side underglow + rim (the light source is the back edge)
     const uy = b.topRow ? b.carCy - b.carLen * 0.5 - 2 : b.carCy + b.carLen * 0.5 + 2
     const u = ctx.createRadialGradient(b.carCx, uy, 1, b.carCx, uy, b.carWv * 0.72)
-    u.addColorStop(0, 'rgba(255,214,150,' + (0.13 * lvl).toFixed(3) + ')')
+    u.addColorStop(0, 'rgba(255,214,150,' + (0.16 * lvl).toFixed(3) + ')')
     u.addColorStop(1, 'rgba(255,214,150,0)')
     ctx.fillStyle = u
     ctx.fillRect(b.carCx - b.carWv * 0.72, uy - 8, b.carWv * 1.44, 16)
@@ -1563,7 +1574,7 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
   ctx.save()
   ctx.strokeStyle = theme.mark
   ctx.lineWidth = 1
-  ctx.globalAlpha = 0.55
+  ctx.globalAlpha = theme.wet ? 0.4 : 0.55
   for (let c = 0; c <= cols; c++) {
     const lx = lotStartX + c * (bayW + BAY_GAP) - BAY_GAP / 2 - scrollX
     if (lx < PAD - 2 || lx > W - PAD + 2) continue
@@ -1585,7 +1596,7 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
   ctx.moveTo(PAD, laneY + AISLE_H / 2 - 0.5)
   ctx.lineTo(W - PAD, laneY + AISLE_H / 2 - 0.5)
   ctx.stroke()
-  ctx.globalAlpha = 0.75
+  ctx.globalAlpha = theme.wet ? 0.55 : 0.75
   ctx.setLineDash([10, 8])
   ctx.beginPath()
   ctx.moveTo(PAD, laneY + 0.5)
@@ -1593,6 +1604,49 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
   ctx.stroke()
   ctx.setLineDash([])
   ctx.restore()
+
+  // depth vignette (dark theme): the lot's outer edges fall off into dark,
+  // the aisle stays the lit middle — a cheap volumetric cue that pushes the
+  // cars (and their cones) forward as the lot's most valuable elements
+  if (theme.wet) {
+    const vg = ctx.createLinearGradient(0, lotY, 0, lotY + lotH)
+    vg.addColorStop(0, 'rgba(0,0,0,0.42)')
+    vg.addColorStop(0.5, 'rgba(0,0,0,0)')
+    vg.addColorStop(1, 'rgba(0,0,0,0.42)')
+    ctx.fillStyle = vg
+    ctx.fillRect(PAD, lotY, W - PAD * 2, lotH)
+  }
+
+  // standing lanterns along the aisle (one at every bay divider): ambient
+  // light balance so the bay cones don't carry the whole night. Posts are
+  // drawn before the cars, so driving cars pass over them. Dark theme:
+  // warm pool + lit head; light theme: bare grey posts, no glow.
+  for (let c = 0; c <= cols; c++) {
+    const lx = lotStartX + c * (bayW + BAY_GAP) - BAY_GAP / 2 - scrollX
+    if (lx < PAD - 6 || lx > W - PAD + 6) continue
+    if (theme.wet) {
+      ctx.save()
+      ctx.globalCompositeOperation = 'lighter'
+      const lg = ctx.createRadialGradient(lx, laneY, 1, lx, laneY, 30)
+      lg.addColorStop(0, 'rgba(255,198,120,0.2)')
+      lg.addColorStop(1, 'rgba(255,198,120,0)')
+      ctx.fillStyle = lg
+      ctx.fillRect(lx - 30, laneY - 30, 60, 60)
+      ctx.restore()
+    }
+    ctx.save()
+    ctx.globalAlpha = theme.wet ? 0.95 : 0.6
+    // post spans the lane; dark on wet asphalt so it reads against both
+    // the asphalt and the white centerline
+    ctx.fillStyle = theme.wet ? '#5a6070' : '#9a9da3'
+    ctx.fillRect(lx - 1.5, laneY - 7, 3, 14)
+    ctx.fillStyle = theme.wet ? '#2c3038' : '#8a8d93'
+    ctx.fillRect(lx - 2.5, laneY + 6, 5, 2)
+    // lit lamp head
+    ctx.fillStyle = theme.wet ? '#ffd68a' : '#c9ccd2'
+    ctx.fillRect(lx - 2.5, laneY - 9, 5, 4)
+    ctx.restore()
+  }
 
   const lerp = (a, b, t) => a + (b - a) * t
   const inAnim = (slot) => {
@@ -1730,9 +1784,11 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
       const fall = plateFalls ? plateFalls.get(slot.id) : undefined
       const showPlate = slot.state === 'active' && (slot.lastActive || 0) > 0
       if (showPlate && !fall) {
-        // last-activity age plate (3D / 5H) at the aisle-side corner
-        const px = colX - 38
-        const py = topRow ? colY + colH + 3 : colY - 15
+        // last-activity age plate (3D / 5H) sideways: docked LEFT of the
+        // car, centered on its midline — never on the car or the right
+        // side's fuel column
+        const px = Math.max(PAD, carCx - carWv / 2 - 46)
+        const py = carCy - 6
         drawMemPlate(ctx, slot, px, py, theme)
         if (hitOut && hitOut.plates) hitOut.plates.set(slot.id, { x: px, y: py, txt: fmtAge(Math.max(0, nowSec() - (slot.lastActive || nowSec()))) })
       }
