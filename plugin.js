@@ -2814,7 +2814,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     // (frontEdgeSeek * driftT), not via car center — no double counting,
     // clean predictable front pivot pattern.
     const rearPivotTargetX = roadRightEdgeX - carW * 0.30
-    let carCxAdj = rearPivotTargetX + carW * (0.5 - rearW.u) + 12
+    let carCxAdj = rearPivotTargetX + carW * (0.5 - 0.700) + 12
     const roadLeftEdgeP = project(roadXAt(carZ) - roadHalfW, roadYAt(carZ), carZ)
     const roadLeftEdgeX = roadLeftEdgeP ? roadLeftEdgeP.x : carCx - carW / 2
     const carMargin = carW * 0.62
