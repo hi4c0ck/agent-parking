@@ -1609,6 +1609,7 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
     // radio rect first: handleClick takes the first hit, so the palette
     // toggle wins inside its sub-rect, the rest of the button drives.
     hitOut.buttons.push({ id: 'drivePalette', rect: radioRect }, { id: 'drive', rect: btnDrive }, { id: 'zoo', rect: btnZoo }, { id: 'fx', rect: btnFx }, { id: 'parkIdle', rect: btnIdle }, { id: 'addCur', rect: btnAdd })
+    parkLog('drawParking: buttons registered=', hitOut.buttons.map((b) => b.id + '=' + JSON.stringify(b.rect)))
   }
   ctx.restore()
 
@@ -3382,9 +3383,16 @@ function ParkingPane() {
       'aria-label': 'Agent parking lot',
       // native title tooltip is managed per-frame in the rAF loop
       // (shown over empty space only — see LOT_TITLE there)
-      onClick: (e) => handleClick(e.nativeEvent.offsetX, e.nativeEvent.offsetY),
+      onClick: (e) => {
+        const ox = e.nativeEvent.offsetX
+        const oy = e.nativeEvent.offsetY
+        parkLog('JSX onClick ox=', ox, 'oy=', oy)
+        handleClick(ox, oy)
+      },
       onPointerMove: (e) => {
-        mouseRef.current = { x: e.nativeEvent.offsetX, y: e.nativeEvent.offsetY }
+        const ox = e.nativeEvent.offsetX
+        const oy = e.nativeEvent.offsetY
+        mouseRef.current = { x: ox, y: oy }
       },
       style: { position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block' },
     }),
