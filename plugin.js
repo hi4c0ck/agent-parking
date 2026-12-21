@@ -1211,18 +1211,24 @@ function drawButton(ctx, x, y, w, label, theme, active, hovered) {
   const h = 18
   ctx.save()
   if (active) {
-    // Pressed: solid fill, contrasting text, bordered
-    ctx.fillStyle = theme.sec
+    // Pressed: solid fill with theme accent color — clearly distinct
+    ctx.fillStyle = theme.accent
     ctx.fillRect(x + 0.5, y + 0.5, w - 1, h - 1)
     ctx.strokeStyle = theme.stroke
     ctx.lineWidth = 1
     ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1)
     ctx.fillStyle = theme.asphalt
   } else {
-    // Unpressed: outline only, transparent fill; hover lightens the stroke
+    // Unpressed: outline only, no fill; hover lightly fills with accent
     ctx.strokeStyle = hovered ? theme.accent : theme.stroke
     ctx.lineWidth = hovered ? 2 : 1
     ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1)
+    if (hovered) {
+      ctx.fillStyle = theme.accent
+      ctx.globalAlpha = 0.18
+      ctx.fillRect(x + 0.5, y + 0.5, w - 1, h - 1)
+      ctx.globalAlpha = 1
+    }
     ctx.fillStyle = hovered ? theme.accent : theme.sec
   }
   ctx.font = '8px ' + theme.mono
