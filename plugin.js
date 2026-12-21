@@ -2179,7 +2179,7 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
     spr.__wheels = DRIVE_CAR_WHEELS
     return spr
   }
-function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx, speedN, tiltDeg, groundAtX, el) {
+function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx, speedN, tiltDeg, groundAtX, el, edgeSeek) {
   const spr = buildDriveCarSprite(pal, variant, tiltDeg)
   const scale = carW / spr.width
   const carH = carW * (spr.height / spr.width)
@@ -2204,13 +2204,16 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   const gFront = groundAtX ? groundAtX(pivotFrontX) : baseY
   // Pitch from differential pivot height: how the car body tilts on the road.
   const pitch = Math.atan2(gFront - gRear, pivotSpanX)
+  // Lift the whole car when the rear anchor pushes down (pitch < 0): keeps
+  // the rear overhang from slamming into the floor on steep descents.
+  const yLift = pitch < 0 ? Math.abs(pitch) * 50 : 0
   // --- Drift: front pivot can slide laterally relative to rear pivot,
   // independent of forward motion — two pivots run on independent purposes.
   const driftPh = el * 0.9
   const driftAngle = Math.sin(driftPh) * 0.14 + Math.sin(driftPh * 2.1 + 1) * 0.06
   const driftLat = Math.tan(driftAngle) * pivotSpanX * 0.55
-  // --- Predict distance from each pivot to the nearest road edge
-  // (black road edge to surface, measured on screen at the pivot's x).
+  // --- Distance from each pivot to the nearest road edge (for telemetry only;
+  //   the whole-car edge pull is computed in drawDrive and passed as edgeSeek).
   const roadHalfScreen = Math.max(24, carW * 0.42)
   const pivotEdgeDist = (pivotX) => Math.max(0, Math.min(
     pivotX - (cx - roadHalfScreen),
@@ -2218,11 +2221,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   ))
   const rearEdgeDist = pivotEdgeDist(pivotRearX)
   const frontEdgeDist = pivotEdgeDist(pivotFrontX)
-  // --- Pull toward the road edge: bias drift toward whichever pivot has more
-  // space between itself and the nearest black road edge, so the car rides
-  // close to the edge rather than floating in the middle.
-  const edgeSeek = (frontEdgeDist - rearEdgeDist) * 0.4
-  const driftLatEdge = driftLat + edgeSeek
+  const driftLatEdge = driftLat + (edgeSeek || 0)
   // Store last pivot telemetry on the sprite for the road painter to read.
   spr.__pivot = { rearX: pivotRearX, frontX: pivotFrontX, rearY: gRear, frontY: gFront,
                   rearEdgeDist, frontEdgeDist, pitch, driftLat }
@@ -2269,7 +2268,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     // Stretch: rear overhang (incl. spoiler) vertical scale from pitch physics.
     let dh = destH
     if (u <= rearW.u + 0.17) dh = destH * rearStretch
-    const drawY = gy + dy - cv * dh + 7 + 11 * clamp((rearW.u - u) / Math.max(0.05, rearW.u), 0, 1)
+    const drawY = gy + dy - cv * dh + 7 + 11 * clamp((rearW.u - u) / Math.max(0.05, rearW.u), 0, 1) - yLift
     ctx.drawImage(spr, sx, 0, stw, spr.height,
       Math.round(left + sx * scale + driftX),
       Math.round(drawY),
@@ -2758,6 +2757,19 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const carCx = carGroundP ? carGroundP.x : W * (isNarrow ? 0.45 : 0.3)
   const roadPitchDeg = Math.atan((roadYAt(carZ + 3.2) - roadYAt(carZ - 3.2)) / 6.4) * (180 / Math.PI)
   const carBaseY = clamp(carGroundP ? carGroundP.y : H * 0.8, H * 0.55, H * 1.05) - heavePx * 0.12
+  // --- Edge seek: pull the whole car toward the nearest road edge, not just
+  //   the texture strips inside it. So the body rides close to the edge.
+  //   Also bump the car a little forward so the rear anchor never slams the
+  //   rear overhang into the floor when it presses down hard.
+  const carRoadHalf = Math.max(24, carW * 0.42)
+  const carPivotEdgeDist = (pivotX) => Math.max(0, Math.min(
+    pivotX - (carCx - carRoadHalf),
+    (carCx + carRoadHalf) - pivotX
+  ))
+  const carRearEdgeDist = carPivotEdgeDist(carCx - carW / 2 + 0.700 * carW)
+  const carFrontEdgeDist = carPivotEdgeDist(carCx - carW / 2 + 0.950 * carW)
+  const carEdgeSeek = (carFrontEdgeDist - carRearEdgeDist) * 0.4
+  const carCxAdj = carCx + carEdgeSeek * 0.5 + 12
   const groundAtX = (x) => {
     // Road surface SCREEN y at screen x: scan z around the car for the
     // lane point projecting to x (sprite screen space != world projection,
@@ -2786,7 +2798,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     quad(atP(zB, -roadHalfW), atP(zB, -roadHalfW + 0.18), atP(zA, -roadHalfW + 0.18), atP(zA, -roadHalfW), pal.accent)
     quad(atP(zB, roadHalfW - 0.18), atP(zB, roadHalfW), atP(zA, roadHalfW), atP(zA, roadHalfW - 0.18), pal.accent)
   }
-  drawDriveCar(ctx, pal, variant, carCx, carBaseY, carW, tSec, heavePx, pitchPx, speedN, 0, groundAtX, el)
+  drawDriveCar(ctx, pal, variant, carCxAdj, carBaseY, carW, tSec, heavePx, pitchPx, speedN, 0, groundAtX, el, carEdgeSeek)
   for (const t of tufts) if (t.afterCar) t.draw(true)
   // --- sparse echo dashes dissolving the right field (reference texture)
   for (let ey = 12; ey < H - 8; ey += 9) {
