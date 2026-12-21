@@ -2559,7 +2559,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const carLatOff = clamp(1.9 + bendAhead * 0.45, 0.8, 2.9) + lane * 0.3 // shift left/right with the free road zone
   const carXW = roadXAt(carZ) + carLatOff
   const FOCAL = H * 3.4
-  const camX = (VP.x - W * 0.26) * 6.4 / FOCAL // static camera: no road-following oscillation (no FOV jumps)
+  const camX = (VP.x - W * 0.26) * 6.4 / FOCAL + 0.2 // static camera with slight left-shift: keeps road slanting left-to-right (arrowness), no per-frame FOV jumps
   const camY = roadYAt(carZ - 6) + 0.9 // camera rides terrain 6m behind the car: crests/dips pitch and bob the sprite (owner: ландшафт) // pitched camera: car ground lands in-frame (horizon stays at VP.y)
   const project = (X, Y, Z) => {
     const dz = Z - camZ
@@ -2785,7 +2785,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // Front wants to nearly touch the edge; rear keeps a bigger gap (drift).
   const frontEdgeSeek = clamp(frontGap - carW * 0.10, 0, carW * 0.8) * 0.7
   const rearEdgeSeek = clamp(rearGap - carW * 0.30, 0, carW * 0.8) * 0.4
-  const carCxAdj = carCx + rearEdgeSeek + 12
+  let carCxAdj = carCx + rearEdgeSeek + 12
   // Clamp car to road: keep both pivots within left/right road edges
   // (screen space) so drift never pushes wheels off-track.
   const roadLeftEdgeP = project(roadXAt(carZ) - roadHalfW, roadYAt(carZ), carZ)
