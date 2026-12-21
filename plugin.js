@@ -2179,7 +2179,7 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
     spr.__wheels = DRIVE_CAR_WHEELS
     return spr
   }
-function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx, speedN, tiltDeg, groundAtX, el, edgeSeek) {
+function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx, speedN, tiltDeg, groundAtX, el, edgeSeek, gRear, gFront) {
   const spr = buildDriveCarSprite(pal, variant, tiltDeg)
   const scale = carW / spr.width
   const carH = carW * (spr.height / spr.width)
@@ -2196,13 +2196,9 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   const pivotRearX = left + rearW.u * carW
   const pivotFrontX = left + frontW.u * carW
   const pivotSpanX = Math.max(1, pivotFrontX - pivotRearX)
-  // --- Vertical road-contact metrics: rear contact is at the very start of
-  // the texture (12%), not at the horizontal pivot (70%). This is where the
-  // rear overhang / spoiler is pulled down to the road surface.
-  const rearContactU = 0.12
-  const gRear = groundAtX ? groundAtX(left + rearContactU * carW) : baseY
-  const gFront = groundAtX ? groundAtX(pivotFrontX) : baseY
-  // Pitch from differential pivot height: how the car body tilts on the road.
+  // --- Vertical road-contact: gRear/gFront are passed from drawDrive,
+  //   computed in world space (z-anchored) where project/roadYAt are in scope.
+  //   No screen-x fallback, no front-pivot fly-up, no vertical jitter.
   const pitch = Math.atan2(gFront - gRear, pivotSpanX)
   // Lift the whole car when the rear anchor pushes down (pitch < 0): keeps
   // the rear overhang from slamming into the floor on steep descents.
@@ -2542,12 +2538,17 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const roadYAt = (z) => 2.1 * Math.sin(z * 0.021) + 1.05 * Math.sin(z * 0.047 + 1.7) + 0.45 * Math.sin(z * 0.11 + 0.6)
   const roadXAt = (z) => 5.0 * Math.sin(z * 0.0085 + 0.4) + 2.2 * Math.sin(z * 0.021 + 2.1)
   const camZ = speedPhase * 6.5
-  const carZ = camZ + 6.4 // closer (owner): rear looms bigger toward the screen
+  // --- Tracking: carZ is not fixed. When the road ahead dips (slope < 0),
+  // the car "accelerates" — dz grows, scale shrinks, it looks like it's
+  // pulling away. When the road rises toward the camera (slope > 0) — the
+  // car "brakes" — dz shrinks, scale grows, rear flares out.
+  const roadSlopeAhead = roadYAt(camZ + 6.4 + 8.0) - roadYAt(camZ + 6.4)
+  const carZ = camZ + 6.4 - roadSlopeAhead * 3.0
   const bendAhead = roadXAt(carZ + 16) - roadXAt(carZ) // road swinging right ahead opens free black area right (owner)
   const carLatOff = clamp(1.9 + bendAhead * 0.45, 0.8, 2.9) + lane * 0.3 // shift left/right with the free road zone
   const carXW = roadXAt(carZ) + carLatOff
   const FOCAL = H * 3.4
-  const camX = carXW + (VP.x - W * 0.26) * 6.4 / FOCAL // camera right-behind: car lands left-of-frame, rear protrudes
+  const camX = roadXAt(camZ) + (VP.x - W * 0.5) * 6.4 / FOCAL // camera rides road center, slightly left of frame
   const camY = roadYAt(carZ - 6) + 0.9 // camera rides terrain 6m behind the car: crests/dips pitch and bob the sprite (owner: ландшафт) // pitched camera: car ground lands in-frame (horizon stays at VP.y)
   const project = (X, Y, Z) => {
     const dz = Z - camZ
@@ -2798,7 +2799,15 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     quad(atP(zB, -roadHalfW), atP(zB, -roadHalfW + 0.18), atP(zA, -roadHalfW + 0.18), atP(zA, -roadHalfW), pal.accent)
     quad(atP(zB, roadHalfW - 0.18), atP(zB, roadHalfW), atP(zA, roadHalfW), atP(zA, roadHalfW - 0.18), pal.accent)
   }
-  drawDriveCar(ctx, pal, variant, carCxAdj, carBaseY, carW, tSec, heavePx, pitchPx, speedN, 0, groundAtX, el, carEdgeSeek)
+  // --- Car axles contact the road surface in world space (z-anchored),
+  //   so both pivots read true terrain height — no screen-x fallback,
+  //   no front-pivot fly-up, no vertical jitter from discrete search.
+  const wheelbase = 2.6
+  const gRearP = project(roadXAt(carZ) + carLatOff, roadYAt(carZ), carZ)
+  const gFrontP = project(roadXAt(carZ + wheelbase) + carLatOff, roadYAt(carZ + wheelbase), carZ + wheelbase)
+  const gRear = gRearP ? gRearP.y : baseY
+  const gFront = gFrontP ? gFrontP.y : baseY
+  drawDriveCar(ctx, pal, variant, carCxAdj, carBaseY, carW, tSec, heavePx, pitchPx, speedN, 0, groundAtX, el, carEdgeSeek, gRear, gFront)
   for (const t of tufts) if (t.afterCar) t.draw(true)
   // --- sparse echo dashes dissolving the right field (reference texture)
   for (let ey = 12; ey < H - 8; ey += 9) {
