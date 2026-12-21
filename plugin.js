@@ -2217,11 +2217,10 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   ))
   const rearEdgeDist = pivotEdgeDist(pivotRearX)
   const frontEdgeDist = pivotEdgeDist(pivotFrontX)
-  const driftLatEdge = driftLat
   // Independent pivots: front pulled to right edge stronger, rear chases
   // with weaker attraction — creates drift/stretch between axles.
   const seekT = clamp((frontEdgeSeek - rearEdgeSeek) / Math.max(1, carW * 0.8), 0, 1)
-  const lateralSeek = rearEdgeSeek + (frontEdgeSeek - rearEdgeSeek) * driftT * seekT
+  const lateralSeek = rearEdgeSeek + (frontEdgeSeek - rearEdgeSeek) * seekT
   // Store last pivot telemetry on the sprite for the road painter to read.
   spr.__pivot = { rearX: pivotRearX, frontX: pivotFrontX, rearY: gRear, frontY: gFront,
                   rearEdgeDist, frontEdgeDist, pitch, driftLat }
