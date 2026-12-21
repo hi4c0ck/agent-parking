@@ -2548,7 +2548,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const carLatOff = clamp(1.9 + bendAhead * 0.45, 0.8, 2.9) + lane * 0.3 // shift left/right with the free road zone
   const carXW = roadXAt(carZ) + carLatOff
   const FOCAL = H * 3.4
-  const camX = carXW + (VP.x - W * 0.26) * 6.4 / FOCAL // camera right-behind: car lands left-of-frame, rear protrudes
+  const camX = roadXAt(camZ) + (VP.x - W * 0.26) * 6.4 / FOCAL // camera rides road center; car sits right-of-frame via carLatOff + edgeSeek
   const camY = roadYAt(carZ - 6) + 0.9 // camera rides terrain 6m behind the car: crests/dips pitch and bob the sprite (owner: ландшафт) // pitched camera: car ground lands in-frame (horizon stays at VP.y)
   const project = (X, Y, Z) => {
     const dz = Z - camZ
@@ -2758,19 +2758,17 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const carCx = carGroundP ? carGroundP.x : W * (isNarrow ? 0.45 : 0.3)
   const roadPitchDeg = Math.atan((roadYAt(carZ + 3.2) - roadYAt(carZ - 3.2)) / 6.4) * (180 / Math.PI)
   const carBaseY = clamp(carGroundP ? carGroundP.y : H * 0.8, H * 0.55, H * 1.05) - heavePx * 0.12
-  // --- Edge seek: pull the whole car toward the nearest road edge, not just
-  //   the texture strips inside it. So the body rides close to the edge.
-  //   Also bump the car a little forward so the rear anchor never slams the
-  //   rear overhang into the floor when it presses down hard.
-  const carRoadHalf = Math.max(24, carW * 0.42)
-  const carPivotEdgeDist = (pivotX) => Math.max(0, Math.min(
-    pivotX - (carCx - carRoadHalf),
-    (carCx + carRoadHalf) - pivotX
-  ))
-  const carRearEdgeDist = carPivotEdgeDist(carCx - carW / 2 + 0.700 * carW)
-  const carFrontEdgeDist = carPivotEdgeDist(carCx - carW / 2 + 0.950 * carW)
-  const carEdgeSeek = (carFrontEdgeDist - carRearEdgeDist) * 0.4
-  const carCxAdj = carCx + carEdgeSeek * 0.5 + 12
+  // --- Edge seek: pull the whole car toward the right road edge on screen.
+  //   camX now rides the road center, so carLatOff + edgeSeek move the car
+  //   visibly left/right — the body rides close to the right edge without
+  //   crossing it.
+  const roadRightEdgeP = project(roadXAt(carZ) + roadHalfW, roadYAt(carZ), carZ)
+  const roadRightEdgeX = roadRightEdgeP ? roadRightEdgeP.x : carCx + carW / 2
+  const carRightScreenX = carCx + carW / 2
+  const gapToRightEdge = roadRightEdgeX - carRightScreenX
+  // Want a small gap (car sits slightly left of the road edge); close it smoothly.
+  const carEdgeSeek = clamp(gapToRightEdge - carW * 0.2, 0, carW * 0.8) * 0.5
+  const carCxAdj = carCx + carEdgeSeek + 12
   const groundAtX = (x) => {
     // Road surface SCREEN y at screen x: scan z around the car for the
     // lane point projecting to x (sprite screen space != world projection,
