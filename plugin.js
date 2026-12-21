@@ -2200,14 +2200,20 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   //   computed in world space (z-anchored) where project/roadYAt are in scope.
   //   No screen-x fallback, no front-pivot fly-up, no vertical jitter.
   const pitch = Math.atan2(gFront - gRear, pivotSpanX)
+  // Clamp axle pitch so road curves/slopes don't shear car strips into each other.
+  const pitchClamped = clamp(pitch, -0.25, 0.25)
   // Lift the whole car when the rear anchor pushes down (pitch < 0): keeps
   // the rear overhang from slamming into the floor on steep descents.
   const yLift = pitch < 0 ? Math.abs(pitch) * 50 : 0
   // --- Drift: front pivot can slide laterally relative to rear pivot,
   // independent of forward motion — two pivots run on independent purposes.
+  // Drift is smoothed over time so strips don't jitter/cross each other.
   const driftPh = el * 0.9
   const driftAngle = Math.sin(driftPh) * 0.14 + Math.sin(driftPh * 2.1 + 1) * 0.06
-  const driftLat = Math.tan(driftAngle) * pivotSpanX * 0.55
+  const rawDriftLat = Math.tan(driftAngle) * pivotSpanX * 0.55
+  drawDriveCar.driftLatSmooth = drawDriveCar.driftLatSmooth ?? 0
+  drawDriveCar.driftLatSmooth += (rawDriftLat - drawDriveCar.driftLatSmooth) * 0.15
+  const driftLat = drawDriveCar.driftLatSmooth
   // --- Distance from each pivot to the nearest road edge (for telemetry only;
   //   the whole-car edge pull is computed in drawDrive and passed as edgeSeek).
   const roadHalfScreen = Math.max(24, carW * 0.42)
@@ -2229,7 +2235,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   // Vertical stretch/collapse of the rear overhang + spoiler, aligned to physics:
   // going up hill (pitch > 0) stretches the rear down; pushing down (pitch < 0)
   // collapses the massive spoiler part toward the road.
-  const rearStretch = pitch > 0 ? (1 + Math.abs(pitch) * 3.0) : (1 - Math.abs(pitch) * 0.6)
+  const rearStretch = pitchClamped > 0 ? (1 + Math.abs(pitchClamped) * 3.0) : (1 - Math.abs(pitchClamped) * 0.6)
   const destH = carH
   const springDyAt = (u) => {
     let dy = (bumpPx * (0.3 + 0.7 * (1 - u) * (1 - u)) - pitchPx * (u - 0.4)) * 0.0 // rigid matrix: no strip shear
@@ -2562,15 +2568,15 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const camX = carXW + (VP.x - W * 0.26) * 6.4 / FOCAL // camera follows car laterally; car pinned left (~26% width), road flows left-to-right; no per-frame FOV jumps because camX moves in sync with carXW
   // Predictive camera elevation: if the road rises ahead (descent coming for
   // the car), lift the camera BEFORE reaching the crest so the road surface
-  // never blocks the view / camera never dips under the landscape. Smooth
-  // inertial return to the normal follow height once the crest is passed.
+  // never blocks the view / camera never dips under the landscape.
+  // Lifting the camera = looking up = decrease camY (screenY = VP.y - (Y-camY)*s).
   drawDrive.camYSmooth = drawDrive.camYSmooth ?? (roadYAt(carZ - 6) + 0.9)
   const roadAheadPeak = Math.max(
-    roadYAt(carZ + 4), roadYAt(carZ + 8), roadYAt(carZ + 12), roadYAt(carZ + 16)
+    roadYAt(carZ + 4), roadYAt(carZ + 8), roadYAt(carZ + 12), roadYAt(carZ + 16), roadYAt(carZ + 20)
   )
   const roadRiseAhead = roadAheadPeak - roadYAt(carZ)
-  const camYLift = roadRiseAhead > 0.15 ? roadRiseAhead * 0.6 : 0
-  const camYTarget = roadYAt(carZ - 6) + 0.9 + camYLift
+  const camYLift = roadRiseAhead > 0.08 ? roadRiseAhead * 1.6 : 0
+  const camYTarget = roadYAt(carZ - 6) + 0.9 - camYLift
   drawDrive.camYSmooth += (camYTarget - drawDrive.camYSmooth) * 0.10
   const camY = drawDrive.camYSmooth
   const project = (X, Y, Z) => {
