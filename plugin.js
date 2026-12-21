@@ -1207,18 +1207,23 @@ function drawColumn(ctx, slot, x, y, tNow, theme, colH, alphaMul) {
   return { x: x - 3, y: y - ISO - 2, w: FW + ISO + 16, h: colH + ISO + 6 }
 }
 
-function drawButton(ctx, x, y, w, label, theme, active) {
+function drawButton(ctx, x, y, w, label, theme, active, hovered) {
   const h = 18
   ctx.save()
   if (active) {
+    // Pressed: solid fill, contrasting text, bordered
     ctx.fillStyle = theme.sec
     ctx.fillRect(x + 0.5, y + 0.5, w - 1, h - 1)
-    ctx.fillStyle = theme.asphalt
-  } else {
     ctx.strokeStyle = theme.stroke
     ctx.lineWidth = 1
     ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1)
-    ctx.fillStyle = theme.sec
+    ctx.fillStyle = theme.asphalt
+  } else {
+    // Unpressed: outline only, transparent fill; hover lightens the stroke
+    ctx.strokeStyle = hovered ? theme.accent : theme.stroke
+    ctx.lineWidth = hovered ? 2 : 1
+    ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1)
+    ctx.fillStyle = hovered ? theme.accent : theme.sec
   }
   ctx.font = '8px ' + theme.mono
   ctx.textAlign = 'center'
@@ -1558,22 +1563,22 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
   const fleet = gwInfo && gwInfo.fleet
   if (fleet && fleet.gates && fleet.gates.total > 0) chip('GATE', fleet.gates.up + '/' + fleet.gates.total)
   if (fleet && fleet.blockedCron > 0) chip('CRON', '\u2715' + fleet.blockedCron)
-  const btnIdle = drawButton(ctx, W - PAD - 104, 4, 104, 'PARK IDLE >24H', theme)
-  const btnAdd = drawButton(ctx, W - PAD - 104 - 56, 4, 50, '+ CUR', theme)
+  const btnIdle = drawButton(ctx, W - PAD - 104, 4, 104, 'PARK IDLE >24H', theme, false, hoverBtn === 'parkIdle')
+  const btnAdd = drawButton(ctx, W - PAD - 104 - 56, 4, 50, '+ CUR', theme, false, hoverBtn === 'addCur')
   // ZOO button: suspends ambient critters. Filled = on, outline = off.
   const zooOn = !!(zoo && zoo.on)
   const btnZooW = 44
-  const btnZoo = drawButton(ctx, W - PAD - 104 - 56 - 6 - btnZooW, 4, btnZooW, 'ZOO', theme, zooOn)
+  const btnZoo = drawButton(ctx, W - PAD - 104 - 56 - 6 - btnZooW, 4, btnZooW, 'ZOO', theme, zooOn, hoverBtn === 'zoo')
   // FX button: hides profile discs/orbs/icons + fuel columns. Filled = effects on.
   const btnFxW = 40
-  const btnFx = drawButton(ctx, W - PAD - 104 - 56 - 6 - btnZooW - 6 - btnFxW, 4, btnFxW, 'FX', theme, effectsOn)
+  const btnFx = drawButton(ctx, W - PAD - 104 - 56 - 6 - btnZooW - 6 - btnFxW, 4, btnFxW, 'FX', theme, effectsOn, hoverBtn === 'fx')
   // DRIVE button: pixel spoiler-car glyph; the dot at its left is a radio
   // toggle for the drive palette source — filled dark-goldenrod yellow by
   // default (art-deco gold palette on), profile paint when toggled off.
   const driveUiX = driveUi || { palette: 'gold', profileId: 'default' }
   const driveBtnW = 76
   const driveBtnX = W - PAD - 104 - 56 - 6 - btnZooW - 6 - btnFxW - 6 - driveBtnW
-  const btnDrive = drawButton(ctx, driveBtnX, 4, driveBtnW, '', theme)
+  const btnDrive = drawButton(ctx, driveBtnX, 4, driveBtnW, '', theme, false, hoverBtn === 'drive')
   const radioRect = { x: driveBtnX + 2, y: 4.5, w: 16, h: 17 }
   const radioCx = driveBtnX + 10
   const radioCy = 13
@@ -3136,10 +3141,17 @@ function ParkingPane() {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
       ctx.clearRect(0, 0, W, H)
       hoverRef.current = null
-      if (popupRef.current && hits.popup && mouseRef.current) {
+      if (mouseRef.current) {
         const m = mouseRef.current
-        for (const b of hits.popup.btns) {
-          if (m.x >= b.x && m.x <= b.x + b.w && m.y >= b.y && m.y <= b.y + b.h) hoverRef.current = b.id
+        if (popupRef.current && hits.popup) {
+          for (const b of hits.popup.btns) {
+            if (m.x >= b.x && m.x <= b.x + b.w && m.y >= b.y && m.y <= b.y + b.h) { hoverRef.current = b.id; break }
+          }
+        }
+        if (!hoverRef.current && hits.buttons) {
+          for (const b of hits.buttons) {
+            if (m.x >= b.rect.x && m.x <= b.rect.x + b.rect.w && m.y >= b.rect.y && m.y <= b.rect.y + b.h) { hoverRef.current = b.id; break }
+          }
         }
       }
       // park event: a visible age plate whose slot just parked
