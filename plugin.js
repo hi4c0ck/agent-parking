@@ -2547,21 +2547,12 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const roadYAt = (z) => 2.1 * Math.sin(z * 0.021) + 1.05 * Math.sin(z * 0.047 + 1.7) + 0.45 * Math.sin(z * 0.11 + 0.6)
   const roadXAt = (z) => 5.0 * Math.sin(z * 0.0085 + 0.4) + 2.2 * Math.sin(z * 0.021 + 2.1)
   const camZ = speedPhase * 6.5
-  // --- Tracking: carZ reacts to road slope ahead. Look 16m ahead (not 8),
-  //   stronger multiplier — when the road dips ahead the car visibly speeds
-  //   up (dz grows, scale shrinks), when it rises the car brakes (dz shrinks,
-  //   scale grows, rear flares). Baseline stays fast.
+  // carZ follows camZ smoothly (baseline fast drive). No instantaneous
+  // slope response — roadSlopeAhead oscillates on the wavy centreline and
+  // made the car lurch back/forth every frame. Inertia is preserved by
+  // camZ = speedPhase * 6.5 which is the integral of speedN.
   const carZBase = camZ + 6.4
-  const roadSlopeAhead = roadYAt(carZBase + 16.0) - roadYAt(carZBase)
-  // Inertia: smooth accel/brake — only react to strong slope changes,
-  // smooth deadzone (no hard on/off switch that jerks carZ near the threshold),
-  // keep baseline fast drive, avoid jerky phase switching.
-  drawDrive.carZSmooth = drawDrive.carZSmooth ?? carZBase
-  const slopeDeadzone = clamp(Math.abs(roadSlopeAhead) - 0.05, 0, 0.30)
-  const targetOffset = Math.sign(roadSlopeAhead) * slopeDeadzone * 5.0
-  const carZTarget = carZBase - targetOffset
-  drawDrive.carZSmooth += (carZTarget - drawDrive.carZSmooth) * 0.08
-  const carZ = drawDrive.carZSmooth
+  const carZ = carZBase
   const bendAhead = roadXAt(carZ + 16) - roadXAt(carZ) // road swinging right ahead opens free black area right (owner)
   const carLatOff = clamp(1.9 + bendAhead * 0.45, 0.8, 2.9) + lane * 0.3 // shift left/right with the free road zone
   const carXW = roadXAt(carZ) + carLatOff
