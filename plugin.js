@@ -3102,11 +3102,28 @@ function ParkingPane() {
           driveRef.current.enteredAt = performance.now()
           popupRef.current = null
         } else if (b.id === 'zoo') {
-          parkLog('CLICK: zoo -> toggleZoo()')
-          toggleZoo()
+          parkLog('CLICK: zoo -> toggleZoo() ENTER')
+          try {
+            const z = crittersRef.current
+            const was = z.on
+            z.on = !z.on
+            if (!z.on) z.active = null
+            else z.spawnIn = 0.5
+            try { ctx_storage_set_key(ZOO_STORAGE_KEY, z.on) } catch (e) { parkErr('zoo storage set threw:', e && e.stack ? e.stack : String(e)) }
+            parkLog('ZOO toggle was=', was, 'now=', z.on)
+            host.notify({ kind: 'info', message: `parking: zoo ${z.on ? 'on — critters strolling' : 'off — lot cleared'}` })
+          } catch (e) { parkErr('toggleZoo THREW:', e && e.stack ? e.stack : String(e)) }
+          parkLog('CLICK: zoo -> toggleZoo() EXIT zoo.on=', crittersRef.current && crittersRef.current.on)
         } else if (b.id === 'fx') {
-          parkLog('CLICK: fx -> toggleEffects()')
-          toggleEffects()
+          parkLog('CLICK: fx -> toggleEffects() ENTER')
+          try {
+            const was = effectsRef.current.on
+            effectsRef.current.on = !effectsRef.current.on
+            try { ctx_storage_set_key(EFFECTS_STORAGE_KEY, effectsRef.current.on) } catch (e) { parkErr('fx storage set threw:', e && e.stack ? e.stack : String(e)) }
+            parkLog('FX toggle was=', was, 'now=', effectsRef.current.on)
+            host.notify({ kind: 'info', message: `parking: effects ${effectsRef.current.on ? 'on' : 'off'}` })
+          } catch (e) { parkErr('toggleEffects THREW:', e && e.stack ? e.stack : String(e)) }
+          parkLog('CLICK: fx -> toggleEffects() EXIT effects.on=', effectsRef.current && effectsRef.current.on)
         } else if (b.id === 'parkIdle') {
           parkLog('CLICK: parkIdle')
           parkIdle()
@@ -3117,7 +3134,7 @@ function ParkingPane() {
         return
       }
     }
-    if (!buttonHit) parkLog('CLICK: no button/car/col/popup hit at', x, y)
+    if (!buttonHit) parkLog('CLICK: no button/car/col/popup hit at', x, y, '| buttons=', hits.buttons.map((b) => b.id + '@' + b.rect.x + ',' + b.rect.y + '+' + b.rect.w + 'x' + b.rect.h).join(' '))
     } catch (e) {
       parkErr('CLICK THREW:', e && e.stack ? e.stack : String(e))
     }
