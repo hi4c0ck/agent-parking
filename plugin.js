@@ -18,13 +18,29 @@
  * gateway RSS come from the Python backend (ctx.rest ->
  * /api/plugins/agent-parking/status, polled every 15s); park/wake call
  * the native `hermes -p <profile> gateway stop/start` through it and
- * only animate on a verified ok. In multiplex mode parking frees no
- * measurable RAM (shared process; measured 809->817MB WS across a
- * park/wake round-trip) — it takes that profile's bots+cron offline.
- * Per-profile MB is shown only for standalone profiles (own process).
- * Without the backend (ctx.rest missing / not in plugins.enabled),
- * toggles refuse honestly instead of animating a fake park.
- */
+  * only animate on a verified ok. In multiplex mode parking frees no
+  * measurable RAM (shared process; measured 809->817MB WS across a
+  * park/wake round-trip) — it takes that profile's bots+cron offline.
+  * Per-profile MB is shown only for standalone profiles (own process).
+  * Without the backend (ctx.rest missing / not in plugins.enabled),
+  * toggles refuse honestly instead of animating a fake park.
+  */
+
+ // ---- debug: surfaced to browser console so the user can see where a click dies ----
+ const PARK_LOG = true
+ function parkLog(...args) { if (PARK_LOG && typeof console !== 'undefined') console.log('[agent-parking]', ...args) }
+ function parkErr(...args) { if (typeof console !== 'undefined') console.error('[agent-parking]', ...args) }
+
+ // global catcher: any unhandled exception in the plugin lands here
+ if (typeof window !== 'undefined' && !window.__parkErrorLogged) {
+   window.__parkErrorLogged = true
+   window.addEventListener('error', (ev) => {
+     parkErr('UNHANDLED ERROR:', ev.message, 'at', ev.filename, ':', ev.lineno, ':', ev.colno)
+   })
+   window.addEventListener('unhandledrejection', (ev) => {
+     parkErr('UNHANDLED REJECTION:', ev.reason && ev.reason ? String(ev.reason) : ev.reason)
+   })
+ }
 
 import { useEffect, useRef, useState } from 'react'
 import { haptic, host, useValue } from '@hermes/plugin-sdk'
@@ -3009,11 +3025,14 @@ function ParkingPane() {
   }
 
   const handleClick = (x, y) => {
+    parkLog('CLICK x=', x, 'y=', y)
+    try {
     const hits = hitRef.current
-    if (!hits) return
+    if (!hits) { parkLog('CLICK: no hits') ; return }
     const inRect = (r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h
     // drive mode: the only live chrome is the exit arrow (top-right)
     if (driveRef.current.active) {
+      parkLog('CLICK: drive mode active')
       if (hits.driveExit && inRect(hits.driveExit)) {
         haptic('tap')
         driveRef.current.active = false
@@ -3022,6 +3041,7 @@ function ParkingPane() {
     }
     // popup open: panel clicks act (or swallow), outside click closes it
     if (popupRef.current) {
+      parkLog('CLICK: popup open')
       popupRef.current = null
       if (hits.popup && inRect(hits.popup)) {
         const btn = hits.popup.btns.find((b) => inRect(b))
@@ -3052,8 +3072,11 @@ function ParkingPane() {
         return
       }
     }
+    let buttonHit = false
     for (const b of hits.buttons) {
       if (inRect(b.rect)) {
+        buttonHit = true
+        parkLog('CLICK: button id=', b.id, 'rect=', JSON.stringify(b.rect))
         haptic('tap')
         if (b.id === 'drivePalette') {
           setDrivePalette((prev) => (prev === 'gold' ? 'profile' : 'gold'))
@@ -3062,15 +3085,29 @@ function ParkingPane() {
             message: driveRef.current.palette === 'gold' ? 'parking: drive palette = profile paint' : 'parking: drive palette = art-deco gold',
           })
         } else if (b.id === 'drive') {
+          parkLog('CLICK: drive -> active=true')
           driveRef.current.active = true
           driveRef.current.enteredAt = performance.now()
           popupRef.current = null
-        } else if (b.id === 'zoo') toggleZoo()
-        else if (b.id === 'fx') toggleEffects()
-        else if (b.id === 'parkIdle') parkIdle()
-        else if (b.id === 'addCur') addCurrent()
+        } else if (b.id === 'zoo') {
+          parkLog('CLICK: zoo -> toggleZoo()')
+          toggleZoo()
+        } else if (b.id === 'fx') {
+          parkLog('CLICK: fx -> toggleEffects()')
+          toggleEffects()
+        } else if (b.id === 'parkIdle') {
+          parkLog('CLICK: parkIdle')
+          parkIdle()
+        } else if (b.id === 'addCur') {
+          parkLog('CLICK: addCur')
+          addCurrent()
+        }
         return
       }
+    }
+    if (!buttonHit) parkLog('CLICK: no button/car/col/popup hit at', x, y)
+    } catch (e) {
+      parkErr('CLICK THREW:', e && e.stack ? e.stack : String(e))
     }
   }
 
@@ -3211,16 +3248,20 @@ function ParkingPane() {
 
     const toggleZoo = () => {
       const z = crittersRef.current
+      const was = z.on
       z.on = !z.on
       if (!z.on) z.active = null
       else z.spawnIn = 0.5
-      try { ctx_storage_set_key(ZOO_STORAGE_KEY, z.on) } catch (e) { /* in-memory only */ }
+      try { ctx_storage_set_key(ZOO_STORAGE_KEY, z.on) } catch (e) { parkErr('zoo storage set threw:', e && e.stack ? e.stack : String(e)) }
+      parkLog('ZOO toggle was=', was, 'now=', z.on)
       host.notify({ kind: 'info', message: `parking: zoo ${z.on ? 'on — critters strolling' : 'off — lot cleared'}` })
     }
 
     const toggleEffects = () => {
+      const was = effectsRef.current.on
       effectsRef.current.on = !effectsRef.current.on
-      try { ctx_storage_set_key(EFFECTS_STORAGE_KEY, effectsRef.current.on) } catch (e) { /* in-memory only */ }
+      try { ctx_storage_set_key(EFFECTS_STORAGE_KEY, effectsRef.current.on) } catch (e) { parkErr('fx storage set threw:', e && e.stack ? e.stack : String(e)) }
+      parkLog('FX toggle was=', was, 'now=', effectsRef.current.on)
       host.notify({ kind: 'info', message: `parking: effects ${effectsRef.current.on ? 'on' : 'off'}` })
     }
 
