@@ -630,26 +630,28 @@ function drawSign(ctx, severity, cx, cy, s) {
 
 // (the 7x7 power glyph was removed with the lighting pass: gateway
 // state now shows as the bay light — hot / dim / blinking / out)
-// Bay lighting (dark theme only): two mini-bulbs on the bay's aisle-side
-// edge, source low at bumper level — cones fall into the spot and light
-// everything in them. Ground pass (under the car): warm cone pools + bulb
-// pixels/halos. Car pass (over the car): underglow + rear rim on the
-// bumper side. `level` drives everything: 0 = out (gateway down), ~0.32
-// dim uniform when no car (the painted bay name stays readable), 1 hot
-// directional with a car, and an oscillating level while a park/wake is
-// in flight — the light under that exact bay is the blink indicator.
+// Bay lighting (dark theme only): two mini-bulbs on the bay's BACK edge
+// (the far wall the nose points at), source low at bumper level — cones
+// fall forward into the spot and light everything in them. Ground pass
+// (under the car): warm cone pools + bulb pixels/halos. Car pass (over the
+// car): underglow + rim on the nose side. `level` drives everything:
+// 0 = out (gateway down), ~0.32 dim uniform when no car (the painted bay
+// name stays readable), 1 hot directional with a car, and an oscillating
+// level while a park/wake is in flight — the light under that exact bay is
+// the blink indicator.
 function drawBayLight(ctx, b, phase, theme) {
   if (!theme.wet || b.level <= 0 || (phase === 'car' && !b.hasCar)) return
   const warm = b.hasCar ? '255,214,150' : '206,217,233'
   const lvl = b.level
-  const by = b.topRow ? b.y + b.rowH - 4 : b.y + 4
+  // back edge of the bay: top row => top, bottom row => bottom
+  const by = b.topRow ? b.y + 4 : b.y + b.rowH - 4
   const bxs = [b.x + b.bayW * 0.24, b.x + b.bayW * 0.76]
   ctx.save()
   ctx.globalCompositeOperation = 'lighter'
   if (phase === 'ground') {
     for (const bx of bxs) {
       // cone: radial gradient with an off-center (into the bay) focus
-      const fy = by + (b.topRow ? -1 : 1) * b.rowH * 0.55
+      const fy = by + (b.topRow ? 1 : -1) * b.rowH * 0.55
       const g = ctx.createRadialGradient(bx, by, 1, bx, fy, b.rowH * 0.66)
       const a = (b.hasCar ? 0.09 : 0.05) * lvl
       g.addColorStop(0, 'rgba(' + warm + ',' + (a + 0.05 * lvl).toFixed(3) + ')')
@@ -667,14 +669,14 @@ function drawBayLight(ctx, b, phase, theme) {
       ctx.fillRect(bx - 1.5, by - 1, 3, 2)
     }
   } else {
-    // underglow (bumper-side edge of the car) + rear rim highlight
-    const uy = b.topRow ? b.carCy + b.carLen * 0.5 + 2 : b.carCy - b.carLen * 0.5 - 2
+    // nose-side underglow + rim (the light source is the back edge)
+    const uy = b.topRow ? b.carCy - b.carLen * 0.5 - 2 : b.carCy + b.carLen * 0.5 + 2
     const u = ctx.createRadialGradient(b.carCx, uy, 1, b.carCx, uy, b.carWv * 0.72)
     u.addColorStop(0, 'rgba(255,214,150,' + (0.13 * lvl).toFixed(3) + ')')
     u.addColorStop(1, 'rgba(255,214,150,0)')
     ctx.fillStyle = u
     ctx.fillRect(b.carCx - b.carWv * 0.72, uy - 8, b.carWv * 1.44, 16)
-    const ry = b.topRow ? b.carCy + b.carLen * 0.5 - 2 : b.carCy - b.carLen * 0.5
+    const ry = b.topRow ? b.carCy - b.carLen * 0.5 : b.carCy + b.carLen * 0.5
     ctx.fillStyle = 'rgba(255,214,150,' + (0.5 * lvl).toFixed(3) + ')'
     ctx.fillRect(b.carCx - b.carWv * 0.42, ry, b.carWv * 0.84, 2)
   }
@@ -1693,19 +1695,21 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
     } else if (anim && anim.pending) {
       pose.visible = anim.phase !== 'arriving'
     }
-    // bay lighting, ground pass: cones from the aisle-edge bulbs + bulb
-    // pixels, under the car (dark theme only; the light is the blink)
+    // bay lighting, ground pass: cones from the back-edge bulbs (the far
+    // wall the nose points at) + bulb pixels, under the car (dark theme
+    // only; the light under that exact bay is the park/wake blink)
     const hasCar = pose.visible
     let lvl
     if ((backendDown || slot.health === 'down') && !anim) lvl = 0
     else if (pending) lvl = 0.2 + 0.8 * (0.5 + 0.5 * Math.sin(tNow / 180))
     else lvl = hasCar ? 1 : 0.32
-    const bayLight = { x, y, bayW, rowH, topRow, carCx, carWv, carLen, hasCar, level: lvl }
+    const bayLight = { x, y, bayW, rowH, topRow, carCx, carCy, carWv, carLen, hasCar, level: lvl }
     if (theme.wet && !slot.placeholder) drawBayLight(ctx, bayLight, 'ground', theme)
     if (pose.visible) {
       drawCar(ctx, slot, pose.x, pose.y, pose.rot, 1, mono, carScale)
     }
-    // car lighting pass: underglow + rear rim on the bumper side
+    // car lighting pass: nose-side underglow + rim (the light source is
+    // the back edge, so the highlight rides on the far side of the car)
     if (theme.wet && !slot.placeholder) drawBayLight(ctx, bayLight, 'car', theme)
     // road-sign health marker (down backend / degraded profile)
     if (!slot.placeholder) {

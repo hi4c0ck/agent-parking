@@ -77,8 +77,20 @@ if (_mb) {
     render()
   })
 }
-render()
+try {
+  render()
+} catch (e) {
+  document.title = 'RENDER_ERR ' + e.message
+  const d = document.createElement('div')
+  d.textContent = 'RENDER_ERR: ' + e.message + ' @ ' + (e.stack || '').split(String.fromCharCode(10)).slice(0, 3).join(' | ')
+  d.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:99;background:#e5484d;color:#fff;font:12px monospace;padding:6px;white-space:pre-wrap'
+  document.body.appendChild(d)
+}
 setTimeout(render, 1800)
+// debug: re-run one frame and surface any exception (console / title)
+window.__rerender = () => {
+  try { render(); return 'OK' } catch (e) { document.title = 'RENDER_ERR ' + e.message; return 'ERR: ' + e.message + String.fromCharCode(10) + e.stack }
+}
 """
 
 
