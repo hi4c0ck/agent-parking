@@ -2308,17 +2308,44 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     dy *= 0.12 + 0.88 * wheelMask(u)
     return Math.round(dy)
   }
-  // For external (smooth) images, draw as a single piece to avoid strip seams/distortion.
-  // For ASCII sprites, keep the strip-based drift effect.
+  // For external (smooth) images: draw rear overhang with strips (for physics)
+  // but draw the front body as a single piece to avoid strip seams/distortion.
   if (spr.__smooth) {
-    const cv = (rearW.vBot + frontW.vBot) * 0.5
-    const gy = (gRear + gFront) * 0.5
-    const driftX = (rearEdgeSeek + frontEdgeSeek) * 0.5 + driftLat * 0.5
-    ctx.drawImage(spr, 0, 0, spr.width, spr.height,
-      Math.round(left + driftX),
-      Math.round(gy - cv * carH + 7 - yLift),
-      Math.ceil(carWn),
-      carH)
+    const splitU = rearW.u + 0.17  // rear overhang boundary
+    const splitSx = Math.round(splitU * spr.width)
+    // Rear overhang: strips (for rearStretch + pitch physics)
+    for (let sx = 0; sx < splitSx; sx += strip) {
+      const stw = Math.min(strip, splitSx - sx)
+      const u = (sx + stw / 2) / spr.width
+      const cA = { cv: rearW.vBot + (frontW.vBot - rearW.vBot) * clamp((u - rearW.u) / Math.max(0.05, frontW.u - rearW.u), -0.25, 1.25),
+                   gy: gRear + (gFront - gRear) * clamp((u - rearW.u) / Math.max(0.05, frontW.u - rearW.u), -0.25, 1.25) }
+      const cv = cA.cv, gy = cA.gy
+      const dy = springDyAt(u)
+      const driftT = clamp((u - rearW.u) / Math.max(0.05, frontW.u - rearW.u), 0, 1)
+      const stripSeek = rearEdgeSeek + (frontEdgeSeek - rearEdgeSeek) * driftT
+      const driftX = stripSeek + driftLat * driftT
+      let dh = destH * rearStretch
+      const drawY = gy + dy - cv * dh + 7 + 11 * clamp((rearW.u - u) / Math.max(0.05, rearW.u), 0, 1) - yLift
+      ctx.drawImage(spr, sx, 0, stw, spr.height,
+        Math.round(left + sx * scale + driftX),
+        Math.round(drawY),
+        Math.ceil(stw * scale) + 1,
+        dh)
+    }
+    // Front body: single piece (no strip seams)
+    const frontSx = splitSx
+    const frontStw = spr.width - frontSx
+    const frontU = (frontSx + frontStw / 2) / spr.width
+    const frontCv = rearW.vBot + (frontW.vBot - rearW.vBot) * clamp((frontU - rearW.u) / Math.max(0.05, frontW.u - rearW.u), -0.25, 1.25)
+    const frontGy = gRear + (gFront - gRear) * clamp((frontU - rearW.u) / Math.max(0.05, frontW.u - rearW.u), -0.25, 1.25)
+    const frontDriftT = clamp((frontU - rearW.u) / Math.max(0.05, frontW.u - rearW.u), 0, 1)
+    const frontDriftX = rearEdgeSeek + (frontEdgeSeek - rearEdgeSeek) * frontDriftT + driftLat * frontDriftT
+    const frontDrawY = frontGy - frontCv * destH + 7 - yLift
+    ctx.drawImage(spr, frontSx, 0, frontStw, spr.height,
+      Math.round(left + frontSx * scale + frontDriftX),
+      Math.round(frontDrawY),
+      Math.ceil(frontStw * scale) + 1,
+      destH)
     ctx.restore()
     return carH
   }
