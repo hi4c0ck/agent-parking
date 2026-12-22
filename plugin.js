@@ -2822,7 +2822,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const prevAdj = drawDriveCar._carCxAdjSmooth ?? carCxAdj
     carCxAdj = prevAdj + (carCxAdj - prevAdj) * 0.4
     drawDriveCar._carCxAdjSmooth = carCxAdj
-    carCxAdj = clamp(carCxAdj, Math.max(roadLeftEdgeX + carMargin, roadRightEdgeX - carW * 0.55), roadRightEdgeX - carMargin)
+    carCxAdj = clamp(carCxAdj, Math.max(roadLeftEdgeX + carMargin, W * 0.5), roadRightEdgeX - carMargin)
 
     // ---- Ground contact at axles (world-space, z-anchored).
     const wheelbase = 2.6
