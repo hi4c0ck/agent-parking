@@ -2794,7 +2794,9 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const carGroundP = project(carXW, roadYAt(carZ), carZ)
     const carScale = carGroundP ? carGroundP.s : FOCAL / 6.4
     const isNarrow = W < 600
-    const carW = clamp(3.0 * carScale * 1.06, isNarrow ? W * 0.65 : 260, W * 0.92)
+    const distFromCenter = Math.abs(carLatOff) / roadHalfW  // 0 at center, 1 at edge
+    const narrowFactor = 1.0 - distFromCenter * 0.35  // scale down up to 35% at edge
+    const carW = clamp(3.0 * carScale * 1.06 * narrowFactor, isNarrow ? W * 0.65 : 260, W * 0.92)
     const carCx = carGroundP ? carGroundP.x : W * (isNarrow ? 0.45 : 0.3)
     const roadPitchDeg = Math.atan((roadYAt(carZ + 3.2) - roadYAt(carZ - 3.2)) / 6.4) * (180 / Math.PI)
     const carBaseY = clamp(carGroundP ? carGroundP.y : H * 0.8, H * 0.55, H * 1.05) - heavePx * 0.12
