@@ -2269,7 +2269,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   // (horizontal, for drift/steering). Rear pivot stays at 0.700.
   const pivotRearX = left + rearW.u * carWn
   const pivotFrontX = left + frontW.u * carWn
-  const pivotSpanX = Math.max(1, pivotFrontX - pivotRearX)
+  const pivotSpanX = Math.max(1, Math.abs(pivotFrontX - pivotRearX))
   // --- Vertical road-contact: gRear/gFront are passed from drawDrive,
   //   computed in world space (z-anchored) where project/roadYAt are in scope.
   //   No screen-x fallback, no front-pivot fly-up, no vertical jitter.
