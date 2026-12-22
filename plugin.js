@@ -2308,6 +2308,20 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     dy *= 0.12 + 0.88 * wheelMask(u)
     return Math.round(dy)
   }
+  // For external (smooth) images, draw as a single piece to avoid strip seams/distortion.
+  // For ASCII sprites, keep the strip-based drift effect.
+  if (spr.__smooth) {
+    const cv = (rearW.vBot + frontW.vBot) * 0.5
+    const gy = (gRear + gFront) * 0.5
+    const driftX = (rearEdgeSeek + frontEdgeSeek) * 0.5 + driftLat * 0.5
+    ctx.drawImage(spr, 0, 0, spr.width, spr.height,
+      Math.round(left + driftX),
+      Math.round(gy - cv * carH + 7 - yLift),
+      Math.ceil(carWn),
+      carH)
+    ctx.restore()
+    return carH
+  }
   const contactAt = (u) => {
     const t = clamp((u - rearW.u) / Math.max(0.05, frontW.u - rearW.u), -0.25, 1.25)
     return { cv: rearW.vBot + (frontW.vBot - rearW.vBot) * t,
