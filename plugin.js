@@ -2308,9 +2308,10 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     dy *= 0.12 + 0.88 * wheelMask(u)
     return Math.round(dy)
   }
-  // For external (smooth) images: draw rear overhang with strips (for physics)
-  // but draw the front body as a single piece to avoid strip seams/distortion.
-  if (spr.__smooth) {
+  // External (smooth) images: draw as strips like ASCII but with smoothing
+  // enabled, so rear physics (stretch/pitch) work AND front has no seams.
+  // (Previous hybrid single-piece approach created a visible cut at boundary.)
+  if (false) {
     const splitU = rearW.u  // rear wheel boundary (not +0.17 which cuts too much)
     const splitSx = Math.round(splitU * spr.width)
     // Rear overhang: strips (for rearStretch + pitch physics)
