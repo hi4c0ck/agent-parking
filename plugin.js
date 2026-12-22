@@ -2328,12 +2328,15 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     try { debugOn = localStorage.getItem('ap_drive_debug') === '1' } catch (e) {}
     const span = F.u - R.u
     const srcScale = carWn / spr.width
+    // Constant contact vertical (the tire line stays rigid — no body flip).
+    // Only the road height (gy) interpolates by depth, so the car follows the
+    // road up/down while its shape is preserved.
+    const cv = R.vBot
     const STEP = 6
     for (let sx = 0; sx < spr.width; sx += STEP) {
       const stw = Math.min(STEP, spr.width - sx)
       const u = (sx + stw / 2) / spr.width
       const t = clamp((u - R.u) / span, 0, 1)
-      const cv = R.vBot + (F.vBot - R.vBot) * t
       const gy = gRear + (gFront - gRear) * t
       const dx = left + sx * srcScale
       const dy = gy - cv * carH
