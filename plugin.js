@@ -2171,8 +2171,8 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
   // Wheel contact points for the external car image (approx; adjust u/vBot if needed).
   // Both wheels near the bottom of the sprite (vBot ~0.95) so front isn't lifted.
   const DRIVE_CAR_WHEELS_EXT = [
-    { u: 0.589, vBot: 0.90 },   // rear wheel (right-center in image, auto-detected)
-    { u: 0.201, vBot: 0.90 },   // front wheel (left in image, auto-detected)
+    { u: 0.589, vBot: 0.93 },   // rear wheel contact (auto-detected, bottom of wheel)
+    { u: 0.201, vBot: 0.93 },   // front wheel contact (auto-detected, bottom of wheel)
   ]
 
   // Cache for the built sprite (avoid rebuilding every frame - memory leak fix)
@@ -2332,13 +2332,19 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
       -rearW.vBot * carH + 7 - yLift,
       Math.ceil(carWn), carH)
     ctx.restore()
-    // Debug: wheel contact points (screen space)
+    // Debug: show where wheels ARE in the image vs where road says they should be
     ctx.fillStyle = '#00ff00'; ctx.beginPath(); ctx.arc(pivotX, gRear, 6, 0, Math.PI*2); ctx.fill()
     ctx.fillStyle = '#ff0000'; ctx.beginPath(); ctx.arc(left + frontW.u * carWn, gFront, 6, 0, Math.PI*2); ctx.fill()
     ctx.fillStyle = '#fff'; ctx.font = '10px monospace'
-    ctx.fillText('rear wheel', pivotX + 8, gRear - 4)
-    ctx.fillText('front wheel', left + frontW.u * carWn + 8, gFront - 4)
-    ctx.fillText(`pitch=${(pitchClamped * 57.3).toFixed(1)}°`, pivotX + 8, gRear + 14)
+    ctx.fillText('R', pivotX + 8, gRear - 4)
+    ctx.fillText('F', left + frontW.u * carWn + 8, gFront - 4)
+    ctx.fillText(`pitch=${(pitchClamped * 57.3).toFixed(1)}° yLift=${yLift.toFixed(1)}`, pivotX + 8, gRear + 14)
+    // Show image bounds
+    ctx.strokeStyle = '#ff0'; ctx.lineWidth = 1; ctx.setLineDash([3,3])
+    const imgL = pivotX - rearW.u * carWn
+    const imgT = gRear - rearW.vBot * carH + 7 - yLift
+    ctx.strokeRect(imgL, imgT, carWn, carH)
+    ctx.setLineDash([])
     ctx.restore()
     return carH
   }
