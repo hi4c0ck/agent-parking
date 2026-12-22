@@ -2575,7 +2575,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const carZBase = camZ + 6.4 - camYLift * 0.5 // surge forward when cresting
   const carZ = carZBase
   const bendAhead = roadXAt(carZ + 16) - roadXAt(carZ) // road swinging right ahead opens free black area right (owner)
-  const carLatOff = clamp(2.4 + bendAhead * 0.6, 1.2, 3.4) + lane * 0.3 // shift left/right with the free road zone
+  const carLatOff = clamp(2.8 + bendAhead * 0.6, 1.8, 3.6) + lane * 0.3 // shift left/right with the free road zone
   const carXW = roadXAt(carZ) + carLatOff
   const FOCAL = H * 3.4
   const camX = carXW + (VP.x - W * 0.26) * 6.4 / FOCAL // camera follows car laterally; car pinned left (~26% width), road flows left-to-right; no per-frame FOV jumps because camX moves in sync with carXW
@@ -2818,7 +2818,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const curveFactor = clamp(1 - Math.abs(roadTangent) / 4, 0, 1)
     const frontEdgeSeek = clamp(frontGap - carW * 0.10, 0, carW * 0.8) * 0.7 * curveFactor
     const rearEdgeSeek = clamp(rearGap - carW * 0.10, 0, carW * 0.8) * 0.7 * curveFactor
-    carCxAdj = carCx + rearEdgeSeek * 1.0 + frontEdgeSeek * 0.6 + 12
+    carCxAdj = carCx + rearEdgeSeek * 1.0 + frontEdgeSeek * 0.6 + 20
     // Smooth carCxAdj to reduce jitter from per-frame seek changes
     const roadLeftEdgeP = project(roadXAt(carZ) - roadHalfW, roadYAt(carZ), carZ)
     const roadLeftEdgeX = roadLeftEdgeP ? roadLeftEdgeP.x : carCx - carW / 2
@@ -2826,7 +2826,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const prevAdj = drawDriveCar._carCxAdjSmooth ?? carCxAdj
     carCxAdj = prevAdj + (carCxAdj - prevAdj) * 0.35
     drawDriveCar._carCxAdjSmooth = carCxAdj
-    carCxAdj = clamp(carCxAdj, roadLeftEdgeX + carMargin, roadRightEdgeX - carMargin)
+    carCxAdj = clamp(carCxAdj, Math.max(roadLeftEdgeX + carMargin, roadRightEdgeX - carW * 0.55), roadRightEdgeX - carMargin)
 
     // ---- Ground contact at axles (world-space, z-anchored).
     const wheelbase = 2.6
