@@ -2268,12 +2268,13 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     const cv = cA.cv
     const gy = cA.gy
     const dy = springDyAt(u)
-    // Drift: strips between pivots slide toward front edge (frontEdgeSeek).
-    // Rear strips (driftT=0) stay anchored — no whole-car shift, no double
-    // counting between car center and strip drift. Adjacent-strip drift is
-    // clamped so strips never separate enough to show background gaps.
+    // Drift: strips between pivots slide toward front edge. The stretch
+    // magnitude is justified by the DIFFERENCE between front and rear seek
+    // (|frontEdgeSeek - rearEdgeSeek|), not by frontEdgeSeek alone — when
+    // both seeks are equal the whole car shifts uniformly with no stretch.
+    const seekDiff = Math.abs(frontEdgeSeek - rearEdgeSeek)
     const driftT = clamp((u - rearW.u) / Math.max(0.05, frontW.u - rearW.u), 0, 1)
-    let rawDriftX = frontEdgeSeek * driftT + driftLat * driftT
+    let rawDriftX = seekDiff * driftT + driftLat * driftT
     if (sx > 0) {
       const maxStep = strip * scale * 0.5
       rawDriftX = prevDriftX + clamp(rawDriftX - prevDriftX, -maxStep, maxStep)
