@@ -2894,10 +2894,14 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const dbgRearPivotX = carCxAdj + 0.20 * carW
     const dbgFrontPivotX = carCxAdj + 0.45 * carW
     const dbgRearTargetX = roadRightEdgeX - carW * 0.30
+    const rawRearPivotX = carCx + 0.20 * carW
+    const rawFrontPivotX = carCx + 0.45 * carW
     // clean carCx (before edge seek adjustment) - screen center of car on road
     drawDot(carCx, carBaseY, '#ffff00', 5, 'carCx (raw)')
-    // adjusted position after rear*0.4 + front*0.6 edge seek + 12
+    // adjusted position after rear*1.0 + front*0.6 edge seek + 12
     drawDot(carCxAdj, carBaseY, '#ffffff', 6, 'carCxAdj')
+    drawDot(rawRearPivotX, gRear, '#00ff00', 3, 'rear raw')
+    drawDot(rawFrontPivotX, gFront, '#ff0000', 3, 'front raw')
     drawDot(dbgRearPivotX, gRear, '#00ff00', 6, 'rear pivot')
     drawDot(dbgRearTargetX, gRear, '#00ff00', 3, 'rear target')
     drawDot(dbgFrontPivotX, gFront, '#ff0000', 6, 'front pivot')
