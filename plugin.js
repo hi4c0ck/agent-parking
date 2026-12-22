@@ -2574,7 +2574,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const camYLift = clamp(roadRiseAhead, 0, 2.0) * 1.6 // smooth lift, no hard threshold flicker
   const carZBase = camZ + 6.4 - camYLift * 0.5 // surge forward when cresting
   const carZ = carZBase
-  const carLatOff = 3.2 + lane * 0.3 // always on right side of road, regardless of curvature
+  const carLatOff = roadHalfW - 0.6 // always on right side of road (architectural: world-space, not screen-space)
   const carXW = roadXAt(carZ) + carLatOff
   const FOCAL = H * 3.4
   const camX = carXW + (VP.x - W * 0.26) * 6.4 / FOCAL // camera follows car laterally; car pinned left (~26% width), road flows left-to-right; no per-frame FOV jumps because camX moves in sync with carXW
@@ -2802,27 +2802,17 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     // ---- Edge seek: independent front/rear attraction to right road edge.
     const roadRightEdgeP = project(roadXAt(carZ) + roadHalfW, roadYAt(carZ), carZ)
     const roadRightEdgeX = roadRightEdgeP ? roadRightEdgeP.x : carCx + carW / 2
-    // Edge seek: both pivots pulled to right road edge (gap 0.10, force 0.7).
-    // Floor ensures front never drifts below ~55% screen width (right half).
-    let carCxAdj = carCx + 12
-    const frontPivotAdjX = carCxAdj + 0.45 * carW
-    const rearPivotAdjX = carCxAdj + 0.20 * carW
-    const frontGap = roadRightEdgeX - frontPivotAdjX
-    const rearGap = roadRightEdgeX - rearPivotAdjX
-    // Edge seek modulated by road curvature: when the road curves
-    // significantly, the car should follow the curve, not pull to a
-    // fixed screen-right edge. Reduce seek proportionally to curvature.
+    // Car position determined by world space (carLatOff near right edge).
+    // carCxAdj = carCx: no screen-space adjustment. Camera follows car.
+    const carCxAdj = carCx
+    // Edge seek: computed from gap between pivots and right road edge.
+    // Used ONLY for strip drift (visual stretch), not car positioning.
+    const frontPivotScreenX = carCx + 0.45 * carW
+    const rearPivotScreenX = carCx + 0.20 * carW
+    const frontGap = roadRightEdgeX - frontPivotScreenX
+    const rearGap = roadRightEdgeX - rearPivotScreenX
     const frontEdgeSeek = clamp(frontGap - carW * 0.10, 0, carW * 0.8) * 0.7
-    const rearEdgeSeek = clamp(rearGap - carW * 0.10, 0, carW * 0.8) * 0.7
-    carCxAdj = roadRightEdgeX - carW * 0.55 + rearEdgeSeek * 0.3 + frontEdgeSeek * 0.2
-    // Smooth carCxAdj to reduce jitter from per-frame seek changes
-    const roadLeftEdgeP = project(roadXAt(carZ) - roadHalfW, roadYAt(carZ), carZ)
-    const roadLeftEdgeX = roadLeftEdgeP ? roadLeftEdgeP.x : carCx - carW / 2
-    const carMargin = carW * 0.42
-    const prevAdj = drawDriveCar._carCxAdjSmooth ?? carCxAdj
-    carCxAdj = prevAdj + (carCxAdj - prevAdj) * 0.4
-    drawDriveCar._carCxAdjSmooth = carCxAdj
-    carCxAdj = clamp(carCxAdj, roadRightEdgeX - carW * 0.65, roadRightEdgeX - carW * 0.45)
+    const rearEdgeSeek = clamp(rearGap - carW * 0.30, 0, carW * 0.8) * 0.4
 
     // ---- Ground contact at axles (world-space, z-anchored).
     const wheelbase = 2.6
