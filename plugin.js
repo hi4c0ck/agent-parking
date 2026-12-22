@@ -2349,7 +2349,6 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     const imgT = gRear - cropVBot * imgH
     ctx.strokeRect(imgL, imgT, carWn, imgH)
     ctx.setLineDash([])
-    ctx.restore()
     return carH
   }
   // ASCII sprites: full strip-based drawing with physics
