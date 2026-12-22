@@ -2308,15 +2308,18 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     dy *= 0.12 + 0.88 * wheelMask(u)
     return Math.round(dy)
   }
-  // External (smooth) images: draw as single piece to eliminate ALL strip
-  // distortion (hump, seams, per-strip drift). Rear physics lost but no distortion.
+  // External (smooth) images: single piece but FOLLOWING road physics
+  // (gRear, gFront, pitch) via canvas rotation. No strip distortion.
   if (spr.__smooth) {
-    const avgCv = (rearW.vBot + frontW.vBot) * 0.5
-    const avgGy = (gRear + gFront) * 0.5
-    const avgDriftX = (rearEdgeSeek + frontEdgeSeek) * 0.5 + driftLat * 0.5
+    const pivotX = left + rearW.u * carWn
+    const pivotY = gRear + 7 - yLift
+    ctx.save()
+    ctx.translate(pivotX, pivotY)
+    ctx.rotate(pitchClamped)
+    ctx.translate(-pivotX, -pivotY)
     ctx.drawImage(spr, 0, 0, spr.width, spr.height,
-      Math.round(left + avgDriftX),
-      Math.round(avgGy - avgCv * carH + 7 - yLift),
+      Math.round(left + (rearEdgeSeek + frontEdgeSeek) * 0.5 + driftLat * 0.5),
+      Math.round(gRear - rearW.vBot * carH + 7 - yLift),
       Math.ceil(carWn),
       carH)
     ctx.restore()
