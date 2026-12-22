@@ -2316,39 +2316,49 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     dy *= 0.12 + 0.88 * wheelMask(u)
     return Math.round(dy)
   }
-  // External (smooth) images: single piece, pitch-tilted around rear pivot.
-  // The road pitch makes the car follow uphills/downhills. Small clamp avoids "cosmos".
+  // External (smooth) image: 3/4 high rear-quarter car render on a 2.5D road.
+  // Strategy: anchor the REAR-AXLE ground-contact point (the lowest near wheel)
+  // to gRear so the car rises/falls with the road; apply only a SMALL tilt so
+  // the 3/4 perspective doesn't read as "climbing a wall". No yLift.
   if (spr.__smooth) {
-    const pitch = Math.atan2(gFront - gRear, Math.max(1, Math.abs(frontW.u - rearW.u) * carWn))
-    const pitchClamped = Math.max(-0.12, Math.min(0.12, pitch))  // ±~7°
-    const pivotX = left + rearW.u * carWn
-    const pivotY = gRear
+    // Wheel contact points in full-image UV (512x288), measured from the render:
+    const R_U = 0.459, R_V = 0.920   // rear-axle ground contact (near, lowest)
+    const F_U = 0.928, F_V = 0.486   // front far wheel (far side of the 3/4 view)
+    let debugOn = false
+    try { debugOn = localStorage.getItem('ap_drive_debug') === '1' } catch (e) {}
+    // Small tilt only (±~3°): enough to track road slope, not a wall-climb.
+    const roadSlope = Math.atan2(gFront - gRear, Math.max(1, Math.abs(F_U - R_U) * carWn))
+    const pClamped = Math.max(-0.05, Math.min(0.05, roadSlope))
+    const anchorX = cx, anchorY = gRear
     ctx.save()
-    ctx.translate(pivotX, pivotY)
-    ctx.rotate(pitchClamped)
-    // Draw in rotated coords: rear wheel contact at origin
-    // Crop: only draw the car portion (rows 57-269), skip empty sky
-    const cropY = 57, cropH = 212  // car body in 512x288 image
-    const cropVBot = (269 - cropY) / cropH  // wheel contact in cropped image = 1.0
-    ctx.drawImage(spr, 0, cropY, spr.width, cropH,
-      -rearW.u * carWn,
-      -cropVBot * carH * (cropH / spr.height),
-      Math.ceil(carWn), carH * (cropH / spr.height))
+    ctx.translate(anchorX, anchorY)
+    ctx.rotate(pClamped)
+    // Draw full image (transparent sky) so the rear-axle UV sits at the origin.
+    ctx.drawImage(spr, 0, 0, spr.width, spr.height,
+      -R_U * carWn, -R_V * carH,
+      Math.ceil(carWn), carH)
     ctx.restore()
-    // Debug: show where wheels ARE in the image vs where road says they should be
-    ctx.fillStyle = '#00ff00'; ctx.beginPath(); ctx.arc(pivotX, gRear, 6, 0, Math.PI*2); ctx.fill()
-    ctx.fillStyle = '#ff0000'; ctx.beginPath(); ctx.arc(left + frontW.u * carWn, gFront, 6, 0, Math.PI*2); ctx.fill()
-    ctx.fillStyle = '#fff'; ctx.font = '10px monospace'
-    ctx.fillText('R', pivotX + 8, gRear - 4)
-    ctx.fillText('F', left + frontW.u * carWn + 8, gFront - 4)
-    ctx.fillText(`pitch=${(pitchClamped * 57.3).toFixed(1)}° yLift=${yLift.toFixed(1)}`, pivotX + 8, gRear + 14)
-    // Show image bounds
-    ctx.strokeStyle = '#ff0'; ctx.lineWidth = 1; ctx.setLineDash([3,3])
-    const imgL = pivotX - rearW.u * carWn
-    const imgH = carH * (cropH / spr.height)
-    const imgT = gRear - cropVBot * imgH
-    ctx.strokeRect(imgL, imgT, carWn, imgH)
-    ctx.setLineDash([])
+    // --- Debug: tire positions computed FROM the actual transform (match the draw) ---
+    if (debugOn) {
+      const cA = Math.cos(pClamped), sA = Math.sin(pClamped)
+      const relX = (F_U - R_U) * carWn, relY = (F_V - R_V) * carH
+      const fx = anchorX + relX * cA - relY * sA
+      const fy = anchorY + relX * sA + relY * cA
+      const rx = anchorX, ry = anchorY
+      const label = (x, y, text, col) => {
+        ctx.font = '10px monospace'
+        const w = ctx.measureText(text).width
+        ctx.fillStyle = 'rgba(0,0,0,0.65)'
+        ctx.fillRect(x - 2, y - 10, w + 4, 12)
+        ctx.fillStyle = col
+        ctx.fillText(text, x, y)
+      }
+      ctx.fillStyle = '#00ff00'; ctx.beginPath(); ctx.arc(rx, ry, 4, 0, 6.2832); ctx.fill()
+      ctx.fillStyle = '#ff0000'; ctx.beginPath(); ctx.arc(fx, fy, 4, 0, 6.2832); ctx.fill()
+      label(rx + 8, ry + 2, 'rear tire @gRear', '#00ff00')
+      label(fx + 8, fy - 12, 'front tire', '#ff0000')
+      label(anchorX - 120, anchorY + 20, `pitch=${(pClamped*57.3).toFixed(1)}°  gRear=${gRear|0} gFront=${gFront|0}`, '#ffffff')
+    }
     return carH
   }
   // ASCII sprites: full strip-based drawing with physics
