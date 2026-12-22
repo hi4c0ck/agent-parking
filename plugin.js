@@ -2838,12 +2838,12 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
 
     return { carW, carCx, carCxAdj, carBaseY, gRear, gFront, roadPitchDeg,
              frontEdgeSeek, rearEdgeSeek, groundAtX,
-             roadRightEdgeX }
+             roadRightEdgeX, narrowFactor }
   })()
 
   const { carW, carCx, carCxAdj, carBaseY, gRear, gFront, roadPitchDeg,
           frontEdgeSeek, rearEdgeSeek, groundAtX,
-          roadRightEdgeX } = car
+          roadRightEdgeX, narrowFactor } = car
 
   const carH = carW * (DRIVE_CAR_MATRIX.length / DRIVE_CAR_MATRIX[0].length)
 
