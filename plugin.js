@@ -2172,7 +2172,7 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
   // Both wheels near the bottom of the sprite (vBot ~0.95) so front isn't lifted.
   const DRIVE_CAR_WHEELS_EXT = [
     { u: 0.700, vBot: 0.95 },   // rear wheel contact (bottom)
-    { u: 0.950, vBot: 0.35 },   // front wheel contact (higher, per user)
+    { u: 0.950, vBot: 0.9 },   // front wheel contact (near track/road)
   ]
 
   // Cache for the built sprite (avoid rebuilding every frame - memory leak fix)
@@ -2323,6 +2323,12 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
       Math.round(gRear - rearW.vBot * carH + 7 - yLift),
       Math.ceil(carWn),
       carH)
+    // Debug: wheel contact points
+    ctx.fillStyle = '#00ff00'; ctx.beginPath(); ctx.arc(left + rearW.u * carWn, gRear, 6, 0, Math.PI*2); ctx.fill()
+    ctx.fillStyle = '#ff0000'; ctx.beginPath(); ctx.arc(left + frontW.u * carWn, gFront, 6, 0, Math.PI*2); ctx.fill()
+    ctx.fillStyle = '#fff'; ctx.font = '10px monospace'
+    ctx.fillText('rear wheel', left + rearW.u * carWn + 8, gRear - 4)
+    ctx.fillText('front wheel', left + frontW.u * carWn + 8, gFront - 4)
     ctx.restore()
     return carH
   }
