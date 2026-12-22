@@ -2308,50 +2308,21 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     dy *= 0.12 + 0.88 * wheelMask(u)
     return Math.round(dy)
   }
-  // External (smooth) images: draw as strips like ASCII but with smoothing
-  // enabled, so rear physics (stretch/pitch) work AND front has no seams.
-  // (Previous hybrid single-piece approach created a visible cut at boundary.)
-  if (false) {
-    const splitU = rearW.u  // rear wheel boundary (not +0.17 which cuts too much)
-    const splitSx = Math.round(splitU * spr.width)
-    // Rear overhang: strips (for rearStretch + pitch physics)
-    for (let sx = 0; sx < splitSx; sx += strip) {
-      const stw = Math.min(strip, splitSx - sx)
-      const u = (sx + stw / 2) / spr.width
-      const cA = { cv: rearW.vBot + (frontW.vBot - rearW.vBot) * clamp((u - rearW.u) / Math.max(0.05, frontW.u - rearW.u), -0.25, 1.25),
-                   gy: gRear + (gFront - gRear) * clamp((u - rearW.u) / Math.max(0.05, frontW.u - rearW.u), -0.25, 1.25) }
-      const cv = cA.cv, gy = cA.gy
-      const dy = springDyAt(u)
-      const driftT = clamp((u - rearW.u) / Math.max(0.05, frontW.u - rearW.u), 0, 1)
-      const stripSeek = rearEdgeSeek + (frontEdgeSeek - rearEdgeSeek) * driftT
-      const driftX = stripSeek + driftLat * driftT
-      let dh = destH * rearStretch
-      const drawY = gy + dy - cv * dh + 7 + (spr.__smooth ? 0 : 11 * clamp((rearW.u - u) / Math.max(0.05, rearW.u), 0, 1)) - yLift
-      ctx.drawImage(spr, sx, 0, stw, spr.height,
-        Math.round(left + sx * scale + driftX),
-        Math.round(drawY),
-        Math.ceil(stw * scale) + 1,
-        dh)
-    }
-    // Front body: single piece (no strip seams) — use driftX continuous with last rear strip
-    const frontSx = splitSx
-    const frontStw = spr.width - frontSx
-    const splitDriftT = clamp((splitU - rearW.u) / Math.max(0.05, frontW.u - rearW.u), 0, 1)
-    const frontDriftX = rearEdgeSeek + (frontEdgeSeek - rearEdgeSeek) * splitDriftT + driftLat * splitDriftT
-    // Use front wheel contact point for the front piece (not interpolated at split point)
-    const frontCv = frontW.vBot
-    const frontGy = gFront
-    // Match last rear strip's vertical spring displacement
-    const lastStripDy = springDyAt(splitU)
-    const frontDrawY = frontGy + lastStripDy - frontCv * destH + 7
-    ctx.drawImage(spr, frontSx, 0, frontStw, spr.height,
-      Math.round(left + frontSx * scale + frontDriftX),
-      Math.round(frontDrawY),
-      Math.ceil(frontStw * scale) + 1,
-      destH)
+  // External (smooth) images: draw as single piece to eliminate ALL strip
+  // distortion (hump, seams, per-strip drift). Rear physics lost but no distortion.
+  if (spr.__smooth) {
+    const avgCv = (rearW.vBot + frontW.vBot) * 0.5
+    const avgGy = (gRear + gFront) * 0.5
+    const avgDriftX = (rearEdgeSeek + frontEdgeSeek) * 0.5 + driftLat * 0.5
+    ctx.drawImage(spr, 0, 0, spr.width, spr.height,
+      Math.round(left + avgDriftX),
+      Math.round(avgGy - avgCv * carH + 7 - yLift),
+      Math.ceil(carWn),
+      carH)
     ctx.restore()
     return carH
   }
+  // ASCII sprites: full strip-based drawing with physics
   const contactAt = (u) => {
     const t = clamp((u - rearW.u) / Math.max(0.05, frontW.u - rearW.u), -0.25, 1.25)
     return { cv: rearW.vBot + (frontW.vBot - rearW.vBot) * t,
