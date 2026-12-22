@@ -2339,7 +2339,9 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     const frontDriftX = rearEdgeSeek + (frontEdgeSeek - rearEdgeSeek) * splitDriftT + driftLat * splitDriftT
     const frontCv = rearW.vBot + (frontW.vBot - rearW.vBot) * splitDriftT
     const frontGy = gRear + (gFront - gRear) * splitDriftT
-    const frontDrawY = frontGy - frontCv * destH + 7 - yLift
+    // Match last rear strip's vertical position to avoid seam at boundary
+    const lastStripDy = springDyAt(splitU)
+    const frontDrawY = frontGy + lastStripDy - frontCv * destH + 7 - yLift
     ctx.drawImage(spr, frontSx, 0, frontStw, spr.height,
       Math.round(left + frontSx * scale + frontDriftX),
       Math.round(frontDrawY),
