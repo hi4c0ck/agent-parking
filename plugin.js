@@ -2171,8 +2171,8 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
   // Wheel contact points for the external car image (approx; adjust u/vBot if needed).
   // Both wheels near the bottom of the sprite (vBot ~0.95) so front isn't lifted.
   const DRIVE_CAR_WHEELS_EXT = [
-    { u: 0.700, vBot: 0.95 },   // rear wheel contact (bottom)
-    { u: 0.950, vBot: 0.9 },   // front wheel contact (near track/road)
+    { u: 0.589, vBot: 0.90 },   // rear wheel (right-center in image, auto-detected)
+    { u: 0.201, vBot: 0.90 },   // front wheel (left in image, auto-detected)
   ]
 
   // Cache for the built sprite (avoid rebuilding every frame - memory leak fix)
@@ -2319,7 +2319,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   // External (smooth) images: single piece, pitch-tilted around rear pivot.
   // The road pitch makes the car follow uphills/downhills. Small clamp avoids "cosmos".
   if (spr.__smooth) {
-    const pitch = Math.atan2(gFront - gRear, Math.max(1, (frontW.u - rearW.u) * carWn))
+    const pitch = Math.atan2(gFront - gRear, Math.max(1, Math.abs(frontW.u - rearW.u) * carWn))
     const pitchClamped = Math.max(-0.12, Math.min(0.12, pitch))  // ±~7°
     const pivotX = left + rearW.u * carWn
     const pivotY = gRear
