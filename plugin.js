@@ -2342,7 +2342,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     const frontGy = gFront
     // Match last rear strip's vertical spring displacement
     const lastStripDy = springDyAt(splitU)
-    const frontDrawY = frontGy + lastStripDy - frontCv * destH + 7 - yLift
+    const frontDrawY = frontGy + lastStripDy - frontCv * destH + 7
     ctx.drawImage(spr, frontSx, 0, frontStw, spr.height,
       Math.round(left + frontSx * scale + frontDriftX),
       Math.round(frontDrawY),
