@@ -2269,10 +2269,12 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     const gy = cA.gy
     const dy = springDyAt(u)
     // Drift: strips between pivots slide toward front edge. The stretch
-    // magnitude is justified by the DIFFERENCE between front and rear seek
-    // (|frontEdgeSeek - rearEdgeSeek|), not by frontEdgeSeek alone — when
-    // both seeks are equal the whole car shifts uniformly with no stretch.
-    const seekDiff = Math.abs(frontEdgeSeek - rearEdgeSeek)
+    // magnitude is the SIGNED difference between front and rear seek —
+    // when front seeks more than rear, front leads (drift); when rear
+    // seeks more than front, rear catches up (recovery/compensation).
+    // This is the "controlled drift" (управляемый занос): stretch reverses
+    // on the return movement instead of always stretching one way.
+    const seekDiff = frontEdgeSeek - rearEdgeSeek
     const driftT = clamp((u - rearW.u) / Math.max(0.05, frontW.u - rearW.u), 0, 1)
     let rawDriftX = seekDiff * driftT + driftLat * driftT
     if (sx > 0) {
