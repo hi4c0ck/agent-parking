@@ -2316,35 +2316,33 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     dy *= 0.12 + 0.88 * wheelMask(u)
     return Math.round(dy)
   }
-  // External (smooth) image: 3/4 high rear-quarter car render on a 2.5D road.
-  // Strategy: anchor the REAR-AXLE ground-contact point (the lowest near wheel)
-  // to gRear so the car rises/falls with the road; apply only a SMALL tilt so
-  // the 3/4 perspective doesn't read as "climbing a wall". No yLift.
+  // External (smooth) image: 3/4 high rear-quarter car on a 2.5D road.
+  // Per-strip road following (same mechanism as the ASCII wheel-tracking):
+  // each vertical strip is offset to the road height at its depth (t), with a
+  // per-strip contact vertical (cv) so the REAR tire seats at gRear and the
+  // FRONT tire seats at gFront. No rotation, no yLift, no hump.
   if (spr.__smooth) {
-    // Wheel contact points in full-image UV (512x288), measured from the render:
-    const R_U = 0.459, R_V = 0.920   // rear-axle ground contact (near, lowest)
-    const F_U = 0.928, F_V = 0.486   // front far wheel (far side of the 3/4 view)
+    const R = { u: 0.459, vBot: 0.920 }   // rear-axle tire (near, lowest)
+    const F = { u: 0.928, vBot: 0.486 }   // front far tire
     let debugOn = false
     try { debugOn = localStorage.getItem('ap_drive_debug') === '1' } catch (e) {}
-    // Small tilt only (±~3°): enough to track road slope, not a wall-climb.
-    const roadSlope = Math.atan2(gFront - gRear, Math.max(1, Math.abs(F_U - R_U) * carWn))
-    const pClamped = Math.max(-0.05, Math.min(0.05, roadSlope))
-    const anchorX = cx, anchorY = gRear
-    ctx.save()
-    ctx.translate(anchorX, anchorY)
-    ctx.rotate(pClamped)
-    // Draw full image (transparent sky) so the rear-axle UV sits at the origin.
-    ctx.drawImage(spr, 0, 0, spr.width, spr.height,
-      -R_U * carWn, -R_V * carH,
-      Math.ceil(carWn), carH)
-    ctx.restore()
-    // --- Debug: tire positions computed FROM the actual transform (match the draw) ---
+    const span = F.u - R.u
+    const srcScale = carWn / spr.width
+    const STEP = 6
+    for (let sx = 0; sx < spr.width; sx += STEP) {
+      const stw = Math.min(STEP, spr.width - sx)
+      const u = (sx + stw / 2) / spr.width
+      const t = clamp((u - R.u) / span, 0, 1)
+      const cv = R.vBot + (F.vBot - R.vBot) * t
+      const gy = gRear + (gFront - gRear) * t
+      const dx = left + sx * srcScale
+      const dy = gy - cv * carH
+      ctx.drawImage(spr, sx, 0, stw, spr.height,
+        Math.round(dx), Math.round(dy),
+        Math.ceil(stw * srcScale) + 1, carH)
+    }
+    // --- Debug: where the two tires actually land (on the road) ---
     if (debugOn) {
-      const cA = Math.cos(pClamped), sA = Math.sin(pClamped)
-      const relX = (F_U - R_U) * carWn, relY = (F_V - R_V) * carH
-      const fx = anchorX + relX * cA - relY * sA
-      const fy = anchorY + relX * sA + relY * cA
-      const rx = anchorX, ry = anchorY
       const label = (x, y, text, col) => {
         ctx.font = '10px monospace'
         const w = ctx.measureText(text).width
@@ -2353,11 +2351,13 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
         ctx.fillStyle = col
         ctx.fillText(text, x, y)
       }
+      const rx = left + R.u * carWn, ry = gRear
+      const fx = left + F.u * carWn, fy = gFront
       ctx.fillStyle = '#00ff00'; ctx.beginPath(); ctx.arc(rx, ry, 4, 0, 6.2832); ctx.fill()
       ctx.fillStyle = '#ff0000'; ctx.beginPath(); ctx.arc(fx, fy, 4, 0, 6.2832); ctx.fill()
       label(rx + 8, ry + 2, 'rear tire @gRear', '#00ff00')
-      label(fx + 8, fy - 12, 'front tire', '#ff0000')
-      label(anchorX - 120, anchorY + 20, `pitch=${(pClamped*57.3).toFixed(1)}°  gRear=${gRear|0} gFront=${gFront|0}`, '#ffffff')
+      label(fx + 8, fy - 12, 'front tire @gFront', '#ff0000')
+      label(left - 20, gRear + 22, `gRear=${gRear|0} gFront=${gFront|0}`, '#ffffff')
     }
     return carH
   }
