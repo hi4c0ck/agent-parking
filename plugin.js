@@ -2817,7 +2817,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const roadTangent = roadXAt(carZ + 3) - roadXAt(carZ - 3)
     const curveFactor = clamp(1 - Math.abs(roadTangent) / 4, 0, 1)
     const frontEdgeSeek = clamp(frontGap - carW * 0.10, 0, carW * 0.8) * 0.7 * curveFactor
-    const rearEdgeSeek = clamp(rearGap - carW * 0.30, 0, carW * 0.8) * 0.4 * curveFactor
+    const rearEdgeSeek = clamp(rearGap - carW * 0.05, 0, carW * 0.8) * 1.0 * curveFactor
     carCxAdj = carCx + rearEdgeSeek * 1.0 + frontEdgeSeek * 0.6 + 12
     const roadLeftEdgeP = project(roadXAt(carZ) - roadHalfW, roadYAt(carZ), carZ)
     const roadLeftEdgeX = roadLeftEdgeP ? roadLeftEdgeP.x : carCx - carW / 2
