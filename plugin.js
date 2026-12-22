@@ -2172,7 +2172,7 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
   // Both wheels near the bottom of the sprite (vBot ~0.95) so front isn't lifted.
   const DRIVE_CAR_WHEELS_EXT = [
     { u: 0.700, vBot: 0.95 },   // rear wheel contact (bottom)
-    { u: 0.950, vBot: 0.65 },   // front wheel contact (higher, per user)
+    { u: 0.950, vBot: 0.35 },   // front wheel contact (higher, per user)
   ]
 
   // Palette-tint the image pixels: map each pixel's luminance to one of the
@@ -2311,7 +2311,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   // For external (smooth) images: draw rear overhang with strips (for physics)
   // but draw the front body as a single piece to avoid strip seams/distortion.
   if (spr.__smooth) {
-    const splitU = rearW.u + 0.17  // rear overhang boundary
+    const splitU = rearW.u  // rear wheel boundary (not +0.17 which cuts too much)
     const splitSx = Math.round(splitU * spr.width)
     // Rear overhang: strips (for rearStretch + pitch physics)
     for (let sx = 0; sx < splitSx; sx += strip) {
