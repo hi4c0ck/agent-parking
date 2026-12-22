@@ -2273,7 +2273,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   // --- Vertical road-contact: gRear/gFront are passed from drawDrive,
   //   computed in world space (z-anchored) where project/roadYAt are in scope.
   //   No screen-x fallback, no front-pivot fly-up, no vertical jitter.
-  const pitch = Math.atan2(gFront - gRear, pivotSpanX)
+  const pitch = Math.atan2(gFront - gRear, Math.max(1, Math.abs(pivotSpanX)))
   // Clamp axle pitch so road curves/slopes don't shear car strips into each other.
   const pitchClamped = clamp(pitch, -0.25, 0.25)
   // Lift the whole car when the rear anchor pushes down (pitch < 0): keeps
