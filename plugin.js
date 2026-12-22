@@ -2169,20 +2169,47 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
   })()
 
   // Wheel contact points for the external car image (approx; adjust u/vBot if needed).
+  // Both wheels near the bottom of the sprite (vBot ~0.95) so front isn't lifted.
   const DRIVE_CAR_WHEELS_EXT = [
-    { u: 0.700, vBot: 0.971 },
-    { u: 0.950, vBot: 0.765 },
+    { u: 0.700, vBot: 0.95 },   // rear wheel contact (bottom)
+    { u: 0.950, vBot: 0.95 },   // front wheel contact (bottom)
   ]
 
+  // Palette-tint the image pixels: map each pixel's luminance to one of the
+  // palette tones (dark/shade/accent/cream) so the car reads like the
+  // procedural sprite instead of a raw photo.
   function buildDriveCarSprite(pal, variant, tiltDeg) {
-    // Prefer external image pixel data as the texture (replaces ASCII matrix).
     if (_driveCarImgData) {
+      const src = _driveCarImgData.data
+      const W = _driveCarImgData.width
+      const H = _driveCarImgData.height
       const spr = document.createElement('canvas')
-      spr.width = _driveCarImgData.width
-      spr.height = _driveCarImgData.height
+      spr.width = W
+      spr.height = H
       const c = spr.getContext('2d')
-      c.putImageData(_driveCarImgData, 0, 0)
+      const img = c.createImageData(W, H)
+      const d = img.data
+      const rgb = (h) => [parseInt(h.slice(1,3),16), parseInt(h.slice(3,5),16), parseInt(h.slice(5,7),16)]
+      const acc = rgb(pal.accent)
+      const dk = rgb(pal.dark)
+      const cr = rgb(pal.cream)
+      const shd = acc.map((v,i) => Math.round(v*0.55 + dk[i]*0.45))
+      // Luminance thresholds: dark < 0.3, shade 0.3-0.6, accent 0.6-0.85, cream > 0.85
+      for (let i = 0; i < src.length; i += 4) {
+        const a = src[i+3]
+        if (a < 128) { d[i+3] = 0; continue }  // transparent
+        const r = src[i], g = src[i+1], b = src[i+2]
+        const lum = (r*0.299 + g*0.587 + b*0.114) / 255
+        let col
+        if (lum < 0.25) col = dk
+        else if (lum < 0.45) col = shd
+        else if (lum < 0.75) col = acc
+        else col = cr
+        d[i] = col[0]; d[i+1] = col[1]; d[i+2] = col[2]; d[i+3] = 255
+      }
+      c.putImageData(img, 0, 0)
       spr.__wheels = DRIVE_CAR_WHEELS_EXT
+      spr.__smooth = true   // external image: smooth scaling
       return spr
     }
     // Fallback: build from ASCII matrix (original procedural sprite).
@@ -2214,6 +2241,7 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
     }
     c.putImageData(img, 0, 0)
     spr.__wheels = DRIVE_CAR_WHEELS
+    spr.__smooth = false  // ASCII sprite: pixelated
     return spr
   }
 function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx, speedN, tiltDeg, groundAtX, el, frontEdgeSeek, rearEdgeSeek, gRear, gFront, narrowFactor = 1.0) {
@@ -2223,7 +2251,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   const carH = carW * (spr.height / spr.width)  // height unchanged (not narrowed)
   const left = cx - carWn / 2
   ctx.save()
-  ctx.imageSmoothingEnabled = false
+  ctx.imageSmoothingEnabled = spr.__smooth !== undefined ? spr.__smooth : false
   const strip = Math.max(2, Math.round(9 / Math.max(0.5, scale)))
   // Wheels from sprite metadata (contact points / axle model).
   const wheels = spr.__wheels && spr.__wheels.length === 2 ? spr.__wheels : [{ u: 0.700, vBot: 0.971 }, { u: 0.950, vBot: 0.765 }]
