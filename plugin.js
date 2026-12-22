@@ -2308,18 +2308,11 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     dy *= 0.12 + 0.88 * wheelMask(u)
     return Math.round(dy)
   }
-  // External (smooth) images: single piece, rotated by pitch around rear pivot.
-  // No strip distortion. Follows road via rotation.
+  // External (smooth) images: single piece at gRear. No rotation, no distortion.
   if (spr.__smooth) {
-    const rearPivotX = left + rearW.u * carWn
-    const rearPivotY = gRear + 7 - yLift
-    const driftX = (rearEdgeSeek + frontEdgeSeek) * 0.5 + driftLat * 0.5
-    ctx.save()
-    ctx.translate(rearPivotX, rearPivotY)
-    ctx.rotate(pitchClamped)
     ctx.drawImage(spr, 0, 0, spr.width, spr.height,
-      Math.round(-rearW.u * carWn + driftX),
-      Math.round(-rearW.vBot * carH),
+      Math.round(left + (rearEdgeSeek + frontEdgeSeek) * 0.5 + driftLat * 0.5),
+      Math.round(gRear - rearW.vBot * carH + 7 - yLift),
       Math.ceil(carWn),
       carH)
     ctx.restore()
