@@ -2814,7 +2814,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     carCxAdj = carCx + rearEdgeSeek * 1.0 + frontEdgeSeek * 0.6 + 12
     const roadLeftEdgeP = project(roadXAt(carZ) - roadHalfW, roadYAt(carZ), carZ)
     const roadLeftEdgeX = roadLeftEdgeP ? roadLeftEdgeP.x : carCx - carW / 2
-    const carMargin = carW * 0.62
+    const carMargin = carW * 0.50
     carCxAdj = clamp(carCxAdj, roadLeftEdgeX + carMargin, roadRightEdgeX - carMargin)
 
     // ---- Ground contact at axles (world-space, z-anchored).
