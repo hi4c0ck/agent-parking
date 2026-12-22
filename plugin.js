@@ -2316,19 +2316,29 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     dy *= 0.12 + 0.88 * wheelMask(u)
     return Math.round(dy)
   }
-  // External (smooth) images: single piece at gRear. No rotation, no distortion.
+  // External (smooth) images: single piece, pitch-tilted around rear pivot.
+  // The road pitch makes the car follow uphills/downhills. Small clamp avoids "cosmos".
   if (spr.__smooth) {
+    const pitch = Math.atan2(gFront - gRear, Math.max(1, (frontW.u - rearW.u) * carWn))
+    const pitchClamped = Math.max(-0.12, Math.min(0.12, pitch))  // ±~7°
+    const pivotX = left + rearW.u * carWn
+    const pivotY = gRear
+    ctx.save()
+    ctx.translate(pivotX, pivotY)
+    ctx.rotate(pitchClamped)
+    // Draw in rotated coords: rear wheel contact at origin
     ctx.drawImage(spr, 0, 0, spr.width, spr.height,
-      Math.round(left + (rearEdgeSeek + frontEdgeSeek) * 0.5 + driftLat * 0.5),
-      Math.round(gRear - rearW.vBot * carH + 7 - yLift),
-      Math.ceil(carWn),
-      carH)
-    // Debug: wheel contact points
-    ctx.fillStyle = '#00ff00'; ctx.beginPath(); ctx.arc(left + rearW.u * carWn, gRear, 6, 0, Math.PI*2); ctx.fill()
+      -rearW.u * carWn,
+      -rearW.vBot * carH + 7 - yLift,
+      Math.ceil(carWn), carH)
+    ctx.restore()
+    // Debug: wheel contact points (screen space)
+    ctx.fillStyle = '#00ff00'; ctx.beginPath(); ctx.arc(pivotX, gRear, 6, 0, Math.PI*2); ctx.fill()
     ctx.fillStyle = '#ff0000'; ctx.beginPath(); ctx.arc(left + frontW.u * carWn, gFront, 6, 0, Math.PI*2); ctx.fill()
     ctx.fillStyle = '#fff'; ctx.font = '10px monospace'
-    ctx.fillText('rear wheel', left + rearW.u * carWn + 8, gRear - 4)
+    ctx.fillText('rear wheel', pivotX + 8, gRear - 4)
     ctx.fillText('front wheel', left + frontW.u * carWn + 8, gFront - 4)
+    ctx.fillText(`pitch=${(pitchClamped * 57.3).toFixed(1)}°`, pivotX + 8, gRear + 14)
     ctx.restore()
     return carH
   }
