@@ -2327,10 +2327,13 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     ctx.translate(pivotX, pivotY)
     ctx.rotate(pitchClamped)
     // Draw in rotated coords: rear wheel contact at origin
-    ctx.drawImage(spr, 0, 0, spr.width, spr.height,
+    // Crop: only draw the car portion (rows 57-269), skip empty sky
+    const cropY = 57, cropH = 212  // car body in 512x288 image
+    const cropVBot = (269 - cropY) / cropH  // wheel contact in cropped image
+    ctx.drawImage(spr, 0, cropY, spr.width, cropH,
       -rearW.u * carWn,
-      -rearW.vBot * carH + 7 - yLift,
-      Math.ceil(carWn), carH)
+      -cropVBot * carH * (cropH / spr.height) + 7 - yLift,
+      Math.ceil(carWn), carH * (cropH / spr.height))
     ctx.restore()
     // Debug: show where wheels ARE in the image vs where road says they should be
     ctx.fillStyle = '#00ff00'; ctx.beginPath(); ctx.arc(pivotX, gRear, 6, 0, Math.PI*2); ctx.fill()
@@ -2342,8 +2345,9 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     // Show image bounds
     ctx.strokeStyle = '#ff0'; ctx.lineWidth = 1; ctx.setLineDash([3,3])
     const imgL = pivotX - rearW.u * carWn
-    const imgT = gRear - rearW.vBot * carH + 7 - yLift
-    ctx.strokeRect(imgL, imgT, carWn, carH)
+    const imgH = carH * (cropH / spr.height)
+    const imgT = gRear - cropVBot * imgH + 7 - yLift
+    ctx.strokeRect(imgL, imgT, carWn, imgH)
     ctx.setLineDash([])
     ctx.restore()
     return carH
