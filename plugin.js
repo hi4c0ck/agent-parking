@@ -2150,10 +2150,14 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
   ]
   const DRIVE_CAR_IMAGE_PATH = 'C:/Users/user/AppData/Local/hermes/profiles/engine-workspace/cache/documents/native-inputs/0d602bfe9188250f00c4136a8d21dee1038360f619b70dbcd38c9241de79090e/dashboard_20261222_232844_379bd9b9_image_c82a26b1_1.jpg'
   let _driveCarImgData = null
+  let _driveCarLoadTried = false
   ;(() => {
+    if (_driveCarLoadTried) return
+    _driveCarLoadTried = true
     const img = new Image()
     img.src = DRIVE_CAR_IMAGE_PATH
     img.onload = () => {
+      console.log('[drive] external car image loaded', img.naturalWidth, 'x', img.naturalHeight)
       const c = document.createElement('canvas')
       c.width = img.naturalWidth || img.width
       c.height = img.naturalHeight || img.height
@@ -2161,7 +2165,7 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
       ctx.drawImage(img, 0, 0)
       _driveCarImgData = ctx.getImageData(0, 0, c.width, c.height)
     }
-    img.onerror = () => { console.warn('[drive] failed to load external car image, falling back to procedural sprite') }
+    img.onerror = (e) => { console.warn('[drive] failed to load external car image, falling back to procedural sprite', e) }
   })()
 
   // Wheel contact points for the external car image (approx; adjust u/vBot if needed).
