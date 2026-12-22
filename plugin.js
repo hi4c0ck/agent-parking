@@ -2310,7 +2310,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   }
   // External (smooth) images: single piece but FOLLOWING road physics
   // (gRear, gFront, pitch) via canvas rotation. No strip distortion.
-  if (spr.__smooth) {
+  if (false && spr.__smooth) {
     const pivotX = left + rearW.u * carWn
     const pivotY = gRear + 7 - yLift
     ctx.save()
