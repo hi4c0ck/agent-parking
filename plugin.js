@@ -2814,7 +2814,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     // fixed screen-right edge. Reduce seek proportionally to curvature.
     const frontEdgeSeek = clamp(frontGap - carW * 0.10, 0, carW * 0.8) * 0.7
     const rearEdgeSeek = clamp(rearGap - carW * 0.10, 0, carW * 0.8) * 0.7
-    carCxAdj = carCx + rearEdgeSeek * 1.0 + frontEdgeSeek * 0.6 + 12
+    carCxAdj = roadRightEdgeX - carW * 0.4 + rearEdgeSeek * 0.5 + frontEdgeSeek * 0.3 + 12
     // Smooth carCxAdj to reduce jitter from per-frame seek changes
     const roadLeftEdgeP = project(roadXAt(carZ) - roadHalfW, roadYAt(carZ), carZ)
     const roadLeftEdgeX = roadLeftEdgeP ? roadLeftEdgeP.x : carCx - carW / 2
@@ -2822,7 +2822,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const prevAdj = drawDriveCar._carCxAdjSmooth ?? carCxAdj
     carCxAdj = prevAdj + (carCxAdj - prevAdj) * 0.4
     drawDriveCar._carCxAdjSmooth = carCxAdj
-    carCxAdj = clamp(carCxAdj, Math.max(roadLeftEdgeX + carMargin, W * 0.5), roadRightEdgeX - carMargin)
+    carCxAdj = clamp(carCxAdj, roadRightEdgeX - carW * 0.55, roadRightEdgeX - carMargin)
 
     // ---- Ground contact at axles (world-space, z-anchored).
     const wheelbase = 2.6
