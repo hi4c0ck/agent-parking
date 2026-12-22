@@ -24,6 +24,7 @@ DEST="$HOME/AppData/Local/hermes/desktop-plugins/agent-parking"
 mkdir -p "$DEST"
 DEST="$(cd "$DEST" && (pwd -W 2>/dev/null || pwd))"
 cp "$ROOT/plugin.js" "$DEST/plugin.js"
+cp "$ROOT/car_reference.png" "$DEST/car_reference.png" 2>/dev/null || true
 rm -f "$DEST/.hermes-package.json"
 echo "deployed: $ROOT/plugin.js -> $DEST/plugin.js (standalone, no package marker)"
 BACKEND_DEST="$HOME/AppData/Local/hermes/plugins/agent-parking/dashboard"

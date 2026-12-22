@@ -2148,7 +2148,7 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
     { u: 0.700, vBot: 0.971 },
     { u: 0.950, vBot: 0.765 },
   ]
-  const DRIVE_CAR_IMAGE_PATH = 'C:/Users/user/AppData/Local/hermes/profiles/engine-workspace/cache/documents/native-inputs/0d602bfe9188250f00c4136a8d21dee1038360f619b70dbcd38c9241de79090e/dashboard_20261222_232844_379bd9b9_image_c82a26b1_1.jpg'
+  const DRIVE_CAR_IMAGE_PATH = 'file:///C:/Users/user/AppData/Local/hermes/desktop-plugins/agent-parking/car_reference.png'
   let _driveCarImgData = null
   let _driveCarLoadTried = false
   ;(() => {
