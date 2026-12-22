@@ -2810,7 +2810,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const rearGap = roadRightEdgeX - rearPivotAdjX
     const frontEdgeSeek = clamp(frontGap - carW * 0.10, 0, carW * 0.8) * 0.7
     const rearEdgeSeek = clamp(rearGap - carW * 0.30, 0, carW * 0.8) * 0.4
-    carCxAdj = carCx + rearEdgeSeek * 0.4 + frontEdgeSeek * 0.6 + 12
+    carCxAdj = carCx + rearEdgeSeek * 1.0 + frontEdgeSeek * 0.6 + 12
     const roadLeftEdgeP = project(roadXAt(carZ) - roadHalfW, roadYAt(carZ), carZ)
     const roadLeftEdgeX = roadLeftEdgeP ? roadLeftEdgeP.x : carCx - carW / 2
     const carMargin = carW * 0.62
