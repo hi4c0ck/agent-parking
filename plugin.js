@@ -2327,7 +2327,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   // ASCII sprites: full strip-based drawing with physics
   const contactAt = (u) => {
     const t = clamp((u - rearW.u) / Math.max(0.05, frontW.u - rearW.u), -0.25, 1.25)
-    return { cv: rearW.vBot + (frontW.vBot - rearW.vBot) * t,
+    return { cv: spr.__smooth ? rearW.vBot : (rearW.vBot + (frontW.vBot - rearW.vBot) * t),
              gy: gRear + (gFront - gRear) * t }
   }
   // Contact shadow: grounds the elevated sprite on the asphalt.
