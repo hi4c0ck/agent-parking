@@ -2842,7 +2842,9 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   })()
 
   const { carW, carCx, carCxAdj, carBaseY, gRear, gFront, roadPitchDeg,
-          frontEdgeSeek, rearEdgeSeek, groundAtX } = car
+          frontEdgeSeek, rearEdgeSeek, groundAtX,
+          roadRightEdgeX, roadLeftEdgeX,
+          frontPivotScreenX, rearPivotScreenX, rearPivotTargetX } = car
 
   // Bottom skirt: fills below the near-plane clip line (it lands in-frame
   // as artifact lines at the very bottom when the lagged camera pitches).
