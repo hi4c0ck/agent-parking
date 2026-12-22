@@ -2802,9 +2802,8 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     // ---- Edge seek: independent front/rear attraction to right road edge.
     const roadRightEdgeP = project(roadXAt(carZ) + roadHalfW, roadYAt(carZ), carZ)
     const roadRightEdgeX = roadRightEdgeP ? roadRightEdgeP.x : carCx + carW / 2
-    // --- Edge seek: one-pass estimate so gaps match where car is actually drawn.
-    //   Both pivots pulled to right edge (gap 0.10, force 0.7) — creates stretch.
-    //   Modulated by road curvature (curveFactor) so car follows curves.
+    // Edge seek: both pivots pulled to right road edge (gap 0.10, force 0.7).
+    // Floor ensures front never drifts below ~55% screen width (right half).
     let carCxAdj = carCx + 12
     const frontPivotAdjX = carCxAdj + 0.45 * carW
     const rearPivotAdjX = carCxAdj + 0.20 * carW
@@ -2821,9 +2820,9 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const roadLeftEdgeX = roadLeftEdgeP ? roadLeftEdgeP.x : carCx - carW / 2
     const carMargin = carW * 0.42
     const prevAdj = drawDriveCar._carCxAdjSmooth ?? carCxAdj
-    carCxAdj = prevAdj + (carCxAdj - prevAdj) * 0.35
+    carCxAdj = prevAdj + (carCxAdj - prevAdj) * 0.6
     drawDriveCar._carCxAdjSmooth = carCxAdj
-    carCxAdj = clamp(carCxAdj, Math.max(roadLeftEdgeX + carMargin, roadRightEdgeX - carW * 0.55), roadRightEdgeX - carMargin)
+    carCxAdj = clamp(carCxAdj, Math.max(roadLeftEdgeX + carMargin, roadRightEdgeX - carW * 0.55, W * 0.55), roadRightEdgeX - carMargin)
 
     // ---- Ground contact at axles (world-space, z-anchored).
     const wheelbase = 2.6
