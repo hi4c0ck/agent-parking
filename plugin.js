@@ -2798,18 +2798,17 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     // ---- Edge seek: independent front/rear attraction to right road edge.
     const roadRightEdgeP = project(roadXAt(carZ) + roadHalfW, roadYAt(carZ), carZ)
     const roadRightEdgeX = roadRightEdgeP ? roadRightEdgeP.x : carCx + carW / 2
-    const frontPivotScreenX = carCx + 0.45 * carW
-    const rearPivotScreenX = carCx + 0.20 * carW
-    const frontGap = roadRightEdgeX - frontPivotScreenX
-    const rearGap = roadRightEdgeX - rearPivotScreenX
+    // --- Edge seek: one-pass estimate so gaps match where car is actually drawn.
+    //   Rear pivot pulled to right edge (gap carW*0.30, force *0.4),
+    //   front pivot pulled stronger (gap carW*0.10, force *0.7) — creates stretch.
+    let carCxAdj = carCx + 12
+    const frontPivotAdjX = carCxAdj + 0.45 * carW
+    const rearPivotAdjX = carCxAdj + 0.20 * carW
+    const frontGap = roadRightEdgeX - frontPivotAdjX
+    const rearGap = roadRightEdgeX - rearPivotAdjX
     const frontEdgeSeek = clamp(frontGap - carW * 0.10, 0, carW * 0.8) * 0.7
     const rearEdgeSeek = clamp(rearGap - carW * 0.30, 0, carW * 0.8) * 0.4
-    // Car positioned from rear pivot anchor: rear pivot sits at fixed gap
-    // from right edge. Front body leans toward edge via strip drift
-    // (frontEdgeSeek * driftT), not via car center — no double counting,
-    // clean predictable front pivot pattern.
-    const rearPivotTargetX = roadRightEdgeX - carW * 0.30
-    let carCxAdj = rearPivotTargetX + carW * (0.5 - 0.700) + 12
+    carCxAdj = carCx + rearEdgeSeek * 0.4 + frontEdgeSeek * 0.6 + 12
     const roadLeftEdgeP = project(roadXAt(carZ) - roadHalfW, roadYAt(carZ), carZ)
     const roadLeftEdgeX = roadLeftEdgeP ? roadLeftEdgeP.x : carCx - carW / 2
     const carMargin = carW * 0.62
@@ -2837,14 +2836,12 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
 
     return { carW, carCx, carCxAdj, carBaseY, gRear, gFront, roadPitchDeg,
              frontEdgeSeek, rearEdgeSeek, groundAtX,
-             roadRightEdgeX, roadLeftEdgeX,
-             frontPivotScreenX, rearPivotScreenX, rearPivotTargetX }
+             roadRightEdgeX, roadLeftEdgeX }
   })()
 
   const { carW, carCx, carCxAdj, carBaseY, gRear, gFront, roadPitchDeg,
           frontEdgeSeek, rearEdgeSeek, groundAtX,
-          roadRightEdgeX, roadLeftEdgeX,
-          frontPivotScreenX, rearPivotScreenX, rearPivotTargetX } = car
+          roadRightEdgeX, roadLeftEdgeX } = car
 
   const carH = carW * (DRIVE_CAR_MATRIX.length / DRIVE_CAR_MATRIX[0].length)
 
@@ -2892,13 +2889,16 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     ctx.beginPath(); ctx.moveTo(roadRightEdgeX, carBaseY - carH); ctx.lineTo(roadRightEdgeX, carBaseY + carH * 0.6); ctx.stroke()
     ctx.setLineDash([])
     // Anchors
+    const dbgRearPivotX = carCxAdj + 0.20 * carW
+    const dbgFrontPivotX = carCxAdj + 0.45 * carW
+    const dbgRearTargetX = roadRightEdgeX - carW * 0.30
     drawDot(carCxAdj, carBaseY, '#ffffff', 6, 'carCx')
-    drawDot(rearPivotScreenX, gRear, '#00ff00', 6, 'rear pivot')
-    drawDot(rearPivotTargetX, gRear, '#00ff00', 3, 'rear target')
-    drawDot(frontPivotScreenX, gFront, '#ff0000', 6, 'front pivot')
+    drawDot(dbgRearPivotX, gRear, '#00ff00', 6, 'rear pivot')
+    drawDot(dbgRearTargetX, gRear, '#00ff00', 3, 'rear target')
+    drawDot(dbgFrontPivotX, gFront, '#ff0000', 6, 'front pivot')
     // Force arrows (right = positive edge seek)
-    drawArrow(rearPivotScreenX, gRear - 10, rearEdgeSeek, 0, '#ffff00', `rearSeek +${rearEdgeSeek.toFixed(0)}`)
-    drawArrow(frontPivotScreenX, gFront - 10, frontEdgeSeek, 0, '#ff00ff', `frontSeek +${frontEdgeSeek.toFixed(0)}`)
+    drawArrow(dbgRearPivotX, gRear - 10, rearEdgeSeek, 0, '#ffff00', `rearSeek +${rearEdgeSeek.toFixed(0)}`)
+    drawArrow(dbgFrontPivotX, gFront - 10, frontEdgeSeek, 0, '#ff00ff', `frontSeek +${frontEdgeSeek.toFixed(0)}`)
     // Delta text top-left
     ctx.fillStyle = '#fff'; ctx.font = '12px monospace'
     ctx.fillText(`carZ=${carZ.toFixed(1)} camY=${camY.toFixed(1)} lift=${camYLift.toFixed(2)}`, 10, 24)
