@@ -2172,7 +2172,7 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
   // Both wheels near the bottom of the sprite (vBot ~0.95) so front isn't lifted.
   const DRIVE_CAR_WHEELS_EXT = [
     { u: 0.700, vBot: 0.95 },   // rear wheel contact (bottom)
-    { u: 0.950, vBot: 0.95 },   // front wheel contact (bottom)
+    { u: 0.950, vBot: 0.65 },   // front wheel contact (higher, per user)
   ]
 
   // Palette-tint the image pixels: map each pixel's luminance to one of the
@@ -2332,14 +2332,13 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
         Math.ceil(stw * scale) + 1,
         dh)
     }
-    // Front body: single piece (no strip seams)
+    // Front body: single piece (no strip seams) — use driftX continuous with last rear strip
     const frontSx = splitSx
     const frontStw = spr.width - frontSx
-    const frontU = (frontSx + frontStw / 2) / spr.width
-    const frontCv = rearW.vBot + (frontW.vBot - rearW.vBot) * clamp((frontU - rearW.u) / Math.max(0.05, frontW.u - rearW.u), -0.25, 1.25)
-    const frontGy = gRear + (gFront - gRear) * clamp((frontU - rearW.u) / Math.max(0.05, frontW.u - rearW.u), -0.25, 1.25)
-    const frontDriftT = clamp((frontU - rearW.u) / Math.max(0.05, frontW.u - rearW.u), 0, 1)
-    const frontDriftX = rearEdgeSeek + (frontEdgeSeek - rearEdgeSeek) * frontDriftT + driftLat * frontDriftT
+    const splitDriftT = clamp((splitU - rearW.u) / Math.max(0.05, frontW.u - rearW.u), 0, 1)
+    const frontDriftX = rearEdgeSeek + (frontEdgeSeek - rearEdgeSeek) * splitDriftT + driftLat * splitDriftT
+    const frontCv = rearW.vBot + (frontW.vBot - rearW.vBot) * splitDriftT
+    const frontGy = gRear + (gFront - gRear) * splitDriftT
     const frontDrawY = frontGy - frontCv * destH + 7 - yLift
     ctx.drawImage(spr, frontSx, 0, frontStw, spr.height,
       Math.round(left + frontSx * scale + frontDriftX),
