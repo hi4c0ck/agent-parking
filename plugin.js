@@ -2574,8 +2574,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const camYLift = clamp(roadRiseAhead, 0, 2.0) * 1.6 // smooth lift, no hard threshold flicker
   const carZBase = camZ + 6.4 - camYLift * 0.5 // surge forward when cresting
   const carZ = carZBase
-  const bendAhead = roadXAt(carZ + 16) - roadXAt(carZ) // road swinging right ahead opens free black area right (owner)
-  const carLatOff = clamp(2.8 + bendAhead * 0.6, 1.8, 3.6) + lane * 0.3 // shift left/right with the free road zone
+  const carLatOff = 3.2 + lane * 0.3 // always on right side of road, regardless of curvature
   const carXW = roadXAt(carZ) + carLatOff
   const FOCAL = H * 3.4
   const camX = carXW + (VP.x - W * 0.26) * 6.4 / FOCAL // camera follows car laterally; car pinned left (~26% width), road flows left-to-right; no per-frame FOV jumps because camX moves in sync with carXW
@@ -2814,10 +2813,8 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     // Edge seek modulated by road curvature: when the road curves
     // significantly, the car should follow the curve, not pull to a
     // fixed screen-right edge. Reduce seek proportionally to curvature.
-    const roadTangent = roadXAt(carZ + 3) - roadXAt(carZ - 3)
-    const curveFactor = clamp(1 - Math.abs(roadTangent) / 4, 0, 1)
-    const frontEdgeSeek = clamp(frontGap - carW * 0.10, 0, carW * 0.8) * 0.7 * curveFactor
-    const rearEdgeSeek = clamp(rearGap - carW * 0.10, 0, carW * 0.8) * 0.7 * curveFactor
+    const frontEdgeSeek = clamp(frontGap - carW * 0.10, 0, carW * 0.8) * 0.7
+    const rearEdgeSeek = clamp(rearGap - carW * 0.10, 0, carW * 0.8) * 0.7
     carCxAdj = carCx + rearEdgeSeek * 1.0 + frontEdgeSeek * 0.6 + 20
     // Smooth carCxAdj to reduce jitter from per-frame seek changes
     const roadLeftEdgeP = project(roadXAt(carZ) - roadHalfW, roadYAt(carZ), carZ)
