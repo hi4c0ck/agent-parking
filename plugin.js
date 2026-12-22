@@ -2301,7 +2301,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   // Vertical stretch/collapse of the rear overhang + spoiler, aligned to physics:
   // going up hill (pitch > 0) stretches the rear down; pushing down (pitch < 0)
   // collapses the massive spoiler part toward the road.
-  const rearStretch = pitchClamped > 0 ? (1 + Math.abs(pitchClamped) * 3.0) : (1 - Math.abs(pitchClamped) * 0.6)
+  const rearStretch = spr.__smooth ? 1.0 : (pitchClamped > 0 ? (1 + Math.abs(pitchClamped) * 3.0) : (1 - Math.abs(pitchClamped) * 0.6))
   const destH = carH
   const springDyAt = (u) => {
     let dy = (bumpPx * (0.3 + 0.7 * (1 - u) * (1 - u)) - pitchPx * (u - 0.4)) * 0.0 // rigid matrix: no strip shear
@@ -2326,7 +2326,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
       const stripSeek = rearEdgeSeek + (frontEdgeSeek - rearEdgeSeek) * driftT
       const driftX = stripSeek + driftLat * driftT
       let dh = destH * rearStretch
-      const drawY = gy + dy - cv * dh + 7 + 11 * clamp((rearW.u - u) / Math.max(0.05, rearW.u), 0, 1) - yLift
+      const drawY = gy + dy - cv * dh + 7 + (spr.__smooth ? 0 : 11 * clamp((rearW.u - u) / Math.max(0.05, rearW.u), 0, 1)) - yLift
       ctx.drawImage(spr, sx, 0, stw, spr.height,
         Math.round(left + sx * scale + driftX),
         Math.round(drawY),
