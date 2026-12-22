@@ -2272,9 +2272,11 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     // front — rear strips move by rearEdgeSeek, front strips by
     // frontEdgeSeek. The stretch between axles is frontEdgeSeek - rearEdgeSeek.
     // Both pivots move; rear is no longer frozen at driftT=0.
+    // Rear body strips now also move by rearEdgeSeek (not frozen at 0).
+    // Front moves by frontEdgeSeek. Stretch = frontEdgeSeek - rearEdgeSeek.
     const driftT = clamp((u - rearW.u) / Math.max(0.05, frontW.u - rearW.u), 0, 1)
     const stripSeek = rearEdgeSeek + (frontEdgeSeek - rearEdgeSeek) * driftT
-    let rawDriftX = stripSeek * driftT + driftLat * driftT
+    let rawDriftX = stripSeek + driftLat * driftT
     if (sx > 0) {
       const maxStep = strip * scale * 0.5
       rawDriftX = prevDriftX + clamp(rawDriftX - prevDriftX, -maxStep, maxStep)
