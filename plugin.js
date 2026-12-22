@@ -2337,9 +2337,10 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     const frontStw = spr.width - frontSx
     const splitDriftT = clamp((splitU - rearW.u) / Math.max(0.05, frontW.u - rearW.u), 0, 1)
     const frontDriftX = rearEdgeSeek + (frontEdgeSeek - rearEdgeSeek) * splitDriftT + driftLat * splitDriftT
-    const frontCv = rearW.vBot + (frontW.vBot - rearW.vBot) * splitDriftT
-    const frontGy = gRear + (gFront - gRear) * splitDriftT
-    // Match last rear strip's vertical position to avoid seam at boundary
+    // Use front wheel contact point for the front piece (not interpolated at split point)
+    const frontCv = frontW.vBot
+    const frontGy = gFront
+    // Match last rear strip's vertical spring displacement
     const lastStripDy = springDyAt(splitU)
     const frontDrawY = frontGy + lastStripDy - frontCv * destH + 7 - yLift
     ctx.drawImage(spr, frontSx, 0, frontStw, spr.height,
