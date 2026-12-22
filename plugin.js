@@ -2148,7 +2148,33 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
     { u: 0.700, vBot: 0.971 },
     { u: 0.950, vBot: 0.765 },
   ]
+  const DRIVE_CAR_IMAGE_PATH = 'C:/Users/user/AppData/Local/hermes/profiles/engine-workspace/cache/documents/native-inputs/0d602bfe9188250f00c4136a8d21dee1038360f619b70dbcd38c9241de79090e/dashboard_20261222_232844_379bd9b9_image_c82a26b1_1.jpg'
+  let _driveCarImage = null
+  ;(() => {
+    const img = new Image()
+    img.src = DRIVE_CAR_IMAGE_PATH
+    img.onload = () => { _driveCarImage = img }
+    img.onerror = () => { console.warn('[drive] failed to load external car image, falling back to procedural sprite') }
+  })()
+
+  // Wheel contact points for the external car image (approx; adjust u/vBot if needed).
+  const DRIVE_CAR_WHEELS_EXT = [
+    { u: 0.700, vBot: 0.971 },
+    { u: 0.950, vBot: 0.765 },
+  ]
+
   function buildDriveCarSprite(pal, variant, tiltDeg) {
+    // Prefer the external image if loaded.
+    if (_driveCarImage) {
+      const spr = document.createElement('canvas')
+      spr.width = _driveCarImage.naturalWidth || _driveCarImage.width
+      spr.height = _driveCarImage.naturalHeight || _driveCarImage.height
+      const c = spr.getContext('2d')
+      c.drawImage(_driveCarImage, 0, 0)
+      spr.__wheels = DRIVE_CAR_WHEELS_EXT
+      return spr
+    }
+    // Fallback: build from ASCII matrix (original procedural sprite).
     const ROWS = DRIVE_CAR_MATRIX.length
     const COLS = DRIVE_CAR_MATRIX[0].length
     const spr = document.createElement('canvas')
