@@ -2308,17 +2308,12 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     dy *= 0.12 + 0.88 * wheelMask(u)
     return Math.round(dy)
   }
-  // External (smooth) images: single piece but FOLLOWING road physics
-  // (gRear, gFront, pitch) via canvas rotation. No strip distortion.
-  if (false && spr.__smooth) {
-    const pivotX = left + rearW.u * carWn
-    const pivotY = gRear + 7 - yLift
-    ctx.save()
-    ctx.translate(pivotX, pivotY)
-    ctx.rotate(pitchClamped)
+  // External (smooth) images: single piece, positioned by gRear (road height).
+  // No strips, no distortion, no pitch tilt. Attached to road by height.
+  if (spr.__smooth) {
     ctx.drawImage(spr, 0, 0, spr.width, spr.height,
-      Math.round(left - pivotX + (rearEdgeSeek + frontEdgeSeek) * 0.5 + driftLat * 0.5),
-      Math.round(-rearW.vBot * carH),
+      Math.round(left + (rearEdgeSeek + frontEdgeSeek) * 0.5 + driftLat * 0.5),
+      Math.round(gRear - rearW.vBot * carH + 7 - yLift),
       Math.ceil(carWn),
       carH)
     ctx.restore()
@@ -2327,7 +2322,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   // ASCII sprites: full strip-based drawing with physics
   const contactAt = (u) => {
     const t = clamp((u - rearW.u) / Math.max(0.05, frontW.u - rearW.u), -0.25, 1.25)
-    return { cv: spr.__smooth ? rearW.vBot : (rearW.vBot + (frontW.vBot - rearW.vBot) * t),
+    return { cv: rearW.vBot + (frontW.vBot - rearW.vBot) * t,
              gy: gRear + (gFront - gRear) * t }
   }
   // Contact shadow: grounds the elevated sprite on the asphalt.
