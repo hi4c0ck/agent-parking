@@ -2836,12 +2836,12 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
 
     return { carW, carCx, carCxAdj, carBaseY, gRear, gFront, roadPitchDeg,
              frontEdgeSeek, rearEdgeSeek, groundAtX,
-             roadRightEdgeX, roadLeftEdgeX }
+             roadRightEdgeX }
   })()
 
   const { carW, carCx, carCxAdj, carBaseY, gRear, gFront, roadPitchDeg,
           frontEdgeSeek, rearEdgeSeek, groundAtX,
-          roadRightEdgeX, roadLeftEdgeX } = car
+          roadRightEdgeX } = car
 
   const carH = carW * (DRIVE_CAR_MATRIX.length / DRIVE_CAR_MATRIX[0].length)
 
@@ -2885,7 +2885,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     }
     // Road edges (vertical screen lines)
     ctx.strokeStyle = '#00ffff'; ctx.lineWidth = 1; ctx.setLineDash([6, 4])
-    ctx.beginPath(); ctx.moveTo(roadLeftEdgeX, carBaseY - carH); ctx.lineTo(roadLeftEdgeX, carBaseY + carH * 0.6); ctx.stroke()
+    // (roadLeftEdgeX no longer computed — skip left edge line)
     ctx.beginPath(); ctx.moveTo(roadRightEdgeX, carBaseY - carH); ctx.lineTo(roadRightEdgeX, carBaseY + carH * 0.6); ctx.stroke()
     ctx.setLineDash([])
     // Anchors
