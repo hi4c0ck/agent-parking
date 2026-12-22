@@ -2175,11 +2175,17 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
     { u: 0.950, vBot: 0.35 },   // front wheel contact (higher, per user)
   ]
 
-  // Palette-tint the image pixels: map each pixel's luminance to one of the
+  // Cache for the built sprite (avoid rebuilding every frame - memory leak fix)
+  let _cachedSpr = null
+  let _cachedPalKey = null
+
+  // Palette-tint the image pixels map each pixel's luminance to one of the
   // palette tones (dark/shade/accent/cream) so the car reads like the
   // procedural sprite instead of a raw photo.
   function buildDriveCarSprite(pal, variant, tiltDeg) {
     if (_driveCarImgData) {
+      const palKey = pal.accent + pal.dark + pal.cream
+      if (_cachedSpr && _cachedPalKey === palKey) return _cachedSpr
       const src = _driveCarImgData.data
       const W = _driveCarImgData.width
       const H = _driveCarImgData.height
@@ -2210,6 +2216,8 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
       c.putImageData(img, 0, 0)
       spr.__wheels = DRIVE_CAR_WHEELS_EXT
       spr.__smooth = true   // external image: smooth scaling
+      _cachedSpr = spr
+      _cachedPalKey = palKey
       return spr
     }
     // Fallback: build from ASCII matrix (original procedural sprite).
