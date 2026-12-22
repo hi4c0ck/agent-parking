@@ -2252,7 +2252,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   const left = cx - carWn / 2
   ctx.save()
   ctx.imageSmoothingEnabled = spr.__smooth !== undefined ? spr.__smooth : false
-  const strip = Math.max(2, Math.round(9 / Math.max(0.5, scale)))
+  const strip = Math.max(2, Math.round(4 / Math.max(0.5, scale)))
   // Wheels from sprite metadata (contact points / axle model).
   const wheels = spr.__wheels && spr.__wheels.length === 2 ? spr.__wheels : [{ u: 0.700, vBot: 0.971 }, { u: 0.950, vBot: 0.765 }]
   const rearW = wheels[0]
