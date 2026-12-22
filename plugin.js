@@ -2179,11 +2179,12 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
     spr.__wheels = DRIVE_CAR_WHEELS
     return spr
   }
-function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx, speedN, tiltDeg, groundAtX, el, frontEdgeSeek, rearEdgeSeek, gRear, gFront) {
+function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx, speedN, tiltDeg, groundAtX, el, frontEdgeSeek, rearEdgeSeek, gRear, gFront, narrowFactor = 1.0) {
   const spr = buildDriveCarSprite(pal, variant, tiltDeg)
-  const scale = carW / spr.width
-  const carH = carW * (spr.height / spr.width)
-  const left = cx - carW / 2
+  const carWn = carW * narrowFactor  // narrowed width
+  const scale = carWn / spr.width
+  const carH = carW * (spr.height / spr.width)  // height unchanged (not narrowed)
+  const left = cx - carWn / 2
   ctx.save()
   ctx.imageSmoothingEnabled = false
   const strip = Math.max(2, Math.round(9 / Math.max(0.5, scale)))
@@ -2193,8 +2194,8 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   const frontW = wheels[1]
   // --- Independent pivots: rear and front wheel contact points on screen
   // (horizontal, for drift/steering). Rear pivot stays at 0.700.
-  const pivotRearX = left + rearW.u * carW
-  const pivotFrontX = left + frontW.u * carW
+  const pivotRearX = left + rearW.u * carWn
+  const pivotFrontX = left + frontW.u * carWn
   const pivotSpanX = Math.max(1, pivotFrontX - pivotRearX)
   // --- Vertical road-contact: gRear/gFront are passed from drawDrive,
   //   computed in world space (z-anchored) where project/roadYAt are in scope.
@@ -2794,9 +2795,8 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const carGroundP = project(carXW, roadYAt(carZ), carZ)
     const carScale = carGroundP ? carGroundP.s : FOCAL / 6.4
     const isNarrow = W < 600
-    const distFromCenter = Math.abs(carLatOff) / roadHalfW  // 0 at center, 1 at edge
-    const narrowFactor = 1.0 - distFromCenter * 0.35  // scale down up to 35% at edge
-    const carW = clamp(3.0 * carScale * 1.06 * narrowFactor, isNarrow ? W * 0.65 : 260, W * 0.92)
+    const carW = clamp(3.0 * carScale * 1.06, isNarrow ? W * 0.65 : 260, W * 0.92)
+    const narrowFactor = clamp(1.0 - (Math.abs(carLatOff) / 4.1) * 0.35, 0.65, 1.0)
     const carCx = carGroundP ? carGroundP.x : W * (isNarrow ? 0.45 : 0.3)
     const roadPitchDeg = Math.atan((roadYAt(carZ + 3.2) - roadYAt(carZ - 3.2)) / 6.4) * (180 / Math.PI)
     const carBaseY = clamp(carGroundP ? carGroundP.y : H * 0.8, H * 0.55, H * 1.05) - heavePx * 0.12
@@ -2861,7 +2861,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     quad(atP(zB, roadHalfW - 0.18), atP(zB, roadHalfW), atP(zA, roadHalfW), atP(zA, roadHalfW - 0.18), pal.accent)
   }
 
-  drawDriveCar(ctx, pal, variant, carCxAdj, carBaseY, carW, tSec, heavePx, pitchPx, speedN, 0, groundAtX, el, frontEdgeSeek, rearEdgeSeek, gRear, gFront)
+  drawDriveCar(ctx, pal, variant, carCxAdj, carBaseY, carW, tSec, heavePx, pitchPx, speedN, 0, groundAtX, el, frontEdgeSeek, rearEdgeSeek, gRear, gFront, narrowFactor)
 
   // --- Debug overlay: anchor points + force arrows (toggle with D key) ---
   const debug = (() => { try { return localStorage.getItem('ap_drive_debug') === '1' } catch (e) { return false } })()
