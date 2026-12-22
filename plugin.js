@@ -2562,8 +2562,10 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // Lifting camera = looking up = increase camY.
   // When camera lifts over a crest, surge the car forward (smaller follow
   // gap) so it passes the hill fast for a good camera view of the crest.
+  // Predictive point: slightly ahead of where the front pivot projects onto
+  // the road surface (front pivot at ~camZ+9, look ~10-14m ahead of camera).
   const roadAheadPeak = Math.max(
-    roadYAt(camZ + 10), roadYAt(camZ + 14), roadYAt(camZ + 18), roadYAt(camZ + 22), roadYAt(camZ + 26)
+    roadYAt(camZ + 10), roadYAt(camZ + 11), roadYAt(camZ + 12), roadYAt(camZ + 13), roadYAt(camZ + 14)
   )
   const roadRiseAhead = roadAheadPeak - roadYAt(camZ + 6.4)
   const camYLift = clamp(roadRiseAhead, 0, 2.0) * 1.6 // smooth lift, no hard threshold flicker
@@ -2892,7 +2894,10 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const dbgRearPivotX = carCxAdj + 0.20 * carW
     const dbgFrontPivotX = carCxAdj + 0.45 * carW
     const dbgRearTargetX = roadRightEdgeX - carW * 0.30
-    drawDot(carCxAdj, carBaseY, '#ffffff', 6, 'carCx')
+    // clean carCx (before edge seek adjustment) - screen center of car on road
+    drawDot(carCx, carBaseY, '#ffff00', 5, 'carCx (raw)')
+    // adjusted position after rear*0.4 + front*0.6 edge seek + 12
+    drawDot(carCxAdj, carBaseY, '#ffffff', 6, 'carCxAdj')
     drawDot(dbgRearPivotX, gRear, '#00ff00', 6, 'rear pivot')
     drawDot(dbgRearTargetX, gRear, '#00ff00', 3, 'rear target')
     drawDot(dbgFrontPivotX, gFront, '#ff0000', 6, 'front pivot')
