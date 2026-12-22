@@ -2256,11 +2256,6 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   ctx.ellipse(left + 0.6 * carW, midC.gy + carH * 0.04, carW * 0.44, carH * 0.085, 0, 0, Math.PI * 2)
   ctx.fill()
   ctx.restore()
-  // Roof cap: thin subtle roof line across top of car body so sparse sprite
-  // top rows never show background through strip gaps when the car drifts.
-  const roofTop = baseY - carH - yLift
-  ctx.fillStyle = pal.shd ?? pal.dark
-  ctx.fillRect(Math.round(left), Math.round(roofTop), Math.round(carW), Math.max(1, Math.round(carH * 0.03)))
   // Strip painter: whole vertical strips follow the spring (dy from springDyAt,
   // pinned near hubs), anchored on the tyre-contact line. Drift shifts strips
   // between pivots toward the front slide. The rear overhang stretches/collapses
@@ -2841,7 +2836,9 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     }
 
     return { carW, carCx, carCxAdj, carBaseY, gRear, gFront, roadPitchDeg,
-             frontEdgeSeek, rearEdgeSeek, groundAtX }
+             frontEdgeSeek, rearEdgeSeek, groundAtX,
+             roadRightEdgeX, roadLeftEdgeX,
+             frontPivotScreenX, rearPivotScreenX, rearPivotTargetX }
   })()
 
   const { carW, carCx, carCxAdj, carBaseY, gRear, gFront, roadPitchDeg,
@@ -2862,6 +2859,47 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   }
 
   drawDriveCar(ctx, pal, variant, carCxAdj, carBaseY, carW, tSec, heavePx, pitchPx, speedN, 0, groundAtX, el, frontEdgeSeek, rearEdgeSeek, gRear, gFront)
+
+  // --- Debug overlay: anchor points + force arrows (toggle with D key) ---
+  const debug = (() => { try { return localStorage.getItem('ap_drive_debug') === '1' } catch (e) { return false } })()
+  if (debug) {
+    const drawDot = (x, y, col, r = 5, label) => {
+      ctx.fillStyle = col
+      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill()
+      if (label) { ctx.fillStyle = '#fff'; ctx.font = '12px monospace'; ctx.fillText(label, x + r + 2, y + 4) }
+    }
+    const drawArrow = (x0, y0, dx, dy, col, label) => {
+      const len = Math.hypot(dx, dy)
+      if (len < 1) return
+      const ux = dx / len, uy = dy / len
+      const head = Math.min(len * 0.3, 14)
+      ctx.strokeStyle = col; ctx.lineWidth = 2.5
+      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x0 + dx, y0 + dy); ctx.stroke()
+      ctx.beginPath()
+      ctx.moveTo(x0 + dx, y0 + dy)
+      ctx.lineTo(x0 + dx - ux * head + uy * head * 0.5, y0 + dy - uy * head - ux * head * 0.5)
+      ctx.lineTo(x0 + dx - ux * head - uy * head * 0.5, y0 + dy - uy * head + ux * head * 0.5)
+      ctx.closePath(); ctx.fillStyle = col; ctx.fill()
+      if (label) { ctx.fillStyle = '#fff'; ctx.font = '11px monospace'; ctx.fillText(label, x0 + dx + 4, y0 + dy + 4) }
+    }
+    // Road edges (vertical screen lines)
+    ctx.strokeStyle = '#00ffff'; ctx.lineWidth = 1; ctx.setLineDash([6, 4])
+    ctx.beginPath(); ctx.moveTo(roadLeftEdgeX, carBaseY - carH); ctx.lineTo(roadLeftEdgeX, carBaseY + carH * 0.6); ctx.stroke()
+    ctx.beginPath(); ctx.moveTo(roadRightEdgeX, carBaseY - carH); ctx.lineTo(roadRightEdgeX, carBaseY + carH * 0.6); ctx.stroke()
+    ctx.setLineDash([])
+    // Anchors
+    drawDot(carCxAdj, carBaseY, '#ffffff', 6, 'carCx')
+    drawDot(rearPivotScreenX, gRear, '#00ff00', 6, 'rear pivot')
+    drawDot(rearPivotTargetX, gRear, '#00ff00', 3, 'rear target')
+    drawDot(frontPivotScreenX, gFront, '#ff0000', 6, 'front pivot')
+    // Force arrows (right = positive edge seek)
+    drawArrow(rearPivotScreenX, gRear - 10, rearEdgeSeek, 0, '#ffff00', `rearSeek +${rearEdgeSeek.toFixed(0)}`)
+    drawArrow(frontPivotScreenX, gFront - 10, frontEdgeSeek, 0, '#ff00ff', `frontSeek +${frontEdgeSeek.toFixed(0)}`)
+    // Delta text top-left
+    ctx.fillStyle = '#fff'; ctx.font = '12px monospace'
+    ctx.fillText(`carZ=${carZ.toFixed(1)} camY=${camY.toFixed(1)} lift=${camYLift.toFixed(2)}`, 10, 24)
+    ctx.fillText(`rearEdgeSeek=${rearEdgeSeek.toFixed(1)} frontEdgeSeek=${frontEdgeSeek.toFixed(1)}`, 10, 40)
+  }
   for (const t of tufts) if (t.afterCar) t.draw(true)
   // --- sparse echo dashes dissolving the right field (reference texture)
   for (let ey = 12; ey < H - 8; ey += 9) {
