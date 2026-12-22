@@ -2316,10 +2316,9 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     ctx.save()
     ctx.translate(pivotX, pivotY)
     ctx.rotate(pitchClamped)
-    ctx.translate(-pivotX, -pivotY)
     ctx.drawImage(spr, 0, 0, spr.width, spr.height,
-      Math.round(left + (rearEdgeSeek + frontEdgeSeek) * 0.5 + driftLat * 0.5),
-      Math.round(gRear - rearW.vBot * carH + 7 - yLift),
+      Math.round(left - pivotX + (rearEdgeSeek + frontEdgeSeek) * 0.5 + driftLat * 0.5),
+      Math.round(-rearW.vBot * carH),
       Math.ceil(carWn),
       carH)
     ctx.restore()
