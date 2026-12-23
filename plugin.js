@@ -2252,7 +2252,7 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
     spr.__smooth = false  // ASCII sprite: pixelated
     return spr
   }
-function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx, speedN, tiltDeg, groundAtX, el, frontEdgeSeek, rearEdgeSeek, gRear, gFront, narrowFactor = 1.0, gRearPx = 0, gFrontPx = 0) {
+function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx, speedN, tiltDeg, groundAtX, el, frontEdgeSeek, rearEdgeSeek, gRear, gFront, narrowFactor = 1.0, gRearPx = 0, gFrontPx = 0, curveX = 0) {
   const spr = buildDriveCarSprite(pal, variant, tiltDeg)
   const carWn = carW * narrowFactor  // narrowed width
   const scale = carWn / spr.width
@@ -3022,7 +3022,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     quad(atP(zB, roadHalfW - 0.18), atP(zB, roadHalfW), atP(zA, roadHalfW), atP(zA, roadHalfW - 0.18), pal.accent)
   }
 
-  drawDriveCar(ctx, pal, variant, carCxAdj, carBaseY, carW, tSec, heavePx, pitchPx, speedN, 0, groundAtX, el, frontEdgeSeek, rearEdgeSeek, gRear, gFront, narrowFactor, gRearPx, gFrontPx)
+  drawDriveCar(ctx, pal, variant, carCxAdj, carBaseY, carW, tSec, heavePx, pitchPx, speedN, 0, groundAtX, el, frontEdgeSeek, rearEdgeSeek, gRear, gFront, narrowFactor, gRearPx, gFrontPx, curveX)
 
   // --- Debug overlay: anchor points + force arrows (toggle with D key) ---
   const debug = (() => { try { return localStorage.getItem('ap_drive_debug') === '1' } catch (e) { return false } })()
