@@ -2351,8 +2351,12 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     // from the 'curve=' readout in the debug line below.
     const G = 25
     const turnFactor = clamp(curveX / G, -0.8, 0.8)
-    const driftX     = -turnFactor * (drawW * 0.06)   // tail slides out of the corner
-    const rollAngle  = turnFactor * 0.05              // lean into the corner
+    // Asymmetric drift: free to slide toward the centerline, soft stop toward
+    // the right shoulder (a hard left-turn slide can't carry the right wheel
+    // past the asphalt edge at x=4.1).
+    const rawDrift  = -turnFactor * (drawW * 0.07)
+    const driftX    = clamp(rawDrift, -drawW * 0.09, drawW * 0.03)  // rightward capped at 3% width
+    const rollAngle = turnFactor * 0.05              // lean into the corner
 
     // Full 1:1 pitch reaction (0.85) + curve roll; generous clamp for grades.
     const rot = clamp(pitchSlope * 0.85 + rollAngle, -0.22, 0.22)
@@ -2729,7 +2733,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const camYLift = clamp(roadRiseAhead, 0, 2.0) * 1.6 // smooth lift, no hard threshold flicker
   const carZBase = camZ + 6.4 - camYLift * 0.5 // surge forward when cresting
   const carZ = carZBase
-  const carLatOff = 4.1 - 1.9 // 2.2 — keep rear-left tire on screen, car on the lane (knob: 1.7 → hug right edge, 2.4 → more center)
+  const carLatOff = 3.05  // right lane: R (u=0.505) sits ~x=3.1, RL (u=0.065) near the centerline ~x=0.8 (knob: ±0.2)
   const carXW = roadXAt(carZ) + carLatOff
   const FOCAL = H * 3.4
   const camX = carXW + (VP.x - W * 0.26) * 6.4 / FOCAL // camera follows car laterally; car pinned left (~26% width), road flows left-to-right; no per-frame FOV jumps because camX moves in sync with carXW
