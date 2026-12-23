@@ -2323,9 +2323,9 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   // Debug points (RL/R/F) are computed THROUGH the same transform.
   if (spr.__smooth) {
     // Calibrated tire-contact UVs for the on-screen 512x288 sprite.
-    const RL = { u: 0.065, vBot: 0.895 }  // rear-left
-    const R  = { u: 0.505, vBot: 0.935 }  // rear-right (pivot)
-    const F  = { u: 0.785, vBot: 0.560 }  // front-right
+    const RL = { u: 0.145, vBot: 0.865 }  // rear-left tire contact
+    const R  = { u: 0.525, vBot: 0.925 }  // rear-right tire contact (pivot)
+    const F  = { u: 0.850, vBot: 0.625 }  // front-right tire contact
     let debugOn = false
     try { debugOn = localStorage.getItem('ap_drive_debug') === '1' } catch (e) {}
 
@@ -2335,33 +2335,34 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     const drawH = carW * carAspect
     const sLeft = cx - drawW / 2   // full-width centering (narrowFactor off for smooth)
 
-    // 2. Wheelbase vector inside the sprite (pixels).
-    const dxWheels = (F.u - R.u) * drawW
-    const dyWheels = (F.vBot - R.vBot) * drawH   // negative: F is higher in UV
-    const spriteBaseAngle = Math.atan2(dyWheels, dxWheels)   // ~ -30°
+    // 2. Wheelbase vector R->F inside the unrotated sprite (pixels).
+    const dx0 = (F.u - R.u) * drawW
+    const dy0 = (F.vBot - R.vBot) * drawH   // negative: F sits higher in the sprite
+    const wheelDist = Math.hypot(dx0, dy0)
+    const baseAngle = Math.atan2(dy0, dx0)   // wheelbase angle in the sprite
 
-    // 3. Real road grade + curve between rear and front axles.
-    const roadDy = (gFront - gRear)   // -ve on an uphill into the distance
-    const baseRoadDy = -65 * (drawH / 288)   // reference perspective drop
-    const pitchSlope = Math.atan2(roadDy - baseRoadDy, Math.max(40, Math.abs(dxWheels)))
+    // 3. Exact front-axle touch. After rotating by `rot`, point F must land on
+    // the asphalt at gFront.  wheelDist*sin(baseAngle+rot) = gFront - gRear, so
+    // the pure grade tilt that pins F to the road surface is:
+    const targetDy = clamp(gFront - gRear, -wheelDist * 0.92, -wheelDist * 0.15)
+    const targetAngle = Math.asin(targetDy / wheelDist)
+    const gradeRot = targetAngle - baseAngle
 
-    // Curve drift + body roll from curvature. curveX is the screen-space 2nd
-    // difference of the centerline (~0 on a straight road, modulates on a bend),
-    // passed in from drawDrive. G turns screen-bend into a turnFactor — dial it
-    // from the 'curve=' readout in the debug line below.
-    const G = 25
-    const turnFactor = clamp(curveX / G, -0.8, 0.8)
-    // Asymmetric drift: free to slide toward the centerline, soft stop toward
-    // the right shoulder (a hard left-turn slide can't carry the right wheel
-    // past the asphalt edge at x=4.1).
-    const rawDrift  = -turnFactor * (drawW * 0.07)
-    const driftX    = clamp(rawDrift, -drawW * 0.09, drawW * 0.03)  // rightward capped at 3% width
-    const rollAngle = turnFactor * 0.05              // lean into the corner
+    // 4. Curve steer. curveX: ~0 on a straight road, modulates with the bend.
+    // Left turn (turnFactor<0) noses the body left, right turn noses it right,
+    // so the wheelbase runs along the lane instead of across it.
+    const turnFactor = clamp(curveX / Math.max(60, drawW * 0.25), -1.2, 1.2)
+    const steerRot = turnFactor * 0.14
 
-    // Full 1:1 pitch reaction (0.85) + curve roll; generous clamp for grades.
-    const rot = clamp(pitchSlope * 0.85 + rollAngle, -0.22, 0.22)
+    // Nose may dive freely into downgrades, but can never fly up past +3.5°.
+    const rot = clamp(gradeRot + steerRot, -0.28, 0.06)
 
-    // 4. Pivot = rear-right tire contact on gRear + curve drift offset.
+    // 5. Asymmetric lateral drift: free toward the centerline, soft stop at the
+    // right shoulder so a hard slide can't carry the right wheel past x=4.1.
+    const rawDrift = -turnFactor * (drawW * 0.06)
+    const driftX   = clamp(rawDrift, -drawW * 0.09, drawW * 0.02)
+
+    // 6. Pivot = rear-right tire contact on gRear + curve drift offset.
     const px = sLeft + R.u * drawW + driftX
     const py = gRear
     ctx.save()
@@ -2372,12 +2373,12 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
       Math.ceil(drawW), Math.ceil(drawH))
     ctx.restore()
 
-    // 5. Debug: 3 tire points through the SAME transform (blue=RL, green=R, red=F).
+    // 7. Debug: 3 tire points through the SAME transform (blue=RL, green=R, red=F).
     if (debugOn) {
       const label = (x, y, text, col) => {
         ctx.font = '10px monospace'
         const w = ctx.measureText(text).width
-        ctx.fillStyle = 'rgba(0,0,0,0.65)'
+        ctx.fillStyle = 'rgba(0,0,0,0.75)'
         ctx.fillRect(x - 2, y - 10, w + 4, 12)
         ctx.fillStyle = col
         ctx.fillText(text, x, y)
@@ -2393,10 +2394,12 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
       ctx.fillStyle = '#00a2ff'; ctx.beginPath(); ctx.arc(pRL.x, pRL.y, 4, 0, 6.2832); ctx.fill()
       ctx.fillStyle = '#00ff00'; ctx.beginPath(); ctx.arc(px, py, 4, 0, 6.2832); ctx.fill()
       ctx.fillStyle = '#ff0000'; ctx.beginPath(); ctx.arc(pF.x, pF.y, 4, 0, 6.2832); ctx.fill()
-      label(pRL.x + 8, pRL.y + 2, 'RL', '#00a2ff')
-      label(px + 8, py + 2, 'R', '#00ff00')
-      label(pF.x + 8, pF.y - 12, 'F', '#ff0000')
-      label(px - 150, py + 22, `rot=${(rot * 57.3).toFixed(1)}° iso=${(spriteBaseAngle * 57.3).toFixed(0)}° pitch=${(pitchSlope * 57.3).toFixed(1)}° turn=${turnFactor.toFixed(2)} curve=${curveX.toFixed(1)} gRear=${gRear | 0}`, '#ffffff')
+      label(pRL.x - 24, pRL.y + 4, 'RL', '#00a2ff')
+      label(px + 8, py - 12, 'R', '#00ff00')
+      label(pF.x + 8, pF.y - 4, 'F', '#ff0000')
+      label(12, ctx.canvas.height - 10,
+        `rot=${(rot*57.3).toFixed(1)}° grade=${(gradeRot*57.3).toFixed(1)}° steer=${(steerRot*57.3).toFixed(1)}° gRear=${gRear|0} gFront=${gFront|0} pF.y=${pF.y|0} curve=${curveX|0}`,
+        '#ffffff')
     }
     return drawH
   }
