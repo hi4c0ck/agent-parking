@@ -2322,58 +2322,51 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   // so the car nosedives on descents and drifts through corners (not static).
   // Debug points (RL/R/F) are computed THROUGH the same transform.
   if (spr.__smooth) {
-    // Calibrated tire-contact UVs for the on-screen 512x288 sprite.
-    const RL = { u: 0.135, vBot: 0.885 }  // rear-left tire
-    const R  = { u: 0.595, vBot: 0.940 }  // rear-right tire (anchor pivot)
-    const F  = { u: 0.855, vBot: 0.555 }  // front-right tire
+    // 1. Откалиброванные UV низа колёс (512x288)
+    const RL = { u: 0.135, vBot: 0.875 }  // заднее левое колесо
+    const R  = { u: 0.595, vBot: 0.915 }  // заднее правое колесо (пивот)
+    const F  = { u: 0.855, vBot: 0.530 }  // переднее правое колесо
+
     let debugOn = false
     try { debugOn = localStorage.getItem('ap_drive_debug') === '1' } catch (e) {}
 
-    // Bug#1: preserve aspect ratio — no independent X squish from narrowFactor.
+    // 2. ЕДИНЫЙ масштаб 1:1 (никакого сплющивания по осям!)
     const carAspect = spr.height / spr.width
     const drawW = carW
     const drawH = carW * carAspect
-    const sLeft = cx - drawW / 2   // full-width centering (narrowFactor off for smooth)
+    const sLeft = cx - drawW / 2
 
-    // 2. Vectors from R to RL and R to F in the unrotated sprite (pixels).
-    const dx1 = (RL.u - R.u) * drawW
-    const dy1 = (RL.vBot - R.vBot) * drawH
-    const dx2 = (F.u - R.u) * drawW
-    const dy2 = (F.vBot - R.vBot) * drawH
+    // 3. Реакция только на РЕАЛЬНЫЙ рельеф (отклонение от базовой перспективы)
+    // На ровной дороге gradeDelta == 0 -> машина стоит ровно в своём естественном ракурсе!
+    const baseRoadDy = -65 * (drawH / 288)
+    const gradeDelta = (gFront - gRear) - baseRoadDy
+    const pitchRot   = clamp(gradeDelta / Math.max(120, drawH * 0.8), -0.07, 0.07) // ±4° на горках
 
-    // 3. Screen targets relative to the rear-right tire R.
-    const px = sLeft + R.u * drawW
+    // 4. Реакция на поворот дороги (лёгкий занос по полосе + крен кузова)
+    const turnFactor = clamp(curveX / Math.max(60, drawW * 0.25), -1.0, 1.0)
+    const rollRot    = turnFactor * 0.055 // ±3° крен в повороте
+
+    // Итоговый жёсткий поворот спрайта (строго в пределах ±6.5°, геометрия кузова идеальна)
+    const rot = clamp(pitchRot + rollRot, -0.11, 0.11)
+
+    // Притирка/занос по полосе в поворотах (не выходим за пределы полосы)
+    const driftX = clamp(-turnFactor * (drawW * 0.05), -drawW * 0.06, drawW * 0.025)
+
+    // 5. Отрисовка: строго translate + rotate + drawImage (без ctx.transform!)
+    const px = sLeft + R.u * drawW + driftX
     const py = gRear
-    // Rear axle (RL) keeps the road's own horizontal — it never lifts off.
-    const wx1 = dx1
-    const wy1 = dy1
-    // Front tire (F) keeps the sprite's natural height (dy2) and only the pure
-    // road grade moves it — the perspective baseline (flat-road Y-delta) is
-    // subtracted out, so a level road doesn't nose the car up.
-    const rawWx2 = (gFrontPx || gRearPx) ? (gFrontPx - gRearPx) : dx2
-    const baseRoadDy = -65 * (drawH / 288)               // perspective Y-delta on a flat road
-    const gradeDelta = (gFront - gRear) - baseRoadDy      // pure grade (0 on flat)
-    const rawWy2 = dy2 + gradeDelta                       // 100% sprite height + the grade
-    const wx2 = clamp(rawWx2, dx2 - drawW * 0.22, dx2 + drawW * 0.22)
-    const wy2 = clamp(rawWy2, dy2 - drawH * 0.18, dy2 + drawH * 0.18)
-
-    // 4. Solve the affine that maps (RL, R, F) -> (pRL, pR, pF):
-    //    ctx.transform(a, b, c, d, px, py).
-    const det = dx1 * dy2 - dx2 * dy1
-    const invDet = Math.abs(det) > 1e-4 ? (1 / det) : 0
-    const a = (wx1 * dy2 - wx2 * dy1) * invDet
-    const b = (wy1 * dy2 - wy2 * dy1) * invDet
-    const c = (dx1 * wx2 - dx2 * wx1) * invDet
-    const d = (dx1 * wy2 - dx2 * wy1) * invDet
 
     ctx.save()
-    ctx.transform(a, b, c, d, px, py)
-    ctx.drawImage(spr, 0, 0, spr.width, spr.height,
+    ctx.translate(px, py)
+    ctx.rotate(rot)
+    ctx.drawImage(
+      spr, 0, 0, spr.width, spr.height,
       -R.u * drawW, -R.vBot * drawH,
-      Math.ceil(drawW), Math.ceil(drawH))
+      Math.ceil(drawW), Math.ceil(drawH)
+    )
     ctx.restore()
 
-    // 5. Debug: 3 tire points through the SAME affine matrix (blue=RL, green=R, red=F).
+    // 6. Дебаг-маркеры
     if (debugOn) {
       const label = (x, y, text, col) => {
         ctx.font = '10px monospace'
@@ -2383,13 +2376,14 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
         ctx.fillStyle = col
         ctx.fillText(text, x, y)
       }
+      const cA = Math.cos(rot), sA = Math.sin(rot)
       const uvToScreen = (pt) => {
         const dx = (pt.u - R.u) * drawW
         const dy = (pt.vBot - R.vBot) * drawH
-        return { x: px + a * dx + c * dy, y: py + b * dx + d * dy }
+        return { x: px + dx * cA - dy * sA, y: py + dx * sA + dy * cA }
       }
       const pRL = uvToScreen(RL)
-      const pF = uvToScreen(F)
+      const pF  = uvToScreen(F)
       ctx.fillStyle = '#00a2ff'; ctx.beginPath(); ctx.arc(pRL.x, pRL.y, 4, 0, 6.2832); ctx.fill()
       ctx.fillStyle = '#00ff00'; ctx.beginPath(); ctx.arc(px, py, 4, 0, 6.2832); ctx.fill()
       ctx.fillStyle = '#ff0000'; ctx.beginPath(); ctx.arc(pF.x, pF.y, 4, 0, 6.2832); ctx.fill()
@@ -2397,7 +2391,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
       label(px + 8, py - 14, 'R', '#00ff00')
       label(pF.x + 8, pF.y - 4, 'F', '#ff0000')
       label(12, ctx.canvas.height - 10,
-        `wx2=${wx2|0} (dx2=${dx2|0}) wy2=${wy2|0} (dy2=${dy2|0}) gRear=${gRear|0} gFront=${gFront|0}`,
+        `rot=${(rot*57.3).toFixed(1)}° pitch=${(pitchRot*57.3).toFixed(1)}° roll=${(rollRot*57.3).toFixed(1)}° drift=${driftX|0}px`,
         '#ffffff')
     }
     return drawH
@@ -2735,7 +2729,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const camYLift = clamp(roadRiseAhead, 0, 2.0) * 1.6 // smooth lift, no hard threshold flicker
   const carZBase = camZ + 6.4 - camYLift * 0.5 // surge forward when cresting
   const carZ = carZBase
-  const carLatOff = 3.05  // right lane: R (u=0.505) sits ~x=3.1, RL (u=0.065) near the centerline ~x=0.8 (knob: ±0.2)
+  const carLatOff = 2.35  // right lane: R (u=0.595) sits near right edge, F (u=0.855) stays on asphalt, not on the curb (knob: ±0.2)
   const carXW = roadXAt(carZ) + carLatOff
   const FOCAL = H * 3.4
   const camX = carXW + (VP.x - W * 0.26) * 6.4 / FOCAL // camera follows car laterally; car pinned left (~26% width), road flows left-to-right; no per-frame FOV jumps because camX moves in sync with carXW
@@ -2982,6 +2976,11 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const gFrontP = project(roadXAt(carZ + wheelbase) + carLatOff, roadYAt(carZ + wheelbase), carZ + wheelbase)
     const gRear = gRearP ? gRearP.y : carBaseY
     const gFront = gFrontP ? gFrontP.y : carBaseY
+    // CurveX: 2nd difference of centerline x (road curvature) for turn/roll reaction.
+    const cx0 = roadXAt(carZ)
+    const cx1 = roadXAt(carZ + wheelbase)
+    const cx2 = roadXAt(carZ + wheelbase * 2)
+    const curveX = (cx2 - cx1) - (cx1 - cx0)
 
     // ---- groundAtX: road surface screen-y at screen x (for wheel contact).
     const groundAtX = (x) => {
@@ -2999,12 +2998,13 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     return { carW, carCx, carCxAdj, carBaseY, gRear, gFront, roadPitchDeg,
              frontEdgeSeek, rearEdgeSeek, groundAtX,
              roadRightEdgeX, narrowFactor,
-             gRearPx: gRearP ? gRearP.x : 0, gFrontPx: gFrontP ? gFrontP.x : 0 }
+             gRearPx: gRearP ? gRearP.x : 0, gFrontPx: gFrontP ? gFrontP.x : 0,
+             curveX }
   })()
 
   const { carW, carCx, carCxAdj, carBaseY, gRear, gFront, roadPitchDeg,
           frontEdgeSeek, rearEdgeSeek, groundAtX,
-          roadRightEdgeX, narrowFactor, gRearPx, gFrontPx } = car
+          roadRightEdgeX, narrowFactor, gRearPx, gFrontPx, curveX } = car
 
   const carH = carW * (DRIVE_CAR_MATRIX.length / DRIVE_CAR_MATRIX[0].length)
 
