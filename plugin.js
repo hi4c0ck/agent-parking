@@ -2317,34 +2317,29 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     return Math.round(dy)
   }
   // External (smooth) image: 3/4 high rear-quarter car on a 2.5D road.
-  // Per-strip road following (same mechanism as the ASCII wheel-tracking):
-  // each vertical strip is offset to the road height at its depth (t), with a
-  // per-strip contact vertical (cv) so the REAR tire seats at gRear and the
-  // FRONT tire seats at gFront. No rotation, no yLift, no hump.
+  // Rigid single-piece transform (no per-strip shear → roof & wing stay
+  // parallel). The rear-axle tire is the pivot and sits on gRear; a light
+  // tilt from the road slope makes the front track gFront without crumpling
+  // the body. Debug pivots are computed THROUGH the same rotation.
   if (spr.__smooth) {
     const R = { u: 0.459, vBot: 0.920 }   // rear-axle tire (near, lowest)
     const F = { u: 0.928, vBot: 0.486 }   // front far tire
     let debugOn = false
     try { debugOn = localStorage.getItem('ap_drive_debug') === '1' } catch (e) {}
-    const span = F.u - R.u
-    const srcScale = carWn / spr.width
-    // Constant contact vertical (the tire line stays rigid — no body flip).
-    // Only the road height (gy) interpolates by depth, so the car follows the
-    // road up/down while its shape is preserved.
-    const cv = R.vBot
-    const STEP = 6
-    for (let sx = 0; sx < spr.width; sx += STEP) {
-      const stw = Math.min(STEP, spr.width - sx)
-      const u = (sx + stw / 2) / spr.width
-      const t = clamp((u - R.u) / span, 0, 1)
-      const gy = gRear + (gFront - gRear) * t
-      const dx = left + sx * srcScale
-      const dy = gy - cv * carH
-      ctx.drawImage(spr, sx, 0, stw, spr.height,
-        Math.round(dx), Math.round(dy),
-        Math.ceil(stw * srcScale) + 1, carH)
-    }
-    // --- Debug: where the two tires actually land (on the road) ---
+    // Light rigid tilt from the road slope (preserves body parallelism).
+    const slope = Math.atan2(gFront - gRear, Math.max(1, Math.abs(F.u - R.u) * carWn))
+    const rot = clamp(slope, -0.08, 0.08)
+    // Rear-axle tire = pivot, sitting on gRear.
+    const px = left + R.u * carWn
+    const py = gRear
+    ctx.save()
+    ctx.translate(px, py)
+    ctx.rotate(rot)
+    ctx.drawImage(spr, 0, 0, spr.width, spr.height,
+      -R.u * carWn, -R.vBot * carH,
+      Math.ceil(carWn), carH)
+    ctx.restore()
+    // --- Debug: tire positions THROUGH the same rotation (match the tires) ---
     if (debugOn) {
       const label = (x, y, text, col) => {
         ctx.font = '10px monospace'
@@ -2354,13 +2349,15 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
         ctx.fillStyle = col
         ctx.fillText(text, x, y)
       }
-      const rx = left + R.u * carWn, ry = gRear
-      const fx = left + F.u * carWn, fy = gFront
-      ctx.fillStyle = '#00ff00'; ctx.beginPath(); ctx.arc(rx, ry, 4, 0, 6.2832); ctx.fill()
+      const cA = Math.cos(rot), sA = Math.sin(rot)
+      const fx0 = (F.u - R.u) * carWn, fy0 = (F.vBot - R.vBot) * carH  // front tire offset from pivot
+      const fx = px + fx0 * cA - fy0 * sA
+      const fy = py + fx0 * sA + fy0 * cA
+      ctx.fillStyle = '#00ff00'; ctx.beginPath(); ctx.arc(px, py, 4, 0, 6.2832); ctx.fill()
       ctx.fillStyle = '#ff0000'; ctx.beginPath(); ctx.arc(fx, fy, 4, 0, 6.2832); ctx.fill()
-      label(rx + 8, ry + 2, 'rear tire @gRear', '#00ff00')
-      label(fx + 8, fy - 12, 'front tire @gFront', '#ff0000')
-      label(left - 20, gRear + 22, `gRear=${gRear|0} gFront=${gFront|0}`, '#ffffff')
+      label(px + 8, py + 2, 'rear tire', '#00ff00')
+      label(fx + 8, fy - 12, 'front tire', '#ff0000')
+      label(px - 150, py + 20, `rot=${(rot * 57.3).toFixed(1)}°  gRear=${gRear|0} gFront=${gFront|0}`, '#ffffff')
     }
     return carH
   }
@@ -2993,43 +2990,16 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill()
       if (label) { ctx.fillStyle = '#fff'; ctx.font = '12px monospace'; ctx.fillText(label, x + r + 2, y + 4) }
     }
-    const drawArrow = (x0, y0, dx, dy, col, label) => {
-      const len = Math.hypot(dx, dy)
-      if (len < 1) return
-      const ux = dx / len, uy = dy / len
-      const head = Math.min(len * 0.3, 14)
-      ctx.strokeStyle = col; ctx.lineWidth = 2.5
-      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x0 + dx, y0 + dy); ctx.stroke()
-      ctx.beginPath()
-      ctx.moveTo(x0 + dx, y0 + dy)
-      ctx.lineTo(x0 + dx - ux * head + uy * head * 0.5, y0 + dy - uy * head - ux * head * 0.5)
-      ctx.lineTo(x0 + dx - ux * head - uy * head * 0.5, y0 + dy - uy * head + ux * head * 0.5)
-      ctx.closePath(); ctx.fillStyle = col; ctx.fill()
-      if (label) { ctx.fillStyle = '#fff'; ctx.font = '11px monospace'; ctx.fillText(label, x0 + dx + 4, y0 + dy + 4) }
-    }
     // Road edges (vertical screen lines)
     ctx.strokeStyle = '#00ffff'; ctx.lineWidth = 1; ctx.setLineDash([6, 4])
-    // (roadLeftEdgeX no longer computed — skip left edge line)
     ctx.beginPath(); ctx.moveTo(roadRightEdgeX, carBaseY - carH); ctx.lineTo(roadRightEdgeX, carBaseY + carH * 0.6); ctx.stroke()
     ctx.setLineDash([])
-    // Anchors
-    const dbgRearPivotX = carCxAdj + 0.20 * carW
-    const dbgFrontPivotX = carCxAdj + 0.45 * carW
-    const dbgRearTargetX = roadRightEdgeX - carW * 0.30
-    const rawRearPivotX = carCx + 0.20 * carW
-    const rawFrontPivotX = carCx + 0.45 * carW
+    // Car center reference (the tire pivots are drawn by drawDriveCar through
+    // the actual sprite transform — not here — so they stay in sync).
     // clean carCx (before edge seek adjustment) - screen center of car on road
     drawDot(carCx, carBaseY, '#ffff00', 5, 'carCx (raw)')
     // adjusted position after rear*1.0 + front*0.6 edge seek + 12
     drawDot(carCxAdj, carBaseY, '#ffffff', 6, 'carCxAdj')
-    drawDot(rawRearPivotX, gRear, '#00ff00', 3, 'rear raw')
-    drawDot(rawFrontPivotX, gFront, '#ff0000', 3, 'front raw')
-    drawDot(dbgRearPivotX, gRear, '#00ff00', 6, 'rear pivot')
-    drawDot(dbgRearTargetX, gRear, '#00ff00', 3, 'rear target')
-    drawDot(dbgFrontPivotX, gFront, '#ff0000', 6, 'front pivot')
-    // Force arrows (right = positive edge seek)
-    drawArrow(dbgRearPivotX, gRear - 10, rearEdgeSeek, 0, '#ffff00', `rearSeek +${rearEdgeSeek.toFixed(0)}`)
-    drawArrow(dbgFrontPivotX, gFront - 10, frontEdgeSeek, 0, '#ff00ff', `frontSeek +${frontEdgeSeek.toFixed(0)}`)
     // Delta text top-left
     ctx.fillStyle = '#fff'; ctx.font = '12px monospace'
     ctx.fillText(`carZ=${carZ.toFixed(1)} camY=${camY.toFixed(1)} lift=${camYLift.toFixed(2)}`, 10, 24)
