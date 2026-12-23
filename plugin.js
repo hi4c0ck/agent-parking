@@ -2347,12 +2347,15 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     // Rear axle (RL) keeps the road's own horizontal — it never lifts off.
     const wx1 = dx1
     const wy1 = dy1
-    // Front tire (F) is pulled toward the road point ahead (gFrontPx), with
-    // limits so the body doesn't squash on extreme relief.
+    // Front tire (F) keeps the sprite's natural height (dy2) and only the pure
+    // road grade moves it — the perspective baseline (flat-road Y-delta) is
+    // subtracted out, so a level road doesn't nose the car up.
     const rawWx2 = (gFrontPx || gRearPx) ? (gFrontPx - gRearPx) : dx2
-    const rawWy2 = gFront - gRear
+    const baseRoadDy = -65 * (drawH / 288)               // perspective Y-delta on a flat road
+    const gradeDelta = (gFront - gRear) - baseRoadDy      // pure grade (0 on flat)
+    const rawWy2 = dy2 + gradeDelta                       // 100% sprite height + the grade
     const wx2 = clamp(rawWx2, dx2 - drawW * 0.22, dx2 + drawW * 0.22)
-    const wy2 = clamp(rawWy2, dy2 - drawH * 0.25, dy2 + drawH * 0.25)
+    const wy2 = clamp(rawWy2, dy2 - drawH * 0.18, dy2 + drawH * 0.18)
 
     // 4. Solve the affine that maps (RL, R, F) -> (pRL, pR, pF):
     //    ctx.transform(a, b, c, d, px, py).
