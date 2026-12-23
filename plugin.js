@@ -2252,7 +2252,7 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
     spr.__smooth = false  // ASCII sprite: pixelated
     return spr
   }
-function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx, speedN, tiltDeg, groundAtX, el, frontEdgeSeek, rearEdgeSeek, gRear, gFront, narrowFactor = 1.0) {
+function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx, speedN, tiltDeg, groundAtX, el, frontEdgeSeek, rearEdgeSeek, gRear, gFront, narrowFactor = 1.0, roadDx = 0) {
   const spr = buildDriveCarSprite(pal, variant, tiltDeg)
   const carWn = carW * narrowFactor  // narrowed width
   const scale = carWn / spr.width
@@ -2318,14 +2318,14 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   }
   // External (smooth) image: 3/4 high rear-quarter car on a 2.5D road.
   // Rigid single-piece transform; the rear-RIGHT tire (R) is the pivot and
-  // sits on gRear. The sprite's own isometric wheelbase angle is compensated
-  // so the front wheel doesn't float on a flat road. Debug points (RL/R/F)
-  // are computed THROUGH the same transform.
+  // sits on gRear. Full 1:1 pitch reaction to road grade + curve drift/roll,
+  // so the car nosedives on descents and drifts through corners (not static).
+  // Debug points (RL/R/F) are computed THROUGH the same transform.
   if (spr.__smooth) {
-    // Accurate tire-contact UVs for the final 512x288 sprite.
-    const RL = { u: 0.145, vBot: 0.865 }  // rear-left (tread bottom edge)
-    const R  = { u: 0.615, vBot: 0.905 }  // rear-right (primary pivot)
-    const F  = { u: 0.855, vBot: 0.655 }  // front-right
+    // Calibrated tire-contact UVs for the on-screen 512x288 sprite.
+    const RL = { u: 0.065, vBot: 0.895 }  // rear-left
+    const R  = { u: 0.505, vBot: 0.935 }  // rear-right (pivot)
+    const F  = { u: 0.785, vBot: 0.560 }  // front-right
     let debugOn = false
     try { debugOn = localStorage.getItem('ap_drive_debug') === '1' } catch (e) {}
 
@@ -2335,17 +2335,27 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     const drawH = carW * carAspect
     const sLeft = cx - drawW / 2   // full-width centering (narrowFactor off for smooth)
 
-    // Bug#2: compensate the sprite's own wheelbase angle so F doesn't float
-    // on a flat road. Apply only a fraction (0.35) of the delta so the body
-    // keeps its natural 3/4 look.
+    // 2. Wheelbase vector inside the sprite (pixels).
     const dxWheels = (F.u - R.u) * drawW
     const dyWheels = (F.vBot - R.vBot) * drawH   // negative: F is higher in UV
-    const spriteBaseAngle = Math.atan2(dyWheels, dxWheels)
-    const roadAngle       = Math.atan2(gFront - gRear, dxWheels)
-    const rot = clamp((roadAngle - spriteBaseAngle) * 0.35, -0.09, 0.09)
+    const spriteBaseAngle = Math.atan2(dyWheels, dxWheels)   // ~ -30°
 
-    // Bug#3: pivot = rear-right tire contact, sitting exactly on gRear.
-    const px = sLeft + R.u * drawW
+    // 3. Real road grade + curve between rear and front axles.
+    const roadDy = (gFront - gRear)   // -ve on an uphill into the distance
+    const baseRoadDy = -65 * (drawH / 288)   // reference perspective drop
+    const pitchSlope = Math.atan2(roadDy - baseRoadDy, Math.max(40, Math.abs(dxWheels)))
+
+    // Curve drift (lateral lane shift) + body roll from road curvature (roadDx
+    // is gFrontP.x - gRearP.x, passed in from drawDrive; 0 on a straight road).
+    const turnFactor = clamp(roadDx / Math.max(60, drawW * 0.25), -1.2, 1.2)
+    const driftX     = -turnFactor * (drawW * 0.08)   // tail slides out of the corner
+    const rollAngle  = turnFactor * 0.065              // lean into the corner
+
+    // Full 1:1 pitch reaction (0.85) + curve roll; generous clamp for grades.
+    const rot = clamp(pitchSlope * 0.85 + rollAngle, -0.22, 0.22)
+
+    // 4. Pivot = rear-right tire contact on gRear + curve drift offset.
+    const px = sLeft + R.u * drawW + driftX
     const py = gRear
     ctx.save()
     ctx.translate(px, py)
@@ -2355,7 +2365,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
       Math.ceil(drawW), Math.ceil(drawH))
     ctx.restore()
 
-    // Debug: 3 tire points through the SAME transform (blue=RL, green=R, red=F).
+    // 5. Debug: 3 tire points through the SAME transform (blue=RL, green=R, red=F).
     if (debugOn) {
       const label = (x, y, text, col) => {
         ctx.font = '10px monospace'
@@ -2376,10 +2386,10 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
       ctx.fillStyle = '#00a2ff'; ctx.beginPath(); ctx.arc(pRL.x, pRL.y, 4, 0, 6.2832); ctx.fill()
       ctx.fillStyle = '#00ff00'; ctx.beginPath(); ctx.arc(px, py, 4, 0, 6.2832); ctx.fill()
       ctx.fillStyle = '#ff0000'; ctx.beginPath(); ctx.arc(pF.x, pF.y, 4, 0, 6.2832); ctx.fill()
-      label(pRL.x + 8, pRL.y + 2, 'RL rear-left', '#00a2ff')
-      label(px + 8, py + 2, 'R rear-right', '#00ff00')
-      label(pF.x + 8, pF.y - 12, 'F front-right', '#ff0000')
-      label(px - 150, py + 22, `rot=${(rot * 57.3).toFixed(1)}° iso=${(spriteBaseAngle * 57.3).toFixed(0)}° gRear=${gRear | 0} gFront=${gFront | 0}`, '#ffffff')
+      label(pRL.x + 8, pRL.y + 2, 'RL', '#00a2ff')
+      label(px + 8, py + 2, 'R', '#00ff00')
+      label(pF.x + 8, pF.y - 12, 'F', '#ff0000')
+      label(px - 160, py + 22, `rot=${(rot * 57.3).toFixed(1)}° iso=${(spriteBaseAngle * 57.3).toFixed(0)}° pitchSlope=${(pitchSlope * 57.3).toFixed(1)}° turn=${turnFactor.toFixed(2)} gRear=${gRear | 0} gFront=${gFront | 0}`, '#ffffff')
     }
     return drawH
   }
@@ -2716,7 +2726,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const camYLift = clamp(roadRiseAhead, 0, 2.0) * 1.6 // smooth lift, no hard threshold flicker
   const carZBase = camZ + 6.4 - camYLift * 0.5 // surge forward when cresting
   const carZ = carZBase
-  const carLatOff = 4.1 - 1.5 // 2.6 — pivot now at R.u=0.615 pushes sprite right; pull world pos left to stay on the lane (knob: 1.8 → 2.4 for more center)
+  const carLatOff = 4.1 - 1.9 // 2.2 — keep rear-left tire on screen, car on the lane (knob: 1.7 → hug right edge, 2.4 → more center)
   const carXW = roadXAt(carZ) + carLatOff
   const FOCAL = H * 3.4
   const camX = carXW + (VP.x - W * 0.26) * 6.4 / FOCAL // camera follows car laterally; car pinned left (~26% width), road flows left-to-right; no per-frame FOV jumps because camX moves in sync with carXW
@@ -2963,6 +2973,9 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const gFrontP = project(roadXAt(carZ + wheelbase) + carLatOff, roadYAt(carZ + wheelbase), carZ + wheelbase)
     const gRear = gRearP ? gRearP.y : carBaseY
     const gFront = gFrontP ? gFrontP.y : carBaseY
+    // Screen-x shift between the front and rear axles (curve signal): the road
+    // bends under the car, so gFrontP.x slides ahead of gRearP.x into a turn.
+    const roadDx = (gFrontP && gRearP) ? (gFrontP.x - gRearP.x) : 0
 
     // ---- groundAtX: road surface screen-y at screen x (for wheel contact).
     const groundAtX = (x) => {
@@ -2979,12 +2992,12 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
 
     return { carW, carCx, carCxAdj, carBaseY, gRear, gFront, roadPitchDeg,
              frontEdgeSeek, rearEdgeSeek, groundAtX,
-             roadRightEdgeX, narrowFactor }
+             roadRightEdgeX, narrowFactor, roadDx }
   })()
 
   const { carW, carCx, carCxAdj, carBaseY, gRear, gFront, roadPitchDeg,
           frontEdgeSeek, rearEdgeSeek, groundAtX,
-          roadRightEdgeX, narrowFactor } = car
+          roadRightEdgeX, narrowFactor, roadDx } = car
 
   const carH = carW * (DRIVE_CAR_MATRIX.length / DRIVE_CAR_MATRIX[0].length)
 
@@ -3002,7 +3015,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     quad(atP(zB, roadHalfW - 0.18), atP(zB, roadHalfW), atP(zA, roadHalfW), atP(zA, roadHalfW - 0.18), pal.accent)
   }
 
-  drawDriveCar(ctx, pal, variant, carCxAdj, carBaseY, carW, tSec, heavePx, pitchPx, speedN, 0, groundAtX, el, frontEdgeSeek, rearEdgeSeek, gRear, gFront, narrowFactor)
+  drawDriveCar(ctx, pal, variant, carCxAdj, carBaseY, carW, tSec, heavePx, pitchPx, speedN, 0, groundAtX, el, frontEdgeSeek, rearEdgeSeek, gRear, gFront, narrowFactor, roadDx)
 
   // --- Debug overlay: anchor points + force arrows (toggle with D key) ---
   const debug = (() => { try { return localStorage.getItem('ap_drive_debug') === '1' } catch (e) { return false } })()
