@@ -2317,29 +2317,45 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     return Math.round(dy)
   }
   // External (smooth) image: 3/4 high rear-quarter car on a 2.5D road.
-  // Rigid single-piece transform (no per-strip shear → roof & wing stay
-  // parallel). The rear-axle tire is the pivot and sits on gRear; a light
-  // tilt from the road slope makes the front track gFront without crumpling
-  // the body. Debug pivots are computed THROUGH the same rotation.
+  // Rigid single-piece transform; the rear-RIGHT tire (R) is the pivot and
+  // sits on gRear. The sprite's own isometric wheelbase angle is compensated
+  // so the front wheel doesn't float on a flat road. Debug points (RL/R/F)
+  // are computed THROUGH the same transform.
   if (spr.__smooth) {
-    const R = { u: 0.459, vBot: 0.920 }   // rear-axle tire (near, lowest)
-    const F = { u: 0.928, vBot: 0.486 }   // front far tire
+    // Accurate tire-contact UVs for the final 512x288 sprite.
+    const RL = { u: 0.145, vBot: 0.865 }  // rear-left (tread bottom edge)
+    const R  = { u: 0.615, vBot: 0.905 }  // rear-right (primary pivot)
+    const F  = { u: 0.855, vBot: 0.655 }  // front-right
     let debugOn = false
     try { debugOn = localStorage.getItem('ap_drive_debug') === '1' } catch (e) {}
-    // Light rigid tilt from the road slope (preserves body parallelism).
-    const slope = Math.atan2(gFront - gRear, Math.max(1, Math.abs(F.u - R.u) * carWn))
-    const rot = clamp(slope, -0.08, 0.08)
-    // Rear-axle tire = pivot, sitting on gRear.
-    const px = left + R.u * carWn
+
+    // Bug#1: preserve aspect ratio — no independent X squish from narrowFactor.
+    const carAspect = spr.height / spr.width
+    const drawW = carW
+    const drawH = carW * carAspect
+    const sLeft = cx - drawW / 2   // full-width centering (narrowFactor off for smooth)
+
+    // Bug#2: compensate the sprite's own wheelbase angle so F doesn't float
+    // on a flat road. Apply only a fraction (0.35) of the delta so the body
+    // keeps its natural 3/4 look.
+    const dxWheels = (F.u - R.u) * drawW
+    const dyWheels = (F.vBot - R.vBot) * drawH   // negative: F is higher in UV
+    const spriteBaseAngle = Math.atan2(dyWheels, dxWheels)
+    const roadAngle       = Math.atan2(gFront - gRear, dxWheels)
+    const rot = clamp((roadAngle - spriteBaseAngle) * 0.35, -0.09, 0.09)
+
+    // Bug#3: pivot = rear-right tire contact, sitting exactly on gRear.
+    const px = sLeft + R.u * drawW
     const py = gRear
     ctx.save()
     ctx.translate(px, py)
     ctx.rotate(rot)
     ctx.drawImage(spr, 0, 0, spr.width, spr.height,
-      -R.u * carWn, -R.vBot * carH,
-      Math.ceil(carWn), carH)
+      -R.u * drawW, -R.vBot * drawH,
+      Math.ceil(drawW), Math.ceil(drawH))
     ctx.restore()
-    // --- Debug: tire positions THROUGH the same rotation (match the tires) ---
+
+    // Debug: 3 tire points through the SAME transform (blue=RL, green=R, red=F).
     if (debugOn) {
       const label = (x, y, text, col) => {
         ctx.font = '10px monospace'
@@ -2350,16 +2366,22 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
         ctx.fillText(text, x, y)
       }
       const cA = Math.cos(rot), sA = Math.sin(rot)
-      const fx0 = (F.u - R.u) * carWn, fy0 = (F.vBot - R.vBot) * carH  // front tire offset from pivot
-      const fx = px + fx0 * cA - fy0 * sA
-      const fy = py + fx0 * sA + fy0 * cA
+      const uvToScreen = (pt) => {
+        const dx = (pt.u - R.u) * drawW
+        const dy = (pt.vBot - R.vBot) * drawH
+        return { x: px + dx * cA - dy * sA, y: py + dx * sA + dy * cA }
+      }
+      const pRL = uvToScreen(RL)
+      const pF = uvToScreen(F)
+      ctx.fillStyle = '#00a2ff'; ctx.beginPath(); ctx.arc(pRL.x, pRL.y, 4, 0, 6.2832); ctx.fill()
       ctx.fillStyle = '#00ff00'; ctx.beginPath(); ctx.arc(px, py, 4, 0, 6.2832); ctx.fill()
-      ctx.fillStyle = '#ff0000'; ctx.beginPath(); ctx.arc(fx, fy, 4, 0, 6.2832); ctx.fill()
-      label(px + 8, py + 2, 'rear tire', '#00ff00')
-      label(fx + 8, fy - 12, 'front tire', '#ff0000')
-      label(px - 150, py + 20, `rot=${(rot * 57.3).toFixed(1)}°  gRear=${gRear|0} gFront=${gFront|0}`, '#ffffff')
+      ctx.fillStyle = '#ff0000'; ctx.beginPath(); ctx.arc(pF.x, pF.y, 4, 0, 6.2832); ctx.fill()
+      label(pRL.x + 8, pRL.y + 2, 'RL rear-left', '#00a2ff')
+      label(px + 8, py + 2, 'R rear-right', '#00ff00')
+      label(pF.x + 8, pF.y - 12, 'F front-right', '#ff0000')
+      label(px - 150, py + 22, `rot=${(rot * 57.3).toFixed(1)}° iso=${(spriteBaseAngle * 57.3).toFixed(0)}° gRear=${gRear | 0} gFront=${gFront | 0}`, '#ffffff')
     }
-    return carH
+    return drawH
   }
   // ASCII sprites: full strip-based drawing with physics
   const contactAt = (u) => {
@@ -2694,7 +2716,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const camYLift = clamp(roadRiseAhead, 0, 2.0) * 1.6 // smooth lift, no hard threshold flicker
   const carZBase = camZ + 6.4 - camYLift * 0.5 // surge forward when cresting
   const carZ = carZBase
-  const carLatOff = 4.1 - 1.1 // keep right wheels on the asphalt, not the red shoulder (knob: raise → hug the edge)
+  const carLatOff = 4.1 - 1.5 // 2.6 — pivot now at R.u=0.615 pushes sprite right; pull world pos left to stay on the lane (knob: 1.8 → 2.4 for more center)
   const carXW = roadXAt(carZ) + carLatOff
   const FOCAL = H * 3.4
   const camX = carXW + (VP.x - W * 0.26) * 6.4 / FOCAL // camera follows car laterally; car pinned left (~26% width), road flows left-to-right; no per-frame FOV jumps because camX moves in sync with carXW
