@@ -2252,7 +2252,7 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
     spr.__smooth = false  // ASCII sprite: pixelated
     return spr
   }
-function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx, speedN, tiltDeg, groundAtX, el, frontEdgeSeek, rearEdgeSeek, gRear, gFront, narrowFactor = 1.0, roadDx = 0) {
+function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx, speedN, tiltDeg, groundAtX, el, frontEdgeSeek, rearEdgeSeek, gRear, gFront, narrowFactor = 1.0, curveX = 0) {
   const spr = buildDriveCarSprite(pal, variant, tiltDeg)
   const carWn = carW * narrowFactor  // narrowed width
   const scale = carWn / spr.width
@@ -2345,11 +2345,14 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     const baseRoadDy = -65 * (drawH / 288)   // reference perspective drop
     const pitchSlope = Math.atan2(roadDy - baseRoadDy, Math.max(40, Math.abs(dxWheels)))
 
-    // Curve drift (lateral lane shift) + body roll from road curvature (roadDx
-    // is gFrontP.x - gRearP.x, passed in from drawDrive; 0 on a straight road).
-    const turnFactor = clamp(roadDx / Math.max(60, drawW * 0.25), -1.2, 1.2)
-    const driftX     = -turnFactor * (drawW * 0.08)   // tail slides out of the corner
-    const rollAngle  = turnFactor * 0.065              // lean into the corner
+    // Curve drift + body roll from curvature. curveX is the screen-space 2nd
+    // difference of the centerline (~0 on a straight road, modulates on a bend),
+    // passed in from drawDrive. G turns screen-bend into a turnFactor — dial it
+    // from the 'curve=' readout in the debug line below.
+    const G = 25
+    const turnFactor = clamp(curveX / G, -0.8, 0.8)
+    const driftX     = -turnFactor * (drawW * 0.06)   // tail slides out of the corner
+    const rollAngle  = turnFactor * 0.05              // lean into the corner
 
     // Full 1:1 pitch reaction (0.85) + curve roll; generous clamp for grades.
     const rot = clamp(pitchSlope * 0.85 + rollAngle, -0.22, 0.22)
@@ -2389,7 +2392,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
       label(pRL.x + 8, pRL.y + 2, 'RL', '#00a2ff')
       label(px + 8, py + 2, 'R', '#00ff00')
       label(pF.x + 8, pF.y - 12, 'F', '#ff0000')
-      label(px - 160, py + 22, `rot=${(rot * 57.3).toFixed(1)}° iso=${(spriteBaseAngle * 57.3).toFixed(0)}° pitchSlope=${(pitchSlope * 57.3).toFixed(1)}° turn=${turnFactor.toFixed(2)} gRear=${gRear | 0} gFront=${gFront | 0}`, '#ffffff')
+      label(px - 150, py + 22, `rot=${(rot * 57.3).toFixed(1)}° iso=${(spriteBaseAngle * 57.3).toFixed(0)}° pitch=${(pitchSlope * 57.3).toFixed(1)}° turn=${turnFactor.toFixed(2)} curve=${curveX.toFixed(1)} gRear=${gRear | 0}`, '#ffffff')
     }
     return drawH
   }
@@ -2975,7 +2978,16 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const gFront = gFrontP ? gFrontP.y : carBaseY
     // Screen-x shift between the front and rear axles (curve signal): the road
     // bends under the car, so gFrontP.x slides ahead of gRearP.x into a turn.
-    const roadDx = (gFrontP && gRearP) ? (gFrontP.x - gRearP.x) : 0
+    // NOTE: replaced by curveX below — the plain front-rear screen separation
+    // is dominated by perspective (the farther front axle is always pulled to
+    // the VP), so it pinned turn at the clamp even on straight road.
+    // Curvature signal: screen-space 2nd difference of the centerline x.
+    // ~0 on a straight road, modulates with the actual bend.
+    const curveW = 3.0
+    const cA = project(roadXAt(carZ - curveW) + carLatOff, roadYAt(carZ - curveW), carZ - curveW)
+    const cB = project(roadXAt(carZ) + carLatOff, roadYAt(carZ), carZ)
+    const cC = project(roadXAt(carZ + curveW) + carLatOff, roadYAt(carZ + curveW), carZ + curveW)
+    const curveX = (cA && cB && cC) ? (cC.x - 2 * cB.x + cA.x) : 0
 
     // ---- groundAtX: road surface screen-y at screen x (for wheel contact).
     const groundAtX = (x) => {
@@ -2992,12 +3004,12 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
 
     return { carW, carCx, carCxAdj, carBaseY, gRear, gFront, roadPitchDeg,
              frontEdgeSeek, rearEdgeSeek, groundAtX,
-             roadRightEdgeX, narrowFactor, roadDx }
+             roadRightEdgeX, narrowFactor, curveX }
   })()
 
   const { carW, carCx, carCxAdj, carBaseY, gRear, gFront, roadPitchDeg,
           frontEdgeSeek, rearEdgeSeek, groundAtX,
-          roadRightEdgeX, narrowFactor, roadDx } = car
+          roadRightEdgeX, narrowFactor, curveX } = car
 
   const carH = carW * (DRIVE_CAR_MATRIX.length / DRIVE_CAR_MATRIX[0].length)
 
@@ -3015,7 +3027,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     quad(atP(zB, roadHalfW - 0.18), atP(zB, roadHalfW), atP(zA, roadHalfW), atP(zA, roadHalfW - 0.18), pal.accent)
   }
 
-  drawDriveCar(ctx, pal, variant, carCxAdj, carBaseY, carW, tSec, heavePx, pitchPx, speedN, 0, groundAtX, el, frontEdgeSeek, rearEdgeSeek, gRear, gFront, narrowFactor, roadDx)
+  drawDriveCar(ctx, pal, variant, carCxAdj, carBaseY, carW, tSec, heavePx, pitchPx, speedN, 0, groundAtX, el, frontEdgeSeek, rearEdgeSeek, gRear, gFront, narrowFactor, curveX)
 
   // --- Debug overlay: anchor points + force arrows (toggle with D key) ---
   const debug = (() => { try { return localStorage.getItem('ap_drive_debug') === '1' } catch (e) { return false } })()
