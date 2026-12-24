@@ -2548,18 +2548,13 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   return carH
 }
 
-function drawDriveScene(ctx, W, H, pal, sceneIdx, tSec, alpha, procCycle, sceneScale = 1) {
+function drawDriveScene(ctx, W, H, pal, sceneIdx, tSec, alpha, procCycle, horizonY = H * 0.46, verticalOffset = 0) {
   ctx.save()
   ctx.globalAlpha *= alpha
-  const horizonY = H * 0.46
-  // Scene silhouettes travel toward/away from the vanishing line instead
-  // of fading as flat stickers. Scale is anchored at the visible horizon.
-  if (sceneScale !== 1) {
-    const horizonX = W * 0.75
-    ctx.translate(horizonX, horizonY)
-    ctx.scale(sceneScale, sceneScale)
-    ctx.translate(-horizonX, -horizonY)
-  }
+
+  // The whole distant scene moves through the horizon plane (vertical
+  // translate), not a zoom toward the vanishing point.
+  ctx.translate(0, verticalOffset)
   // Procedural cycle seed: keeps each scene's look but shifts internal
   // placement/density every cycle so the road never repeats exactly.
   const pc = procCycle || 0
@@ -2577,6 +2572,25 @@ function drawDriveScene(ctx, W, H, pal, sceneIdx, tSec, alpha, procCycle, sceneS
       const bh = H * (0.13 + driveRnd(bi, 2) * 0.25)
       const by = horizonY - bh
       pxRect(ctx, bx, by, bw, bh, pal.accent)
+      ctx.strokeStyle = pal.ink
+      ctx.lineWidth = 1.5
+      ctx.strokeRect(
+        Math.round(bx) + 0.5,
+        Math.round(by) + 0.5,
+        Math.max(1, Math.round(bw) - 1),
+        Math.max(1, Math.round(bh) - 1)
+      )
+      // Roof cap and a visible side plane.
+      ctx.fillStyle = pal.dark
+      ctx.beginPath()
+      ctx.moveTo(bx + bw, by)
+      ctx.lineTo(bx + bw + 5, by + 4)
+      ctx.lineTo(bx + bw + 5, by + bh)
+      ctx.lineTo(bx + bw, by + bh)
+      ctx.closePath()
+      ctx.fill()
+      ctx.strokeStyle = pal.ink
+      ctx.stroke()
       // stepped setback crown on taller towers
       if (bh > H * 0.26) pxRect(ctx, bx + bw * 0.22, by - H * 0.05, bw * 0.56, H * 0.05, pal.accent)
       // big diagonal shadow across the face (black-cloak comic style)
@@ -2629,16 +2643,41 @@ function drawDriveScene(ctx, W, H, pal, sceneIdx, tSec, alpha, procCycle, sceneS
     // FOREST: one local pine cluster on a small rise at the right horizon,
     // two depth rows (accent back row, dark front row), slow drift inside
     // the cluster range only.
-    const pine = (tx, baseY, th, tw2, col, alpha) => {
-      // stepped crown: tiers WIDEN downward (bottom tier widest) + tip
-      for (let s2 = 0; s2 < 4; s2++) {
-        const wdt = tw2 * (1.0 - s2 * 0.22)
-        pxRect(ctx, tx + (tw2 - wdt) / 2, baseY - th * ((s2 + 1) / 4) - 2, wdt, th / 4 + 2, col, alpha)
-      }
-      pxRect(ctx, tx + tw2 * 0.36, baseY - th - 5, tw2 * 0.28, 4, col, alpha)
-      pxRect(ctx, tx + tw2 * 0.43, baseY - th - 9, tw2 * 0.14, 4, col, alpha)
-      pxRect(ctx, tx + tw2 / 2 - 1, baseY - 2, 3, 5, pal.dark, alpha)
+    const pine = (tx, baseY, th, tw, col, alpha) => {
+      ctx.save()
+      ctx.globalAlpha *= alpha
 
+      for (let tier = 0; tier < 3; tier++) {
+        const halfW = tw * (0.24 + tier * 0.16)
+        const topY = baseY - th * (1 - tier * 0.27)
+        const bottomY = baseY - th * (0.42 - tier * 0.18)
+
+        ctx.beginPath()
+        ctx.moveTo(tx, topY)
+        ctx.lineTo(tx - halfW, bottomY)
+        ctx.lineTo(tx + halfW, bottomY)
+        ctx.closePath()
+
+        ctx.fillStyle = col
+        ctx.fill()
+        ctx.strokeStyle = pal.ink
+        ctx.lineWidth = 1.35
+        ctx.stroke()
+
+        // Inner branch contour.
+        ctx.beginPath()
+        ctx.moveTo(tx - halfW * 0.45, bottomY - 2)
+        ctx.lineTo(tx, bottomY - th * 0.12)
+        ctx.lineTo(tx + halfW * 0.45, bottomY - 2)
+        ctx.strokeStyle = pal.accent
+        ctx.lineWidth = 1
+        ctx.stroke()
+      }
+
+      ctx.fillStyle = pal.dark
+      ctx.fillRect(tx - 2, baseY - 5, 4, 6)
+
+      ctx.restore()
     }
     const clusterX0 = W * 0.64
     const clusterX1 = W * 0.93
@@ -2945,27 +2984,83 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     hitOut.popup = null
     hitOut.driveExit = driveExitRect(W)
   }
-  const ANCHOR_VP = { x: W * 0.75, y: H / 3 }
-  // Optical centre of the rendering projection. Kept at a fixed height so
-  // the horizon stays inside the frame (~26%) and does not chase the
-  // previous frame's solved camera pitch (no one-frame feedback loop).
-  // The wheel anchor still uses ANCHOR_VP (legacy H/3) so the car stays
-  // at its screen position; only the scene projection shifts.
-  const VP = { x: W * 0.75, y: H * 0.26 }
-  // --- motion model: chill cruise, periodic surge, lane wander, bumps
-  const surgePh = el % 11
-  const surge = surgePh < 1.8 ? Math.sin((surgePh / 1.8) * Math.PI) : 0
-  const speedN = clamp(1.15 + 0.3 * Math.sin(el * 0.31) + 0.6 * surge, 0.6, 2.1)
-  // Integral of speedN: phases must accumulate speed, never multiply
-  // elapsed time by the CURRENT speed (that jumps as speed oscillates).
-  const surgeIntegral = (tt) => {
-    const full = Math.floor(tt / 11)
-    const rem = tt - full * 11
-    const pulse = (2 * 1.8) / Math.PI
-    const part = rem < 1.8 ? (1.8 / Math.PI) * (1 - Math.cos((Math.PI * rem) / 1.8)) : pulse
-    return full * pulse + part
+  // Responsive composition: target range is 3:1 .. 1:1.
+  const aspect = clamp(W / Math.max(1, H), 1, 3)
+  const wideT = clamp((aspect - 1) / 2, 0, 1)
+
+  // Scenic horizon: approximately 22–24% of the image height.
+  const sceneHorizonY = H * (0.22 + 0.02 * wideT)
+
+  // Optical centre. This is NOT the screen position of the car.
+  const VP = {
+    x: W * 0.72,
+    y: H / 3,
   }
-  const speedPhase = 1.15 * el + 0.97 * (1 - Math.cos(el * 0.31)) + 0.6 * surgeIntegral(el)
+
+  // Wider field of view than the previous 5.5H setup.
+  const FOCAL = H * 1.5
+
+  // Keep the road functions available before calculating speed and grade.
+  const roadYAt = (z) =>
+    2.1 * Math.sin(z * 0.021) +
+    1.05 * Math.sin(z * 0.047 + 1.7) +
+    0.45 * Math.sin(z * 0.11 + 0.6)
+
+  const roadXAt = (z) =>
+    5.0 * Math.sin(z * 0.0085 + 0.4) +
+    2.2 * Math.sin(z * 0.021 + 2.1)
+
+  const nowTs = tNow
+  const dtDrive = drawDrive.lastTs
+    ? clamp((nowTs - drawDrive.lastTs) / 1000, 0, 0.1)
+    : 0
+  drawDrive.lastTs = nowTs
+
+  // The baseline follow distance adapts to aspect ratio.
+  // 3:1 -> 4m; 2:1 -> 6m; 1:1 -> 12m.
+  const baseCarGap = 12 / aspect
+
+  const gradeAt = (z) =>
+    Math.atan2(
+      roadYAt(z + 2.6) - roadYAt(z - 2.6),
+      5.2
+    )
+
+  // Base cruise / surge model remains, but terrain now affects actual
+  // forward movement instead of only changing visual speed streaks.
+  const surgePh = el % 11
+  const surge = surgePh < 1.8
+    ? Math.sin((surgePh / 1.8) * Math.PI)
+    : 0
+
+  const baseSpeedN = clamp(
+    1.15 + 0.3 * Math.sin(el * 0.31) + 0.6 * surge,
+    0.6,
+    2.1
+  )
+
+  const previousPhase = Number.isFinite(drawDrive.speedPhase)
+    ? drawDrive.speedPhase
+    : 0
+
+  const previousCamZ = previousPhase * 6.5
+  const speedGradeN = clamp(
+    gradeAt(previousCamZ + baseCarGap) / 0.14,
+    -1,
+    1
+  )
+
+  // Uphill: slower. Downhill: faster.
+  const speedN = clamp(
+    baseSpeedN * (1 - 0.22 * speedGradeN),
+    0.45,
+    2.4
+  )
+
+  // Stateful integration: movement rate is now genuinely affected by grade.
+  drawDrive.speedPhase = previousPhase + speedN * dtDrive
+  const speedPhase = drawDrive.speedPhase
+  const camZ = speedPhase * 6.5
   const lane = (Math.sin(el * 0.13) + 0.6 * Math.sin(el * 0.047 + 2)) / 1.6
   // Suspension as a damped spring: each ground bump fires an analytic
   // oscillator response (deterministic in el, no accumulated state).
@@ -2985,58 +3080,6 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const pitchPx = (springAt(el + 0.07) - springAt(el - 0.07)) * H * 0.12 + surge * H * 0.028 * hs
   const hillOff = speedPhase * 24 * 1.03
 
-  // --- sky: ONE flat tone = the accent darkened by time of day (per
-  // scene; ground below is the full accent, like the car body — the
-  // whole world is one fill, read by dark contours, cf. reference).
-  const skyDarkAmt = [0.72, 0.58, 0.82, 0.66]
-  const sceneDurS = DRIVE_SCENE_MS / 1000
-  const sceneClock = el / sceneDurS
-  const procCycle = Math.floor(sceneClock)
-  const scenePhase = fract(sceneClock)
-  const hasManualScene = Number.isInteger(o.sceneIndex) && o.sceneIndex >= 0
-  const sceneIdx = hasManualScene ? o.sceneIndex % 4 : procCycle % 4
-  const nextScene = (sceneIdx + 1) % 4
-  // Last 20% of the cycle is a spatial transition, not an opacity crossfade.
-  // The old scene collapses into the horizon while the next grows out of it.
-  const sceneBlend = hasManualScene ? 0 : smoothstep(0.80, 1, scenePhase)
-  const nextSkyIdx = (sceneIdx + 1) % 4
-  const skyCol = mixHex(pal.accent, pal.dark, skyDarkAmt[sceneIdx])
-  const nextSkyCol = mixHex(pal.accent, pal.dark, skyDarkAmt[nextSkyIdx])
-  const sceneHorizonY = H * 0.46
-
-  pxRect(ctx, 0, 0, W, H, pal.accent)
-  pxRect(ctx, 0, 0, W, sceneHorizonY + 2, skyCol)
-  if (sceneBlend > 0) {
-    // Reveal the incoming sky upward from the horizon line; no global fade.
-    ctx.save()
-    const revealH = sceneHorizonY * sceneBlend
-    ctx.beginPath()
-    ctx.rect(0, sceneHorizonY - revealH, W, revealH + 2)
-    ctx.clip()
-    pxRect(ctx, 0, 0, W, sceneHorizonY + 2, nextSkyCol)
-    ctx.restore()
-  }
-
-  // Sparse sky pixels remain palette-locked while the sky plane rolls over.
-  for (let i = 0; i < 22; i++) {
-    const sx = driveRnd(i, 31) * W
-    const sy = driveRnd(i, 32) * H * 0.3
-    const tw = 0.35 + 0.4 * Math.abs(Math.sin(tSec * (0.7 + driveRnd(i, 33)) + i))
-    pxRect(ctx, sx, sy, driveRnd(i, 34) > 0.8 ? 3 : 2, 2, pal.cream, tw * 0.7)
-  }
-
-  // Background landmarks move in depth around the horizon anchor.
-  if (sceneBlend <= 0.001) {
-    drawDriveScene(ctx, W, H, pal, sceneIdx, tSec, 1, procCycle, 1)
-  } else {
-    const outgoingScale = Math.max(0.001, 1 - sceneBlend)
-    const incomingScale = Math.max(0.001, sceneBlend)
-    drawDriveScene(ctx, W, H, pal, sceneIdx, tSec, 1, procCycle, outgoingScale)
-    if (sceneBlend > 0.005) {
-      drawDriveScene(ctx, W, H, pal, nextScene, tSec, 1, procCycle + 1, incomingScale)
-    }
-  }
-
   // --- hills: two scrolling silhouette layers (algorithmic hill drift
   // fills very wide panes; the ground stays "unreachable" at the VP)
   // One terrain heightfield drives hills, crest, road occlusion and
@@ -3052,7 +3095,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     }
   }
   // Far hill = accent ground mass against the tinted sky, dark contour on top.
-  const farTopAt = (x) => terrainTopAt(x, H * 0.26 + H * 0.035, H * 0.02, 1.7)
+  const farTopAt = (x) => terrainTopAt(x, sceneHorizonY + H * 0.035, H * 0.02, 1.7)
 
   // --- road geometry: the road ENTERS FROM THE LEFT BORDER (wide there,
   // under the car), crosses the centre at half width, and tapers to the
@@ -3062,13 +3105,6 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // centreline + elevation in world metres, pinhole projection with
   // principal point at the vanishing point. Segments are painted
   // far -> near, so hills occlude correctly by construction.
-  const roadYAt = (z) => 2.1 * Math.sin(z * 0.021) + 1.05 * Math.sin(z * 0.047 + 1.7) + 0.45 * Math.sin(z * 0.11 + 0.6)
-  const roadXAt = (z) => 5.0 * Math.sin(z * 0.0085 + 0.4) + 2.2 * Math.sin(z * 0.021 + 2.1)
-  const camZ = speedPhase * 6.5
-  // Low chase camera: do not lift the camera ahead of a crest.
-  // Let the road and car rise through the frame naturally.
-  const camYLift = 0
-  const carZ = camZ + 6.4
   const roadHalfW = 4.1
   // --- Steering: ArrowLeft/ArrowRight (or A/D) moves the car laterally
   // across the lane; smooth lerp keeps it from snapping. dt from last frame.
@@ -3079,10 +3115,6 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const latMax = roadHalfW - laneMargin
   const latStart = latMax
 
-  const nowTs = tNow
-  const dtDrive = drawDrive.lastTs ? clamp((nowTs - drawDrive.lastTs) / 1000, 0, 0.1) : 0
-  drawDrive.lastTs = nowTs
-
   if (drawDrive.latTarget === undefined) drawDrive.latTarget = latStart
   if (drawDrive.latCurrent === undefined) drawDrive.latCurrent = latStart
   if (driveKeys.left)  drawDrive.latTarget = Math.max(latMin, drawDrive.latTarget - steerSpeed * dtDrive)
@@ -3091,36 +3123,6 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   drawDrive.latCurrent += (drawDrive.latTarget - drawDrive.latCurrent) * Math.min(1, steerLerp * dtDrive)
   const carLatOff = drawDrive.latCurrent
   const carXW = roadXAt(carZ) + carLatOff
-  // Longer lens lowers the apparent viewing angle and gives the car more
-  // presence without changing the rigid three-contact sprite fit.
-  const FOCAL = H * 5.5
-  const CAMERA_CLEARANCE = 0.9
-
-  const legacyCamX =
-    carXW + (ANCHOR_VP.x - W * 0.26) * 6.4 / FOCAL
-
-  drawDrive.camYSmooth =
-    drawDrive.camYSmooth ?? (roadYAt(carZ - 6) + CAMERA_CLEARANCE)
-
-  const legacyCamYTarget =
-    roadYAt(carZ - 6) + CAMERA_CLEARANCE + camYLift
-
-  drawDrive.camYSmooth +=
-    (legacyCamYTarget - drawDrive.camYSmooth) * 0.25
-
-  const legacyCamY = drawDrive.camYSmooth
-
-  const legacyProject = (X, Y, Z) => {
-    const dz = Math.max(Z - camZ, 2.2)
-    const s = FOCAL / dz
-    return {
-      x: ANCHOR_VP.x + (X - legacyCamX) * s,
-      y: ANCHOR_VP.y - (Y - legacyCamY) * s,
-      s,
-      z: Z,
-    }
-  }
-
   const wheelbase = 2.6
   const rearTrackWidth = 1.45
 
@@ -3142,7 +3144,20 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     z: carZ,
   }
 
-  const rearScreenAnchor = legacyProject(cameraRear.x, cameraRear.y, cameraRear.z)
+  // R is the near-side rear wheel, not the centre of the car.
+  // Its screen anchor is calculated for the actual sprite geometry.
+  //
+  // The anchor moves with aspect ratio:
+  // 3:1 -> 0.80H, 2:1 -> 0.72H, 1:1 -> 0.68H
+  //
+  // A subtle grade offset makes the car travel vertically through
+  // the composition instead of being pinned to one screen row.
+  const anchorYBase = 0.68 + 0.04 * wideT + 0.08 * wideT * wideT
+
+  const anchorScreen = {
+    x: W * 0.53,
+    y: H * (anchorYBase - 0.025 * roadGradeN),
+  }
 
   const cameraPose = solveDriveCameraPose({
     focal: FOCAL,
@@ -3174,6 +3189,108 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const cameraDepthAt = cameraPose.cameraDepthAt
   const cameraFitError = cameraPose.fitError
   const project = cameraPose.project
+
+  // --- Background composition and spatial scene transition.
+  const skyDarkAmt = [0.72, 0.58, 0.82, 0.66]
+  const sceneDurS = DRIVE_SCENE_MS / 1000
+  const sceneClock = el / sceneDurS
+  const procCycle = Math.floor(sceneClock)
+  const scenePhase = fract(sceneClock)
+
+  const hasManualScene =
+    Number.isInteger(o.sceneIndex) && o.sceneIndex >= 0
+
+  const sceneIdx = hasManualScene
+    ? o.sceneIndex % 4
+    : procCycle % 4
+
+  const nextScene = (sceneIdx + 1) % 4
+
+  // Last 22% of the cycle is devoted to the horizon crossing.
+  const sceneBlend = hasManualScene
+    ? 0
+    : smoothstep(0.78, 1, scenePhase)
+
+  const skyCol = mixHex(pal.accent, pal.dark, skyDarkAmt[sceneIdx])
+
+  const nextSkyCol = mixHex(pal.accent, pal.dark, skyDarkAmt[nextScene])
+
+  // Ground plane plus sky plane.
+  pxRect(ctx, 0, 0, W, H, pal.accent)
+  pxRect(ctx, 0, 0, W, sceneHorizonY + 2, skyCol)
+
+  // New sky is revealed upwards from the horizon.
+  // This is a spatial wipe, not a global fade.
+  if (sceneBlend > 0) {
+    ctx.save()
+    const revealH = sceneHorizonY * sceneBlend
+
+    ctx.beginPath()
+    ctx.rect(
+      0,
+      sceneHorizonY - revealH,
+      W,
+      revealH + 2
+    )
+    ctx.clip()
+
+    pxRect(ctx, 0, 0, W, sceneHorizonY + 2, nextSkyCol)
+    ctx.restore()
+  }
+
+  // Sparse palette-locked sky pixels.
+  for (let i = 0; i < 22; i++) {
+    const sx = driveRnd(i, 31) * W
+    const sy = driveRnd(i, 32) * sceneHorizonY * 0.75
+    const tw =
+      0.35 +
+      0.4 * Math.abs(
+        Math.sin(tSec * (0.7 + driveRnd(i, 33)) + i)
+      )
+
+    pxRect(
+      ctx,
+      sx,
+      sy,
+      driveRnd(i, 34) > 0.8 ? 3 : 2,
+      2,
+      pal.cream,
+      tw * 0.7
+    )
+  }
+
+  // Scene silhouettes are clipped to the sky plane.
+  // The outgoing scene sinks below the horizon.
+  // The incoming scene rises from below it.
+  ctx.save()
+  ctx.beginPath()
+  ctx.rect(0, 0, W, sceneHorizonY + 2)
+  ctx.clip()
+
+  const transitionTravel = H * 0.72
+
+  if (sceneBlend <= 0.001) {
+    drawDriveScene(
+      ctx, W, H, pal, sceneIdx, tSec, 1,
+      procCycle, sceneHorizonY, 0
+    )
+  } else {
+    drawDriveScene(
+      ctx, W, H, pal, sceneIdx, tSec, 1,
+      procCycle,
+      sceneHorizonY,
+      sceneBlend * transitionTravel
+    )
+
+    drawDriveScene(
+      ctx, W, H, pal, nextScene, tSec, 1,
+      procCycle + 1,
+      sceneHorizonY,
+      (1 - sceneBlend) * transitionTravel
+    )
+  }
+
+  ctx.restore()
 
   // One world-locked stream for both grass and roadside objects.
   // rel spans behind the camera (-12m) through the far scene (+108m);
@@ -3217,7 +3334,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     if (alpha !== undefined) ctx.globalAlpha *= alpha
     // Per-type scale so conifers stand well above grass and rocks:
     // grass 0.45, scrub 0.75, sign 1.15, conifer 1.7, rock 0.65
-    const propScale = [0.45, 0.75, 1.15, 1.7, 0.65][kind] || 1
+    const propScale = [0.45, 0.75, 1.15, 1.7, 0.65, 1.45][kind] || 1
     const u = (size * propScale) / 34
     ctx.translate(x, y)
     ctx.scale(u, u)
@@ -3249,11 +3366,20 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       drawPoly([[-17, -9], [-10, -19], [-14, -19], [-7, -29], [-10, -29], [0, -42], [10, -29], [7, -29], [14, -19], [10, -19], [18, -9]], pal.dark, pal.ink, lw)
       drawLine([[-10, -19], [0, -22], [10, -19]], pal.accent, lw * 0.8)
       drawLine([[-7, -29], [0, -32], [7, -29]], pal.cream, lw * 0.55)
-    } else {
+    } else if (kind === 4) {
       // Low roadside rock with a cut facet.
       drawPoly([[-20, 0], [-17, -9], [-8, -15], [2, -12], [10, -17], [19, -8], [21, 0]], pal.dark, pal.ink, lw)
       drawPoly([[-8, -14], [2, -12], [10, -17], [5, -7], [-6, -6]], pal.accent, pal.ink, lw * 0.65)
       drawLine([[-15, -5], [-5, -8]], pal.cream, lw * 0.5)
+    } else {
+      // Deciduous tree: trunk, irregular crown, separate contour masses.
+      drawPoly([[-3, 0], [-3, -23], [3, -23], [3, 0]], pal.dark, pal.ink, lw)
+      drawCircle(-11, -23, 10, pal.accent, pal.ink, lw * 0.75)
+      drawCircle(0, -31, 13, pal.dark, pal.ink, lw * 0.75)
+      drawCircle(12, -23, 11, pal.accent, pal.ink, lw * 0.75)
+      drawCircle(1, -17, 9, pal.dark, pal.ink, lw * 0.7)
+      drawLine([[-13, -23], [-8, -27], [-4, -26]], pal.cream, lw * 0.55)
+      drawLine([[2, -32], [7, -28], [11, -27]], pal.accent, lw * 0.7)
     }
     ctx.restore()
   }
@@ -3288,7 +3414,12 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const alpha = environmentAlpha(rel, P.cameraDepth)
     const kindR = driveRnd(i, 45)
     // 0 grass, 1 scrub, 2 road sign, 3 conifer, 4 rock.
-    const kind = kindR < 0.27 ? 0 : kindR < 0.49 ? 1 : kindR < 0.66 ? 2 : kindR < 0.85 ? 3 : 4
+    const kind =
+      kindR < 0.26 ? 0 :
+      kindR < 0.45 ? 1 :
+      kindR < 0.63 ? 2 :
+      kindR < 0.80 ? 3 :
+      kindR < 0.91 ? 4 : 5
     const draw = (after, carBounds) => {
       if (after && carBounds) {
         if (vx > carBounds.left - 6 && vx < carBounds.right + 6 && vy - sz * 1.6 < carBounds.baseY) return
@@ -3315,8 +3446,13 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const rel = fract(i / nRoadObjs + driveRnd(i, 91) * 0.02 - camZ / STREAM_SPAN) * STREAM_SPAN + STREAM_MIN_REL
     const zAbs = camZ + rel
     const type = ROAD_OBJ_TYPES[i % ROAD_OBJ_TYPES.length]
-    const lat = roadHalfW + 0.7 + driveRnd(i, 93) * 1.2 // left of road edge
-    const P = project(roadXAt(zAbs) - lat, roadYAt(zAbs), zAbs)
+    const side = i % 2 === 0 ? -1 : 1
+    const lat = roadHalfW + 0.7 + driveRnd(i, 93) * 1.2 // left or right of road edge
+    const P = project(
+      roadXAt(zAbs) + side * lat,
+      roadYAt(zAbs),
+      zAbs
+    )
     if (!P || P.cameraDepth <= NEAR) continue
     roadObjs.push({
       zAbs, type, lat, P, zi: rel, seed: i,
@@ -3450,6 +3586,21 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     }
     ctx.restore()
   }
+  // Approximate world-height multipliers for each landmark.
+  // The actual screen size is still determined by perspective (P.s).
+  const ROAD_OBJECT_SCALE = {
+    gas: 4.6,
+    motel: 4.7,
+    truck: 5.7,
+    parking: 4.3,
+  }
+
+  const roadObjectSize = (obj) =>
+    Math.min(
+      H * 0.72,
+      (ROAD_OBJECT_SCALE[obj.type] || 4.0) * obj.P.s
+    )
+
   let tuftIdx = 0
   // Near-plane clipping in WORLD space: quads crossing the camera plane
   // are clipped at dz=NEAR before projection. (Clamping dz bent geometry
@@ -3487,7 +3638,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const canvasW = W
   {
     const segLen = 3
-    const drawDist = 150
+    const drawDist = 220
     const zTop = Math.ceil((camZ + drawDist) / segLen) * segLen // world-anchored grid (dashes stream toward camera)
     for (let z = zTop; z > camZ - 2; z -= segLen) {
       const z1 = z
@@ -3524,7 +3675,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
         if (obj.afterCar) continue
         const pp = obj.P
         if (pp.x >= -300 && pp.x <= canvasW + 300 && pp.y >= -20 && pp.y <= H + 20) {
-          const sz = Math.min(H * 0.75, 2.6 * pp.s)
+          const sz = roadObjectSize(obj)
           drawRoadObject(pp.x, pp.y, sz, obj.type, obj.alpha)
         }
       }
@@ -3749,7 +3900,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     if (obj.afterCar) {
       const pp = obj.P
       if (pp.x >= -300 && pp.x <= canvasW + 300 && pp.y >= -20 && pp.y <= H + 20) {
-        const sz = Math.min(H * 0.75, 2.6 * pp.s)
+        const sz = roadObjectSize(obj)
         drawRoadObject(pp.x, pp.y, sz, obj.type, obj.alpha)
       }
     }
@@ -4176,6 +4327,7 @@ function ParkingPane() {
           drawDrive.latTarget = 3.55
           drawDrive.latCurrent = 3.55
           drawDrive.lastTs = performance.now()
+          drawDrive.speedPhase = 0
           driveRef.current.active = true
           driveRef.current.enteredAt = performance.now()
           popupRef.current = null
