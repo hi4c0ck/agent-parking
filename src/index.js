@@ -5,5 +5,6 @@ export { driveRnd } from './shared/random.js';
 export { createDriveState } from './drive/state.js';
 export { roadYAt, roadXAt, gradeAt } from './drive/road.js';
 export { solveDriveCameraPose } from './drive/camera.js';
+export { computeDriveMotion } from './drive/motion.js';
 
 export default {};
