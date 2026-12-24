@@ -423,6 +423,38 @@ function createRenderContext(W, H) {
   return { aspect, wideT, sceneHorizonY, vp, focal };
 }
 
+// src/parking/state.js
+function createParkingState() {
+  return {
+    slots: [],
+    scrollX: 0,
+    anims: /* @__PURE__ */ new Map(),
+    zoo: { on: true, seq: 3, spawnIn: 0, active: null },
+    popup: null,
+    falls: /* @__PURE__ */ new Map()
+  };
+}
+
+// src/parking/layout.js
+function seedSlots() {
+  const t = Math.floor(Date.now() / 1e3);
+  const mk = (id, state, autoStart, idleSec) => ({
+    id,
+    state,
+    autoStart,
+    lastActive: t - idleSec,
+    memMB: 0
+  });
+  return [
+    mk("engine-workspace", "parked", false, 3600),
+    mk("default", "served", true, 0),
+    mk("nmark", "parked", false, 7200)
+  ];
+}
+function slotX(slotIndex, slotWidth = 120) {
+  return slotIndex * slotWidth;
+}
+
 // src/index.js
 var index_default = {};
 export {
@@ -439,6 +471,7 @@ export {
   computeDriveMotion,
   computeRigidTransform,
   createDriveState,
+  createParkingState,
   createRenderContext,
   createTuftCarGuard,
   index_default as default,
@@ -456,6 +489,8 @@ export {
   objectLat,
   roadXAt,
   roadYAt,
+  seedSlots,
+  slotX,
   smoothstep,
   snap3,
   solveDriveCameraPose,
