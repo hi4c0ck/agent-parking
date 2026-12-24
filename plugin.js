@@ -3174,7 +3174,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     anchor: cameraRear,
     front: cameraFront,
     rearFar: cameraRearFar,
-    anchorScreen: rearScreenAnchor,
+    anchorScreen: anchorScreen,
     contacts: DRIVE_SPRITE_CONTACTS,
     seed: {
       yaw: Number.isFinite(drawDrive.cameraYaw)
