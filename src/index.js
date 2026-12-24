@@ -16,5 +16,6 @@ export { seedSlots, slotX } from './parking/layout.js';
 export { buildStatusUrl, buildParkUrl, buildUnparkUrl, parseStatusResponse } from './integration/backend-client.js';
 export { createPoller, computeBackoff } from './integration/polling.js';
 export { createToggleQueue } from './integration/toggle-queue.js';
+export { createParkingPaneState, clampScroll, hitTestButton } from './ui/ParkingPane.js';
 
 export default {};

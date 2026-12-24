@@ -527,6 +527,28 @@ function createToggleQueue() {
   };
 }
 
+// src/ui/ParkingPane.js
+function createParkingPaneState() {
+  return {
+    scrollX: 0,
+    hoverBtn: null,
+    popup: null,
+    tip: null,
+    selectedSlot: null
+  };
+}
+function clampScroll(scrollX, maxScroll) {
+  return Math.max(0, Math.min(scrollX, maxScroll));
+}
+function hitTestButton(buttons, x, y) {
+  for (const btn of buttons) {
+    if (x >= btn.x && x <= btn.x + btn.w && y >= btn.y && y <= btn.y + btn.h) {
+      return btn;
+    }
+  }
+  return null;
+}
+
 // src/index.js
 var index_default = {};
 export {
@@ -543,10 +565,12 @@ export {
   buildStatusUrl,
   buildUnparkUrl,
   clamp,
+  clampScroll,
   computeBackoff,
   computeDriveMotion,
   computeRigidTransform,
   createDriveState,
+  createParkingPaneState,
   createParkingState,
   createPoller,
   createRenderContext,
@@ -561,6 +585,7 @@ export {
   fract,
   gradeAt,
   hexShade,
+  hitTestButton,
   lerp,
   mapContact,
   mixHex,
