@@ -2359,9 +2359,14 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     let debugOn = false
     try { debugOn = localStorage.getItem('ap_drive_debug') === '1' } catch (e) {}
 
-    // Solve the sprite pose from the axle itself. Do NOT calculate its source
-    // angle from normalized UV deltas: source pixels are 512x288, not square.
-    // For the current R/F calibration that shortcut is off by about 16 degrees.
+    // Three-point affine fit:
+    // R  = near-side rear wheel
+    // F  = near-side front wheel
+    // RL = far-side rear wheel
+    //
+    // A similarity transform can fit only R + F.
+    // An affine transform fits all three without moving the road targets.
+
     const srcR = {
       x: R.u * spr.width,
       y: R.vBot * spr.height,
@@ -2370,78 +2375,203 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
       x: F.u * spr.width,
       y: F.vBot * spr.height,
     }
+    const srcRL = {
+      x: RL.u * spr.width,
+      y: RL.vBot * spr.height,
+    }
+
+    const dstR = { x: gRearPx, y: gRear }
+    const dstF = { x: gFrontPx, y: gFront }
+    const dstRL = { x: gRearFarPx, y: gRearFarPy }
+
+    const hasRearFarTarget =
+      Number.isFinite(dstRL.x) &&
+      Number.isFinite(dstRL.y) &&
+      (dstRL.x !== 0 || dstRL.y !== 0)
+
+    // Original R -> F similarity fit.
+    // Retained as fallback and as a diagnostic "before affine" reference.
     const srcDx = srcF.x - srcR.x
     const srcDy = srcF.y - srcR.y
     const srcLen = Math.hypot(srcDx, srcDy)
 
-    // R and F targets are projected from the same world-space road path and
-    // camera. Fit both with a similarity transform: translation + rotation +
-    // ONE uniform scale. This preserves the complete 3/4-view body silhouette.
-    const dstDx = gFrontPx - gRearPx
-    const dstDy = gFront - gRear
+    const dstDx = dstF.x - dstR.x
+    const dstDy = dstF.y - dstR.y
     const dstLen = Math.hypot(dstDx, dstDy)
+
     const validAxis =
-      Number.isFinite(dstDx) && Number.isFinite(dstDy) &&
-      dstDx > 1 && dstLen > 1 && srcLen > 1
+      Number.isFinite(dstDx) &&
+      Number.isFinite(dstDy) &&
+      dstDx > 1 &&
+      dstLen > 1 &&
+      srcLen > 1
 
-    // Scale is derived from projected wheelbase, not viewport width clamps.
-    // Therefore camera depth changes the car size naturally and consistently.
-    const spriteScale = validAxis ? dstLen / srcLen : carW / spr.width
-    const drawW = spr.width * spriteScale
-    const drawH = spr.height * spriteScale
+    const rigidScale = validAxis
+      ? dstLen / srcLen
+      : carW / spr.width
+
+    const rigidDrawW = spr.width * rigidScale
+
     const sourceAngle = Math.atan2(srcDy, srcDx)
-    const targetAngle = validAxis ? Math.atan2(dstDy, dstDx) : sourceAngle
+    const targetAngle = validAxis
+      ? Math.atan2(dstDy, dstDx)
+      : sourceAngle
+
     const angleDelta = targetAngle - sourceAngle
-    const rot = Math.atan2(Math.sin(angleDelta), Math.cos(angleDelta))
+    const rigidRot = validAxis
+      ? Math.atan2(Math.sin(angleDelta), Math.cos(angleDelta))
+      : 0
 
-    // Pin source R to the rear road target. Invalid projection gets a safe,
-    // unrotated fallback using the previous size estimate.
-    const px = validAxis ? gRearPx : cx - drawW / 2 + R.u * drawW
-    const py = gRear
+    const rigidPx = validAxis
+      ? dstR.x
+      : cx - rigidDrawW / 2 + R.u * rigidDrawW
 
-    ctx.save()
-    ctx.translate(px, py)
-    ctx.rotate(rot)
-    ctx.scale(spriteScale, spriteScale)
-    ctx.drawImage(spr, -srcR.x, -srcR.y)
-    ctx.restore()
+    const rigidPy = dstR.y
 
-    // Map diagnostic points through exactly the same transform as the sprite.
-    const cA = Math.cos(rot)
-    const sA = Math.sin(rot)
-    const mapContact = (pt) => {
-      const dx = (pt.u * spr.width - srcR.x) * spriteScale
-      const dy = (pt.vBot * spr.height - srcR.y) * spriteScale
+    const rigidCos = Math.cos(rigidRot)
+    const rigidSin = Math.sin(rigidRot)
+
+    const mapRigid = (pt) => {
+      const dx = (pt.x - srcR.x) * rigidScale
+      const dy = (pt.y - srcR.y) * rigidScale
+
       return {
-        x: px + dx * cA - dy * sA,
-        y: py + dx * sA + dy * cA,
+        x: rigidPx + dx * rigidCos - dy * rigidSin,
+        y: rigidPy + dx * rigidSin + dy * rigidCos,
       }
     }
-    const pRL = mapContact(RL)
-    const pF = mapContact(F)
-    const axleError = validAxis
-      ? Math.hypot(pF.x - gFrontPx, pF.y - gFront)
-      : NaN
 
-    // Far-side rear wheel: does the transformed RL match its own road target?
-    const rlError = gRearFarPx !== 0 || gRearFarPy !== 0
+    // Where RL would land with the old R + F-only transform.
+    const pRLRigid = mapRigid(srcRL)
+
+    const rigidRlError = hasRearFarTarget
       ? {
-          dx: gRearFarPx - pRL.x,
-          dy: gRearFarPy - pRL.y,
-          distance: Math.hypot(gRearFarPx - pRL.x, gRearFarPy - pRL.y)
+          dx: dstRL.x - pRLRigid.x,
+          dy: dstRL.y - pRLRigid.y,
+          distance: Math.hypot(
+            dstRL.x - pRLRigid.x,
+            dstRL.y - pRLRigid.y
+          ),
         }
       : null
 
-    // The outer drawDrive() HUD reads these values; `rot` is local here.
+    // Start with the old rigid matrix as a safe fallback.
+    let a = rigidScale * rigidCos
+    let b = rigidScale * rigidSin
+    let c = -rigidScale * rigidSin
+    let d = rigidScale * rigidCos
+    let e = rigidPx - a * srcR.x - c * srcR.y
+    let f = rigidPy - b * srcR.x - d * srcR.y
+
+    let useAffine = false
+
+    if (validAxis && hasRearFarTarget) {
+      // Source basis: R -> F and R -> RL.
+      const sx1 = srcF.x - srcR.x
+      const sy1 = srcF.y - srcR.y
+      const sx2 = srcRL.x - srcR.x
+      const sy2 = srcRL.y - srcR.y
+
+      // Destination basis: road R -> F and road R -> RL.
+      const dx1 = dstF.x - dstR.x
+      const dy1 = dstF.y - dstR.y
+      const dx2 = dstRL.x - dstR.x
+      const dy2 = dstRL.y - dstR.y
+
+      const det = sx1 * sy2 - sx2 * sy1
+      const dstDet = dx1 * dy2 - dx2 * dy1
+
+      // Reject degenerate or mirrored solutions.
+      if (
+        Math.abs(det) > 1e-3 &&
+        Math.abs(dstDet) > 1e-3 &&
+        det * dstDet > 0
+      ) {
+        const aa = (dx1 * sy2 - dx2 * sy1) / det
+        const cc = (dx2 * sx1 - dx1 * sx2) / det
+        const bb = (dy1 * sy2 - dy2 * sy1) / det
+        const dd = (dy2 * sx1 - dy1 * sx2) / det
+
+        const ee = dstR.x - aa * srcR.x - cc * srcR.y
+        const ff = dstR.y - bb * srcR.x - dd * srcR.y
+
+        const affineScaleX = Math.hypot(aa, bb)
+        const affineScaleY = Math.hypot(cc, dd)
+
+        const finiteMatrix = [
+          aa, bb, cc, dd, ee, ff,
+        ].every(Number.isFinite)
+
+        // Guard against accidental extreme stretching.
+        if (
+          finiteMatrix &&
+          affineScaleX > 0.02 &&
+          affineScaleY > 0.02 &&
+          affineScaleX < 5 &&
+          affineScaleY < 5
+        ) {
+          a = aa
+          b = bb
+          c = cc
+          d = dd
+          e = ee
+          f = ff
+          useAffine = true
+        }
+      }
+    }
+
+    // Render the complete sprite through the selected matrix.
+    const mapPoint = (pt) => ({
+      x: a * pt.x + c * pt.y + e,
+      y: b * pt.x + d * pt.y + f,
+    })
+
+    const pRL = mapPoint(srcRL)
+    const pF = mapPoint(srcF)
+
+    ctx.save()
+    ctx.transform(a, b, c, d, e, f)
+    ctx.drawImage(spr, 0, 0)
+    ctx.restore()
+
+    // Actual post-transform contact error.
+    const axleError = validAxis
+      ? Math.hypot(pF.x - dstF.x, pF.y - dstF.y)
+      : NaN
+
+    // Screen-space bounds after affine transformation.
+    const corners = [
+      mapPoint({ x: 0, y: 0 }),
+      mapPoint({ x: spr.width, y: 0 }),
+      mapPoint({ x: 0, y: spr.height }),
+      mapPoint({ x: spr.width, y: spr.height }),
+    ]
+
+    const xs = corners.map(p => p.x)
+    const ys = corners.map(p => p.y)
+
+    const drawW = Math.max(...xs) - Math.min(...xs)
+    const drawH = Math.max(...ys) - Math.min(...ys)
+
+    const scaleX = Math.hypot(a, b)
+    const scaleY = Math.hypot(c, d)
+
     drawDriveCar.lastRenderStats = {
-      rotationRad: rot,
-      scale: spriteScale,
+      rotationRad: Math.atan2(b, a),
+      scale: Math.sqrt(scaleX * scaleY),
+      scaleX,
+      scaleY,
       drawW,
       drawH,
       axleError,
-      rlError: rlError ? rlError.distance : NaN,
-      rlErrorX: rlError ? rlError.dx : NaN,
-      rlErrorY: rlError ? rlError.dy : NaN,
+
+      // This is the old rigid-transform mismatch, BEFORE affine correction.
+      rlError: rigidRlError ? rigidRlError.distance : NaN,
+      rlErrorX: rigidRlError ? rigidRlError.dx : NaN,
+      rlErrorY: rigidRlError ? rigidRlError.dy : NaN,
+
+      transformMode: useAffine ? 'affine' : 'rigid',
       roadGradeAngle,
     }
 
@@ -2455,53 +2585,61 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
         ctx.fillText(text, x, y)
       }
 
-      // Blue = transformed RL; green = R target/pivot; red = transformed F.
-      ctx.fillStyle = '#00a2ff'; ctx.beginPath(); ctx.arc(pRL.x, pRL.y, 4, 0, 6.2832); ctx.fill()
-      ctx.fillStyle = '#00ff00'; ctx.beginPath(); ctx.arc(px, py, 4, 0, 6.2832); ctx.fill()
-      ctx.fillStyle = '#ff0000'; ctx.beginPath(); ctx.arc(pF.x, pF.y, 4, 0, 6.2832); ctx.fill()
+      // Blue = actual RL after affine fitting.
+      // Magenta = where RL would have landed with the old rigid R + F fit.
+      ctx.fillStyle = '#00a2ff'
+      ctx.beginPath()
+      ctx.arc(pRL.x, pRL.y, 4, 0, 6.2832)
+      ctx.fill()
 
-      // Yellow target ring should coincide with the red F marker (sub-pixel error).
-      if (validAxis) {
+      ctx.fillStyle = '#00ff00'
+      ctx.beginPath()
+      ctx.arc(rigidPx, rigidPy, 4, 0, 6.2832)
+      ctx.fill()
+
+      ctx.fillStyle = '#ff0000'
+      ctx.beginPath()
+      ctx.arc(pF.x, pF.y, 4, 0, 6.2832)
+      ctx.fill()
+
+      // RL road target.
+      if (hasRearFarTarget) {
         ctx.strokeStyle = '#ffff00'
         ctx.lineWidth = 1
         ctx.beginPath()
-        ctx.arc(gFrontPx, gFront, 7, 0, 6.2832)
-        ctx.stroke()
-      }
-
-      // Yellow target ring for RL (far-side rear wheel road target).
-      if (rlError) {
-        ctx.strokeStyle = '#ffff00'
-        ctx.lineWidth = 1
-        ctx.beginPath()
-        ctx.arc(gRearFarPx, gRearFarPy, 7, 0, 6.2832)
+        ctx.arc(dstRL.x, dstRL.y, 7, 0, 6.2832)
         ctx.stroke()
         ctx.fillStyle = '#ffff00'
         ctx.font = '10px monospace'
-        ctx.fillText('RL tgt', gRearFarPx + 10, gRearFarPy - 4)
+        ctx.fillText('RL tgt', dstRL.x + 10, dstRL.y - 4)
       }
 
-      // Error vector: blue RL actual -> yellow RL road target.
-      if (rlError) {
+      // Show the correction applied by the affine fit.
+      if (useAffine && rigidRlError) {
         ctx.save()
         ctx.strokeStyle = '#ff00ff'
         ctx.lineWidth = 1.5
         ctx.setLineDash([4, 3])
-
         ctx.beginPath()
-        ctx.moveTo(pRL.x, pRL.y)
-        ctx.lineTo(gRearFarPx, gRearFarPy)
+        ctx.moveTo(pRLRigid.x, pRLRigid.y)
+        ctx.lineTo(dstRL.x, dstRL.y)
         ctx.stroke()
-
         ctx.setLineDash([])
+
+        ctx.strokeStyle = '#ff00ff'
+        ctx.beginPath()
+        ctx.arc(pRLRigid.x, pRLRigid.y, 5, 0, 6.2832)
+        ctx.stroke()
         ctx.restore()
+
+        label(pRLRigid.x - 34, pRLRigid.y + 14, 'RL rigid', '#ff00ff')
       }
 
       label(pRL.x - 24, pRL.y + 4, 'RL', '#00a2ff')
-      label(px + 8, py - 14, 'R', '#00ff00')
+      label(rigidPx + 8, rigidPy - 14, 'R', '#00ff00')
       label(pF.x + 8, pF.y - 4, 'F', '#ff0000')
       label(12, ctx.canvas.height - 10,
-        `rot=${(rot * 57.3).toFixed(2)}° scale=${spriteScale.toFixed(3)} drawW=${drawW.toFixed(0)} axleErr=${Number.isFinite(axleError) ? axleError.toFixed(3) : 'n/a'}px rlErr=${Number.isFinite(rlError?.distance) ? rlError.distance.toFixed(3) : 'n/a'}px`,
+        `mode=${useAffine ? 'AFFINE' : 'RIGID'} rot=${(Math.atan2(b, a) * 57.3).toFixed(2)}° sx=${scaleX.toFixed(3)} sy=${scaleY.toFixed(3)} axleErr=${Number.isFinite(axleError) ? axleError.toFixed(3) : 'n/a'} rigidRlErr=${rigidRlError ? rigidRlError.distance.toFixed(1) : 'n/a'}px`,
         '#ffffff')
     }
 
@@ -3249,7 +3387,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       10, 72
     )
     ctx.fillText(
-      `RL dx=${renderRlDx} dy=${renderRlDy} err=${renderRlErr}px`,
+      `RL rigid dx=${renderRlDx} dy=${renderRlDy} err=${renderRlErr}px fit=${renderStats?.transformMode ?? '--'}`,
       10, 104
     )
     ctx.fillText(`camY=${camY.toFixed(2)} clearance=${(camY - roadYAt(carZ - 6)).toFixed(2)}`, 10, 88)
