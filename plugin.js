@@ -3308,7 +3308,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const STREAM_MIN_REL = -12
   const STREAM_MAX_REL = STREAM_MIN_REL + STREAM_SPAN
   const STREAM_FADE_IN = 34
-  const STREAM_NEAR_FADE = 3.5
+  const STREAM_NEAR_FADE = 1.0
   const carDepth = cameraDepthAt(carXW, roadYAt(carZ), carZ)
   const environmentAlpha = (rel, depth) =>
     clamp((STREAM_MAX_REL - rel) / STREAM_FADE_IN, 0, 1) *
@@ -3455,9 +3455,10 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const zAbs = camZ + rel
     const type = ROAD_OBJ_TYPES[i % ROAD_OBJ_TYPES.length]
     const side = driveRnd(i, 94) > 0.5 ? 1 : -1
-    // Right side can sit closer to the road edge; left side keeps more clearance.
-    const sideOffset = side > 0 ? 0.5 : 1.5
-    const lat = roadHalfW + sideOffset + driveRnd(i, 93) * 1.0
+    // Right side keeps the same clearance as the left so objects never
+    // overlap the road surface (their drawing extends left from the base point).
+    const sideOffset = 1.5
+    const lat = roadHalfW + sideOffset + driveRnd(i, 93) * 0.5
     const P = project(
       roadXAt(zAbs) + side * lat,
       roadYAt(zAbs),
