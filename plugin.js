@@ -3455,7 +3455,9 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const zAbs = camZ + rel
     const type = ROAD_OBJ_TYPES[i % ROAD_OBJ_TYPES.length]
     const side = driveRnd(i, 94) > 0.5 ? 1 : -1
-    const lat = roadHalfW + 1.5 + driveRnd(i, 93) * 1.5 // clear of road edge on either side
+    // Right side can sit closer to the road edge; left side keeps more clearance.
+    const sideOffset = side > 0 ? 0.5 : 1.5
+    const lat = roadHalfW + sideOffset + driveRnd(i, 93) * 1.0
     const P = project(
       roadXAt(zAbs) + side * lat,
       roadYAt(zAbs),
@@ -3465,7 +3467,9 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     roadObjs.push({
       zAbs, type, lat, P, zi: rel, seed: i,
       alpha: environmentAlpha(rel, P.cameraDepth),
-      afterCar: P.cameraDepth < carDepth,
+      // Right-side objects stay in one draw pass — they never overlap the
+      // car's screen position, so no depth-plane switch is needed.
+      afterCar: side < 0 && P.cameraDepth < carDepth,
     })
   }
   roadObjs.sort((a, b) => b.zAbs - a.zAbs)
