@@ -2946,13 +2946,12 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     hitOut.driveExit = driveExitRect(W)
   }
   const ANCHOR_VP = { x: W * 0.75, y: H / 3 }
-  // Vertical lens shift: move the optical centre down so the horizon
-  // lands inside the frame at ~26% height instead of above the top edge.
-  // The camera solver still anchors the rear wheel at the legacy screen
-  // position via ANCHOR_VP; only the rendering projection uses the shifted VP.
-  const estimatedPitch = Number.isFinite(drawDrive.cameraPitch) ? drawDrive.cameraPitch : 0.18
-  const targetHorizonY = H * 0.26
-  const VP = { x: W * 0.75, y: targetHorizonY + H * 5.5 * Math.tan(estimatedPitch) }
+  // Optical centre of the rendering projection. Kept at a fixed height so
+  // the horizon stays inside the frame (~26%) and does not chase the
+  // previous frame's solved camera pitch (no one-frame feedback loop).
+  // The wheel anchor still uses ANCHOR_VP (legacy H/3) so the car stays
+  // at its screen position; only the scene projection shifts.
+  const VP = { x: W * 0.75, y: H * 0.26 }
   // --- motion model: chill cruise, periodic surge, lane wander, bumps
   const surgePh = el % 11
   const surge = surgePh < 1.8 ? Math.sin((surgePh / 1.8) * Math.PI) : 0
@@ -3053,7 +3052,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     }
   }
   // Far hill = accent ground mass against the tinted sky, dark contour on top.
-  const farTopAt = (x) => terrainTopAt(x, targetHorizonY + H * 0.035, H * 0.02, 1.7)
+  const farTopAt = (x) => terrainTopAt(x, H * 0.26 + H * 0.035, H * 0.02, 1.7)
 
   // --- road geometry: the road ENTERS FROM THE LEFT BORDER (wide there,
   // under the car), crosses the centre at half width, and tapers to the
@@ -3216,7 +3215,10 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     if (!Number.isFinite(size) || size < 1) return
     ctx.save()
     if (alpha !== undefined) ctx.globalAlpha *= alpha
-    const u = size / 34
+    // Per-type scale so conifers stand well above grass and rocks:
+    // grass 0.45, scrub 0.75, sign 1.15, conifer 1.7, rock 0.65
+    const propScale = [0.45, 0.75, 1.15, 1.7, 0.65][kind] || 1
+    const u = (size * propScale) / 34
     ctx.translate(x, y)
     ctx.scale(u, u)
     const lw = Math.max(0.9, 1.35 / u)
@@ -3282,7 +3284,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     if (!P || P.cameraDepth <= NEAR || P.x < -300 || P.x > W + 300 || P.y > H + 20 || P.y < -20) continue
     const vx = P.x
     const vy = P.y
-    const sz = Math.min(H * 0.45, (0.5 + driveRnd(i, 47) * 0.45) * P.s)
+    const sz = (0.5 + driveRnd(i, 47) * 0.45) * P.s
     const alpha = environmentAlpha(rel, P.cameraDepth)
     const kindR = driveRnd(i, 45)
     // 0 grass, 1 scrub, 2 road sign, 3 conifer, 4 rock.
@@ -3522,7 +3524,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
         if (obj.afterCar) continue
         const pp = obj.P
         if (pp.x >= -300 && pp.x <= canvasW + 300 && pp.y >= -20 && pp.y <= H + 20) {
-          const sz = Math.min(H * 0.45, (0.8 + driveRnd(obj.seed, 94) * 0.5) * pp.s)
+          const sz = Math.min(H * 0.75, 2.6 * pp.s)
           drawRoadObject(pp.x, pp.y, sz, obj.type, obj.alpha)
         }
       }
@@ -3747,7 +3749,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     if (obj.afterCar) {
       const pp = obj.P
       if (pp.x >= -300 && pp.x <= canvasW + 300 && pp.y >= -20 && pp.y <= H + 20) {
-        const sz = Math.min(H * 0.45, (0.8 + driveRnd(obj.seed, 94) * 0.5) * pp.s)
+        const sz = Math.min(H * 0.75, 2.6 * pp.s)
         drawRoadObject(pp.x, pp.y, sz, obj.type, obj.alpha)
       }
     }
