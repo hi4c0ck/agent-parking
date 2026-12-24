@@ -3471,9 +3471,9 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     roadObjs.push({
       zAbs, type, lat, side, seed: i,
       alphaBase: clamp((STREAM_MAX_REL - rel) / STREAM_FADE_IN, 0, 1),
-      // Right-side objects stay in one draw pass (no depth-plane switch).
-      // Left-side objects use depth-based afterCar (normal behaviour).
-      afterCar: side < 0 && P.cameraDepth < carDepth,
+      // Both sides use depth-based afterCar. Projection is recalculated every
+      // frame, so switching draw passes no longer causes size discontinuity.
+      afterCar: P.cameraDepth < carDepth,
     })
   }
   roadObjs.sort((a, b) => b.zAbs - a.zAbs)
