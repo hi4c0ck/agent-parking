@@ -2937,7 +2937,14 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     hitOut.popup = null
     hitOut.driveExit = driveExitRect(W)
   }
-  const VP = { x: W * 0.75, y: H / 3 }
+  const ANCHOR_VP = { x: W * 0.75, y: H / 3 }
+  // Vertical lens shift: move the optical centre down so the horizon
+  // lands inside the frame at ~26% height instead of above the top edge.
+  // The camera solver still anchors the rear wheel at the legacy screen
+  // position via ANCHOR_VP; only the rendering projection uses the shifted VP.
+  const estimatedPitch = Number.isFinite(drawDrive.cameraPitch) ? drawDrive.cameraPitch : 0.18
+  const targetHorizonY = H * 0.26
+  const VP = { x: W * 0.75, y: targetHorizonY + H * 5.5 * Math.tan(estimatedPitch) }
   // --- motion model: chill cruise, periodic surge, lane wander, bumps
   const surgePh = el % 11
   const surge = surgePh < 1.8 ? Math.sin((surgePh / 1.8) * Math.PI) : 0
@@ -3032,7 +3039,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     }
   }
   // Far hill = accent ground mass against the tinted sky, dark contour on top.
-  const farTopAt = (x) => terrainTopAt(x, VP.y + H * 0.035, H * 0.02, 1.7)
+  const farTopAt = (x) => terrainTopAt(x, targetHorizonY + H * 0.035, H * 0.02, 1.7)
 
   // --- road geometry: the road ENTERS FROM THE LEFT BORDER (wide there,
   // under the car), crosses the centre at half width, and tapers to the
@@ -3077,7 +3084,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const CAMERA_CLEARANCE = 0.9
 
   const legacyCamX =
-    carXW + (VP.x - W * 0.26) * 6.4 / FOCAL
+    carXW + (ANCHOR_VP.x - W * 0.26) * 6.4 / FOCAL
 
   drawDrive.camYSmooth =
     drawDrive.camYSmooth ?? (roadYAt(carZ - 6) + CAMERA_CLEARANCE)
@@ -3094,8 +3101,8 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const dz = Math.max(Z - camZ, 2.2)
     const s = FOCAL / dz
     return {
-      x: VP.x + (X - legacyCamX) * s,
-      y: VP.y - (Y - legacyCamY) * s,
+      x: ANCHOR_VP.x + (X - legacyCamX) * s,
+      y: ANCHOR_VP.y - (Y - legacyCamY) * s,
       s,
       z: Z,
     }
