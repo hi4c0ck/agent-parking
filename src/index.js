@@ -13,5 +13,8 @@ export { TUFT_COUNT, PROP_SCALE, createTuftCarGuard, tuftWorldZ } from './drive/
 export { DRIVE_RENDER_CONSTS, DRIVE_SCENE_CONFIGS, createRenderContext } from './drive/renderer.js';
 export { createParkingState } from './parking/state.js';
 export { seedSlots, slotX } from './parking/layout.js';
+export { buildStatusUrl, buildParkUrl, buildUnparkUrl, parseStatusResponse } from './integration/backend-client.js';
+export { createPoller, computeBackoff } from './integration/polling.js';
+export { createToggleQueue } from './integration/toggle-queue.js';
 
 export default {};

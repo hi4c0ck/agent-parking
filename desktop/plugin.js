@@ -455,6 +455,78 @@ function slotX(slotIndex, slotWidth = 120) {
   return slotIndex * slotWidth;
 }
 
+// src/integration/backend-client.js
+function buildStatusUrl(baseUrl, profileId) {
+  return `${baseUrl}/status?profile=${encodeURIComponent(profileId)}`;
+}
+function buildParkUrl(baseUrl, profileId) {
+  return `${baseUrl}/park?profile=${encodeURIComponent(profileId)}`;
+}
+function buildUnparkUrl(baseUrl, profileId) {
+  return `${baseUrl}/unpark?profile=${encodeURIComponent(profileId)}`;
+}
+function parseStatusResponse(data) {
+  if (!data || typeof data !== "object") return null;
+  return {
+    rssMB: data.rssMB || 0,
+    privateMB: data.privateMB || 0,
+    profiles: data.profiles || {},
+    fleet: data.fleet || {}
+  };
+}
+
+// src/integration/polling.js
+function createPoller(intervalMs, callback) {
+  let timer = null;
+  let running = false;
+  return {
+    start() {
+      if (running) return;
+      running = true;
+      timer = setInterval(callback, intervalMs);
+    },
+    stop() {
+      if (!running) return;
+      running = false;
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+    },
+    isRunning() {
+      return running;
+    }
+  };
+}
+function computeBackoff(attempt, baseMs = 1e3, maxMs = 3e4) {
+  return Math.min(baseMs * Math.pow(2, attempt), maxMs);
+}
+
+// src/integration/toggle-queue.js
+function createToggleQueue() {
+  const queue = [];
+  return {
+    enqueue(item) {
+      queue.push(item);
+    },
+    dequeue() {
+      return queue.shift() || null;
+    },
+    peek() {
+      return queue[0] || null;
+    },
+    size() {
+      return queue.length;
+    },
+    clear() {
+      queue.length = 0;
+    },
+    isEmpty() {
+      return queue.length === 0;
+    }
+  };
+}
+
 // src/index.js
 var index_default = {};
 export {
@@ -467,12 +539,18 @@ export {
   ROAD_OBJECT_SCALE,
   ROAD_OBJECT_TYPES,
   TUFT_COUNT,
+  buildParkUrl,
+  buildStatusUrl,
+  buildUnparkUrl,
   clamp,
+  computeBackoff,
   computeDriveMotion,
   computeRigidTransform,
   createDriveState,
   createParkingState,
+  createPoller,
   createRenderContext,
+  createToggleQueue,
   createTuftCarGuard,
   index_default as default,
   drivePaletteFor,
@@ -487,6 +565,7 @@ export {
   mapContact,
   mixHex,
   objectLat,
+  parseStatusResponse,
   roadXAt,
   roadYAt,
   seedSlots,
