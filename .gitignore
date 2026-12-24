@@ -1,5 +1,6 @@
 harness/
 *.png
+*.mp4
 node_modules/
 .DS_Store
 __pycache__/
@@ -12,4 +13,3 @@ desktop/plugin.js.map
 apply_drive_visual_fix.py
 apply_drive_cinematic_sparse_fix.py
 apply_drive_visuals_update.py
-desktop/plugin.js.map
