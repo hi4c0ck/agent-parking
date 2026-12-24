@@ -2280,7 +2280,7 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
     spr.__smooth = false  // ASCII sprite: pixelated
     return spr
   }
-function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx, speedN, tiltDeg, groundAtX, el, frontEdgeSeek, rearEdgeSeek, gRear, gFront, narrowFactor = 1.0, gRearPx = 0, gFrontPx = 0, curveX = 0) {
+function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx, speedN, tiltDeg, groundAtX, el, frontEdgeSeek, rearEdgeSeek, gRear, gFront, narrowFactor = 1.0, gRearPx = 0, gFrontPx = 0, curveX = 0, roadGradeAngle = 0) {
   const spr = buildDriveCarSprite(pal, variant, tiltDeg)
   const carWn = carW * narrowFactor  // narrowed width
   const scale = carWn / spr.width
@@ -2365,28 +2365,25 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     const sLeft = cx - drawW / 2
 
     // 3. Реакция на рельеф: поворачиваем спрайт так, чтобы переднее колесо F
-    //    тянулось к дороге (gFrontP). Угол колёсной базы в спрайте (~ -37°)
-    //    и угол дороги (R target -> F target) обычно отличаются — компенсируем
-    //    разницу мягко (коэф. 0.5), чтобы кузов не заваливался на бок.
-    const spriteBaseAngle = Math.atan2(F.vBot - R.vBot, F.u - R.u)
-    const roadAngle       = Math.atan2(gFront - gRear, gFrontPx - gRearPx)
-    const pitchRot        = clamp((roadAngle - spriteBaseAngle) * 0.5, -0.14, 0.14)
+    //    тянулось к дороге. roadGradeAngle уже очищен от перспективы камеры
+    //    и изгиба трассы — в нём только продольный уклон полотна.
+    const pitchRot = clamp(
+      roadGradeAngle,
+      -0.20,
+      0.20
+    )
 
-    // 4. Реакция на поворот дороги (лёгкий занос по полосе + крен кузова)
-    const turnFactor = clamp(curveX / Math.max(60, drawW * 0.25), -1.0, 1.0)
-    const rollRot    = turnFactor * 0.055 // ±3° крен в повороте
+    // Крен на поворотах временно отключён — сначала проверяем чистый
+    // продольный наклон, иначе снова смешаем несколько причин в одном rot.
+    const rollRot = 0
+    const rot = pitchRot
 
-    // Итоговый жёсткий поворот спрайта (строго в пределах ±6.5°, геометрия кузова идеальна)
-    const rot = clamp(pitchRot + rollRot, -0.11, 0.11)
+    // Притирка/занос по полосе в поворотах — отключён на время теста.
+    const driftX = 0
 
-    // Притирка/занос по полосе в поворотах (не выходим за пределы полосы)
-    const driftX = clamp(-turnFactor * (drawW * 0.05), -drawW * 0.06, drawW * 0.025)
-
-    // 5. Отрисовка: строго translate + rotate + drawImage (без ctx.transform!)
-    // Пивот привязан к точке контакта заднего RIGHT колеса на дороге (gRearP),
-    // а не к экранному центру машины — тогда переднее колесо естественно тянется
-    // к дороге через pitch-поворот.
-    const px = gRearPx + driftX
+    // 4. Отрисовка: строго translate + rotate + drawImage (без ctx.transform!)
+    // Пивот привязан к точке контакта заднего RIGHT колеса на дороге (gRearP).
+    const px = gRearPx
     const py = gRear
 
     ctx.save()
@@ -3024,10 +3021,36 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
 
     // ---- Ground contact at axles (world-space, z-anchored).
     const wheelbase = 2.6
-    const gRearP = project(roadXAt(carZ) + carLatOff, roadYAt(carZ), carZ)
-    const gFrontP = project(roadXAt(carZ + wheelbase) + carLatOff, roadYAt(carZ + wheelbase), carZ + wheelbase)
+
+    const rearZ = carZ
+    const frontZ = carZ + wheelbase
+
+    const rearX = roadXAt(rearZ) + carLatOff
+    const frontX = roadXAt(frontZ) + carLatOff
+
+    const rearY = roadYAt(rearZ)
+    const frontY = roadYAt(frontZ)
+
+    // Actual road contact.
+    const gRearP = project(rearX, rearY, rearZ)
+    const gFrontP = project(frontX, frontY, frontZ)
+
     const gRear = gRearP ? gRearP.y : carBaseY
     const gFront = gFrontP ? gFrontP.y : carBaseY
+
+    // Reference: identical camera, X and Z, but flat longitudinal profile.
+    const flatFrontP = project(frontX, rearY, frontZ)
+
+    const screenAngle = (a, b) => Math.atan2(b.y - a.y, b.x - a.x)
+
+    const wrapAngle = (a) => Math.atan2(Math.sin(a), Math.cos(a))
+
+    const actualAngle = screenAngle(gRearP, gFrontP)
+    const flatAngle = screenAngle(gRearP, flatFrontP)
+
+    // Only the real road grade remains (perspective removed).
+    const roadGradeAngle = wrapAngle(actualAngle - flatAngle)
+
     // CurveX: 2nd difference of centerline x (road curvature) for turn/roll reaction.
     const cx0 = roadXAt(carZ)
     const cx1 = roadXAt(carZ + wheelbase)
@@ -3051,12 +3074,12 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
              frontEdgeSeek, rearEdgeSeek, groundAtX,
              roadRightEdgeX, narrowFactor,
              gRearPx: gRearP ? gRearP.x : 0, gFrontPx: gFrontP ? gFrontP.x : 0,
-             curveX }
+             curveX, roadGradeAngle }
   })()
 
   const { carW, carCx, carCxAdj, carBaseY, gRear, gFront, roadPitchDeg,
           frontEdgeSeek, rearEdgeSeek, groundAtX,
-          roadRightEdgeX, narrowFactor, gRearPx, gFrontPx, curveX } = car
+          roadRightEdgeX, narrowFactor, gRearPx, gFrontPx, curveX, roadGradeAngle } = car
 
   const carH = carW * (DRIVE_CAR_MATRIX.length / DRIVE_CAR_MATRIX[0].length)
 
@@ -3074,7 +3097,14 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     quad(atP(zB, roadHalfW - 0.18), atP(zB, roadHalfW), atP(zA, roadHalfW), atP(zA, roadHalfW - 0.18), pal.accent)
   }
 
-  drawDriveCar(ctx, pal, variant, carCxAdj, carBaseY, carW, tSec, heavePx, pitchPx, speedN, 0, groundAtX, el, frontEdgeSeek, rearEdgeSeek, gRear, gFront, narrowFactor, gRearPx, gFrontPx, curveX)
+  drawDriveCar(ctx, pal, variant, carCxAdj, carBaseY, carW,
+    tSec, heavePx, pitchPx, speedN, 0,
+    groundAtX, el,
+    frontEdgeSeek, rearEdgeSeek,
+    gRear, gFront, narrowFactor,
+    gRearPx, gFrontPx, curveX,
+    roadGradeAngle
+  )
 
   // --- Debug overlay: anchor points + force arrows (toggle with D key) ---
   const debug = (() => { try { return localStorage.getItem('ap_drive_debug') === '1' } catch (e) { return false } })()
@@ -3099,6 +3129,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     ctx.fillText(`carZ=${carZ.toFixed(1)} camY=${camY.toFixed(1)} lift=${camYLift.toFixed(2)}`, 10, 24)
     ctx.fillText(`rearEdgeSeek=${rearEdgeSeek.toFixed(1)} frontEdgeSeek=${frontEdgeSeek.toFixed(1)}`, 10, 40)
     ctx.fillText(`lat=${carLatOff.toFixed(2)} target=${drawDrive.latTarget.toFixed(2)} carW=${carW.toFixed(0)}`, 10, 56)
+    ctx.fillText(`grade=${(roadGradeAngle * 57.2958).toFixed(2)}° rot=${(rot * 57.2958).toFixed(2)}°`, 10, 72)
 
     const centerP = project(roadXAt(carZ), roadYAt(carZ), carZ)
     drawDot(centerP.x, centerP.y, '#ffffff', 4, 'ROAD CENTER')
