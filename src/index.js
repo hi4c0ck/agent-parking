@@ -9,5 +9,6 @@ export { computeDriveMotion } from './drive/motion.js';
 export { DRIVE_SPRITE_CONTACTS, computeRigidTransform, mapContact } from './drive/car.js';
 export { ROAD_OBJECT_SCALE, ROAD_OBJECT_CLEARANCE, environmentAlpha, objectLat, ROAD_OBJECT_TYPES } from './drive/roadside.js';
 export { TUFT_COUNT, PROP_SCALE, createTuftCarGuard, tuftWorldZ } from './drive/scenery.js';
+export { DRIVE_RENDER_CONSTS, DRIVE_SCENE_CONFIGS, createRenderContext } from './drive/renderer.js';
 
 export default {};
