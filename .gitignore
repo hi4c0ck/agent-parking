@@ -3,3 +3,7 @@ harness/
 node_modules/
 .DS_Store
 __pycache__/
+*.bak-*
+*.patch
+media/.browser-marker.txt
+desktop/plugin.js.map
