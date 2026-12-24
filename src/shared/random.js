@@ -1,5 +1,7 @@
 // src/shared/random.js — deterministic PRNG with explicit state
 
+import { fract } from './math.js';
+
 // driveRnd needs _driveProcPC; pass it as a parameter instead of
 // reading a global.
 export const driveRnd = (i, k, procPC) => {
@@ -7,4 +9,4 @@ export const driveRnd = (i, k, procPC) => {
   return x - Math.floor(x);
 };
 
-export const fract = (v) => v - Math.floor(v);
+export { fract };
