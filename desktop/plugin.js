@@ -304,10 +304,33 @@ function mapContact(pt, srcR, spriteScale, rot, px, py) {
   };
 }
 
+// src/drive/roadside.js
+var ROAD_OBJECT_SCALE = {
+  gas: 4.6,
+  motel: 4.7,
+  truck: 5.7,
+  parking: 4.3
+};
+var ROAD_OBJECT_TYPES = ["gas", "motel", "truck", "parking"];
+var ROAD_OBJECT_CLEARANCE = 0.85;
+var STREAM_MAX_REL = 108;
+var STREAM_FADE_IN = 18;
+var STREAM_NEAR_FADE = 1;
+var NEAR = 2.2;
+function objectLat(roadHalfW, i, rng) {
+  return roadHalfW + ROAD_OBJECT_CLEARANCE + rng(i, 93) * 0.15;
+}
+function environmentAlpha(rel, depth) {
+  return Math.max(0, Math.min(1, (STREAM_MAX_REL - rel) / STREAM_FADE_IN)) * Math.max(0, Math.min(1, (depth - NEAR) / STREAM_NEAR_FADE));
+}
+
 // src/index.js
 var index_default = {};
 export {
   DRIVE_SPRITE_CONTACTS,
+  ROAD_OBJECT_CLEARANCE,
+  ROAD_OBJECT_SCALE,
+  ROAD_OBJECT_TYPES,
   clamp,
   computeDriveMotion,
   computeRigidTransform,
@@ -316,10 +339,12 @@ export {
   driveRnd,
   easeInQuad,
   easeOutCubic,
+  environmentAlpha,
   fract,
   gradeAt,
   lerp,
   mapContact,
+  objectLat,
   roadXAt,
   roadYAt,
   smoothstep,
