@@ -2815,7 +2815,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const side = driveRnd(i, 43) > 0.25 ? 1 : -1
     const lat = roadHalfW + 0.5 + driveRnd(i, 48) * 1.8
     const P = project(roadXAt(zAbs) + side * lat, roadYAt(zAbs), zAbs)
-    if (!P || P.x < -60 || P.x > W + 60 || P.y > H + 20 || P.y < -20) continue
+    if (!P || P.x < -300 || P.x > W + 300 || P.y > H + 20 || P.y < -20) continue
     const vx = P.x
     const vy = P.y
     const sz = Math.min(H * 0.45, (0.5 + driveRnd(i, 47) * 0.45) * P.s)
@@ -2848,7 +2848,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
         pxRect(ctx, vx - sz * 0.7, vy - sz * 0.45, sz * 1.4, 2, pal.accent, alpha * 0.9)
       }
     }
-    tufts.push({ zAbs, afterCar: rel < 6.4, draw })
+    tufts.push({ zAbs, afterCar: rel < 30, draw })
   }
   tufts.sort((a, b) => b.zAbs - a.zAbs)
   // --- Dynamic roadside objects on the LEFT side of the road.
@@ -2868,7 +2868,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const lat = roadHalfW + 0.7 + driveRnd(i, 93) * 1.2 // left of road edge
     const P = project(roadXAt(zAbs) - lat, roadYAt(zAbs), zAbs)
     if (!P) continue
-    roadObjs.push({ zAbs, type, lat, P, zi: rel })
+    roadObjs.push({ zAbs, type, lat, P, zi: rel, afterCar: rel < 30 })
   }
   roadObjs.sort((a, b) => b.zAbs - a.zAbs)
   let roadObjIdx = 0
@@ -2960,7 +2960,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       while (roadObjIdx < roadObjs.length && roadObjs[roadObjIdx].zAbs > z0) {
         const obj = roadObjs[roadObjIdx]
         const pp = obj.P
-        if (pp.x >= -60 && pp.x <= canvasW + 60 && pp.y >= -20 && pp.y <= H + 20) {
+        if (pp.x >= -300 && pp.x <= canvasW + 300 && pp.y >= -20 && pp.y <= H + 20) {
           const sz = Math.min(H * 0.45, (0.8 + driveRnd(obj.zi, 94) * 0.5) * pp.s)
           const alpha = clamp((obj.zi - 25) / 40, 0, 1) * clamp((105 - obj.zi) / 35, 0, 1)
           drawRoadObject(pp.x, pp.y, sz, obj.type, alpha)
@@ -3140,6 +3140,17 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     drawDot(centerP.x, centerP.y, '#ffffff', 4, 'ROAD CENTER')
   }
   for (const t of tufts) if (t.afterCar) t.draw(true)
+  // Road objects that passed the camera — draw after the car so they occlude correctly
+  for (const obj of roadObjs) {
+    if (obj.afterCar) {
+      const pp = obj.P
+      if (pp.x >= -300 && pp.x <= canvasW + 300 && pp.y >= -20 && pp.y <= H + 20) {
+        const sz = Math.min(H * 0.45, (0.8 + driveRnd(obj.zi, 94) * 0.5) * pp.s)
+        const alpha = clamp((obj.zi - 25) / 40, 0, 1) * clamp((105 - obj.zi) / 35, 0, 1)
+        drawRoadObject(pp.x, pp.y, sz, obj.type, alpha)
+      }
+    }
+  }
   // --- sparse echo dashes dissolving the right field (reference texture)
   for (let ey = 12; ey < H - 8; ey += 9) {
     for (let ex = W * 0.45; ex < W - 8; ex += 13) {
