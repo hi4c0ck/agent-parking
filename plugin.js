@@ -3061,6 +3061,14 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   drawDrive.speedPhase = previousPhase + speedN * dtDrive
   const speedPhase = drawDrive.speedPhase
   const camZ = speedPhase * 6.5
+
+  const roadGradeRad = gradeAt(camZ + baseCarGap)
+  const roadGradeN = clamp(roadGradeRad / 0.14, -1, 1)
+
+  // Uphill: closer and larger. Downhill: farther and smaller.
+  const carGap = baseCarGap * (1 - 0.18 * roadGradeN)
+  const carZ = camZ + carGap
+
   const lane = (Math.sin(el * 0.13) + 0.6 * Math.sin(el * 0.047 + 2)) / 1.6
   // Suspension as a damped spring: each ground bump fires an analytic
   // oscillator response (deterministic in el, no accumulated state).
