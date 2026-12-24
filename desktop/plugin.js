@@ -30,6 +30,14 @@ function createDriveState() {
   };
 }
 
+// src/drive/road.js
+var roadYAt = (z) => 2.1 * Math.sin(z * 0.021) + 1.05 * Math.sin(z * 0.047 + 1.7) + 0.45 * Math.sin(z * 0.11 + 0.6);
+var roadXAt = (z) => 5 * Math.sin(z * 85e-4 + 0.4) + 2.2 * Math.sin(z * 0.021 + 2.1);
+var gradeAt = (z) => Math.atan2(
+  roadYAt(z + 2.6) - roadYAt(z - 2.6),
+  5.2
+);
+
 // src/index.js
 var index_default = {};
 export {
@@ -40,7 +48,10 @@ export {
   easeInQuad,
   easeOutCubic,
   fract,
+  gradeAt,
   lerp,
+  roadXAt,
+  roadYAt,
   smoothstep,
   snap3
 };
