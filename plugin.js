@@ -2280,7 +2280,7 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
     spr.__smooth = false  // ASCII sprite: pixelated
     return spr
   }
-function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx, speedN, tiltDeg, groundAtX, el, frontEdgeSeek, rearEdgeSeek, gRear, gFront, narrowFactor = 1.0, gRearPx = 0, gFrontPx = 0, curveX = 0, roadGradeAngle = 0) {
+function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx, speedN, tiltDeg, groundAtX, el, frontEdgeSeek, rearEdgeSeek, gRear, gFront, narrowFactor = 1.0, gRearPx = 0, gFrontPx = 0, curveX = 0, roadGradeAngle = 0, gRearFarPx = 0, gRearFarPy = 0) {
   const spr = buildDriveCarSprite(pal, variant, tiltDeg)
   drawDriveCar.lastRenderStats = null
   const carWn = carW * narrowFactor  // narrowed width
@@ -2423,6 +2423,15 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
       ? Math.hypot(pF.x - gFrontPx, pF.y - gFront)
       : NaN
 
+    // Far-side rear wheel: does the transformed RL match its own road target?
+    const rlError = gRearFarPx !== 0 || gRearFarPy !== 0
+      ? {
+          dx: gRearFarPx - pRL.x,
+          dy: gRearFarPy - pRL.y,
+          distance: Math.hypot(gRearFarPx - pRL.x, gRearFarPy - pRL.y)
+        }
+      : null
+
     // The outer drawDrive() HUD reads these values; `rot` is local here.
     drawDriveCar.lastRenderStats = {
       rotationRad: rot,
@@ -2430,6 +2439,9 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
       drawW,
       drawH,
       axleError,
+      rlError: rlError ? rlError.distance : NaN,
+      rlErrorX: rlError ? rlError.dx : NaN,
+      rlErrorY: rlError ? rlError.dy : NaN,
       roadGradeAngle,
     }
 
@@ -2457,11 +2469,23 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
         ctx.stroke()
       }
 
+      // Yellow target ring for RL (far-side rear wheel road target).
+      if (rlError) {
+        ctx.strokeStyle = '#ffff00'
+        ctx.lineWidth = 1
+        ctx.beginPath()
+        ctx.arc(gRearFarPx, gRearFarPy, 7, 0, 6.2832)
+        ctx.stroke()
+        ctx.fillStyle = '#ffff00'
+        ctx.font = '10px monospace'
+        ctx.fillText('RL tgt', gRearFarPx + 10, gRearFarPy - 4)
+      }
+
       label(pRL.x - 24, pRL.y + 4, 'RL', '#00a2ff')
       label(px + 8, py - 14, 'R', '#00ff00')
       label(pF.x + 8, pF.y - 4, 'F', '#ff0000')
       label(12, ctx.canvas.height - 10,
-        `rot=${(rot * 57.3).toFixed(2)}° scale=${spriteScale.toFixed(3)} drawW=${drawW.toFixed(0)} axleErr=${Number.isFinite(axleError) ? axleError.toFixed(3) : 'n/a'}px`,
+        `rot=${(rot * 57.3).toFixed(2)}° scale=${spriteScale.toFixed(3)} drawW=${drawW.toFixed(0)} axleErr=${Number.isFinite(axleError) ? axleError.toFixed(3) : 'n/a'}px rlErr=${Number.isFinite(rlError?.distance) ? rlError.distance.toFixed(3) : 'n/a'}px`,
         '#ffffff')
     }
 
@@ -3083,6 +3107,14 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const gRearP = project(rearX, rearY, rearZ)
     const gFrontP = project(frontX, frontY, frontZ)
 
+    // Far-side rear wheel road target (diagnostic anchor for RL marker).
+    const rearTrackWidth = 1.45
+    const gRearFarP = project(
+      roadXAt(rearZ) + carLatOff - rearTrackWidth,
+      rearY,
+      rearZ
+    )
+
     const gRear = gRearP ? gRearP.y : carBaseY
     const gFront = gFrontP ? gFrontP.y : carBaseY
 
@@ -3122,12 +3154,14 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
              frontEdgeSeek, rearEdgeSeek, groundAtX,
              roadRightEdgeX, narrowFactor,
              gRearPx: gRearP ? gRearP.x : 0, gFrontPx: gFrontP ? gFrontP.x : 0,
-             curveX, roadGradeAngle }
+             curveX, roadGradeAngle,
+            gRearFarPx: gRearFarP ? gRearFarP.x : 0, gRearFarPy: gRearFarP ? gRearFarP.y : 0 }
   })()
 
   const { carW, carCx, carCxAdj, carBaseY, gRear, gFront, roadPitchDeg,
           frontEdgeSeek, rearEdgeSeek, groundAtX,
-          roadRightEdgeX, narrowFactor, gRearPx, gFrontPx, curveX, roadGradeAngle } = car
+          roadRightEdgeX, narrowFactor, gRearPx, gFrontPx, curveX, roadGradeAngle,
+          gRearFarPx, gRearFarPy } = car
 
   const carH = carW * (DRIVE_CAR_MATRIX.length / DRIVE_CAR_MATRIX[0].length)
 
@@ -3151,7 +3185,8 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     frontEdgeSeek, rearEdgeSeek,
     gRear, gFront, narrowFactor,
     gRearPx, gFrontPx, curveX,
-    roadGradeAngle
+    roadGradeAngle,
+    gRearFarPx, gRearFarPy
   )
 
   // --- Debug overlay: anchor points + force arrows (toggle with D key) ---
@@ -3184,7 +3219,10 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const renderWidth = renderStats && Number.isFinite(renderStats.drawW)
       ? renderStats.drawW.toFixed(0)
       : '--'
-    ctx.fillText(`grade=${(roadGradeAngle * 57.2958).toFixed(2)}° pose=${renderRot} drawW=${renderWidth}px`, 10, 72)
+    const renderRlErr = renderStats && Number.isFinite(renderStats.rlError)
+      ? renderStats.rlError.toFixed(1)
+      : '--'
+    ctx.fillText(`grade=${(roadGradeAngle * 57.2958).toFixed(2)}° pose=${renderRot} drawW=${renderWidth}px rlErr=${renderRlErr}px`, 10, 72)
     ctx.fillText(`camY=${camY.toFixed(2)} clearance=${(camY - roadYAt(carZ - 6)).toFixed(2)}`, 10, 88)
 
     const centerP = project(roadXAt(carZ), roadYAt(carZ), carZ)
