@@ -58,6 +58,18 @@
    window.addEventListener('keyup', driveKeyUp)
  }
 
+ const clearDriveKeys = () => {
+   driveKeys.left = false
+   driveKeys.right = false
+ }
+
+ if (typeof window !== 'undefined') {
+   window.addEventListener('blur', clearDriveKeys)
+   document.addEventListener('visibilitychange', () => {
+     if (document.hidden) clearDriveKeys()
+   })
+ }
+
 import { useEffect, useRef, useState } from 'react'
 import { haptic, host, useValue } from '@hermes/plugin-sdk'
 import { jsx } from 'react/jsx-runtime'
@@ -2760,8 +2772,8 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const nowTs = tNow
   const dtDrive = drawDrive.lastTs ? clamp((nowTs - drawDrive.lastTs) / 1000, 0, 0.1) : 0
   drawDrive.lastTs = nowTs
-  if (drawDrive.latTarget === undefined) drawDrive.latTarget = 2.35
-  if (drawDrive.latCurrent === undefined) drawDrive.latCurrent = 2.35
+  if (drawDrive.latTarget === undefined) drawDrive.latTarget = 2.05
+  if (drawDrive.latCurrent === undefined) drawDrive.latCurrent = 2.05
   if (driveKeys.left)  drawDrive.latTarget = Math.max(latMin, drawDrive.latTarget - steerSpeed * dtDrive)
   if (driveKeys.right) drawDrive.latTarget = Math.min(latMax, drawDrive.latTarget + steerSpeed * dtDrive)
   drawDrive.latTarget = clamp(drawDrive.latTarget, latMin, latMax)
@@ -2985,7 +2997,11 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const carGroundP = project(carXW, roadYAt(carZ), carZ)
     const carScale = carGroundP ? carGroundP.s : FOCAL / 6.4
     const isNarrow = W < 600
-    const carW = clamp(3.0 * carScale * 1.06, isNarrow ? W * 0.65 : 260, W * 0.92)
+    const carW = clamp(
+      2.1 * carScale,
+      W * 0.28,
+      W * 0.46
+    )
     const narrowFactor = clamp(1.0 - (Math.abs(carLatOff) / 4.1) * 0.35, 0.65, 1.0)
     const carCx = carGroundP ? carGroundP.x : W * (isNarrow ? 0.45 : 0.3)
     const roadPitchDeg = Math.atan((roadYAt(carZ + 3.2) - roadYAt(carZ - 3.2)) / 6.4) * (180 / Math.PI)
@@ -3082,6 +3098,10 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     ctx.fillStyle = '#fff'; ctx.font = '12px monospace'
     ctx.fillText(`carZ=${carZ.toFixed(1)} camY=${camY.toFixed(1)} lift=${camYLift.toFixed(2)}`, 10, 24)
     ctx.fillText(`rearEdgeSeek=${rearEdgeSeek.toFixed(1)} frontEdgeSeek=${frontEdgeSeek.toFixed(1)}`, 10, 40)
+    ctx.fillText(`lat=${carLatOff.toFixed(2)} target=${drawDrive.latTarget.toFixed(2)} carW=${carW.toFixed(0)}`, 10, 56)
+
+    const centerP = project(roadXAt(carZ), roadYAt(carZ), carZ)
+    drawDot(centerP.x, centerP.y, '#ffffff', 4, 'ROAD CENTER')
   }
   for (const t of tufts) if (t.afterCar) t.draw(true)
   // --- sparse echo dashes dissolving the right field (reference texture)
@@ -3501,6 +3521,11 @@ function ParkingPane() {
           })
         } else if (b.id === 'drive') {
           parkLog('CLICK: drive -> active=true')
+          driveKeys.left = false
+          driveKeys.right = false
+          drawDrive.latTarget = 2.05
+          drawDrive.latCurrent = 2.05
+          drawDrive.lastTs = performance.now()
           driveRef.current.active = true
           driveRef.current.enteredAt = performance.now()
           popupRef.current = null
