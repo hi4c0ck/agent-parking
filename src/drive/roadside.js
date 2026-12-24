@@ -9,14 +9,19 @@ export const ROAD_OBJECT_SCALE = {
 
 export const ROAD_OBJECT_TYPES = ['gas', 'motel', 'truck', 'parking'];
 
-export const ROAD_OBJECT_CLEARANCE = 1.25;
+export const ROAD_OBJECT_CLEARANCE = 1.65;
 
 export const ROAD_OBJECT_SHOULDER = {
-  gas: 1.65,
-  motel: 1.85,
-  truck: 1.25,
-  parking: 1.35,
+  gas: 2.25,
+  motel: 2.45,
+  truck: 1.65,
+  parking: 1.75,
 };
+
+export const ROAD_OBJECT_EVENT_SPACING = 128;
+export const ROAD_OBJECT_SPAWN_CHANCE = 0.45;
+export const ROAD_OBJECT_YAW = { gas: 0.62, motel: 0.42, truck: 0.12, parking: 0 };
+export const ROAD_OBJECT_MAX_HEIGHT = { gas: 0.40, motel: 0.36, truck: 0.25, parking: 0.28 };
 
 export const STREAM_SPAN = 120;
 export const STREAM_MIN_REL = -12;
@@ -30,7 +35,16 @@ export const NEAR = 2.2;
  */
 export function objectLat(roadHalfW, i, rng, type = 'gas') {
   const shoulder = ROAD_OBJECT_SHOULDER[type] ?? ROAD_OBJECT_CLEARANCE;
-  return roadHalfW + shoulder + rng(i, 93) * 0.25;
+  return roadHalfW + shoulder + rng(i, 93) * 0.4;
+}
+
+export function shouldSpawnRoadObject(cell, rng) {
+  return rng(cell, 91) < ROAD_OBJECT_SPAWN_CHANCE;
+}
+
+export function roadsideObjectType(cell, rng) {
+  const index = Math.floor(rng(cell, 92) * ROAD_OBJECT_TYPES.length);
+  return ROAD_OBJECT_TYPES[index];
 }
 
 /**

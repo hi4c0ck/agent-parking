@@ -153,7 +153,11 @@ def make_drive(consts: str, body: str, theme_js: str, bg: str) -> str:
 
 def main() -> int:
     src = PLUGIN.read_text(encoding="utf-8")
-    consts = src[src.index("const IDLE_PARK_SEC") : src.index("// Car paint =")]
+    # Slice 1: top-level driveKeys steering state (used by drawDrive),
+    # stopping before the ESM import block — imports break the classic
+    # <script> tag the harnesses build. Slice 2: the consts block.
+    drive_keys = src[src.index("// --- Drive-mode steering input"): src.index("import { useEffect")]
+    consts = drive_keys + src[src.index("const IDLE_PARK_SEC"): src.index("// Car paint =")]
     body = src[src.index("const PAINTS") : src.index("function ParkingPane()")]
     OUT.mkdir(exist_ok=True)
     snap = ROOT / "tools" / "mock-live.json"

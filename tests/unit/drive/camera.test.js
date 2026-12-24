@@ -23,21 +23,37 @@ test('solveDriveCameraPose returns valid pose', () => {
   assert.ok(typeof pose.cameraDepthAt === 'function');
 });
 
-test('solver pins road contact to a left-foreground anchor', () => {
-  const anchorScreen = { x: 0.51 * 1280, y: 0.82 * 188 };
-  const pose = solveDriveCameraPose({
-    focal: 188 * 1.5,
-    vp: { x: 0.72 * 1280, y: 188 / 3 },
-    cameraZ: 0,
-    anchor: { x: 0, y: 0, z: 6.4 },
-    front: { x: 0, y: 0, z: 8.4 },
-    rearFar: { x: 2.0, y: 0, z: 6.4 },
-    anchorScreen,
-    contacts,
-  });
-  const p = pose.project(0, 0, 6.4);
-  assert.ok(Math.abs(p.x - anchorScreen.x) < 0.01);
-  assert.ok(Math.abs(p.y - anchorScreen.y) < 0.01);
+test('solver preserves rigid contacts at foreground framing and 1.50-1.70x zoom', () => {
+  const layouts = [
+    { w: 1280, h: 427, wide: 1 },
+    { w: 1280, h: 640, wide: 0.5 },
+    { w: 720, h: 720, wide: 0 },
+  ];
+  for (const { w, h, wide } of layouts) {
+    const aspect = w / h;
+    const anchorScreen = { x: w * (0.46 - 0.03 * wide), y: h * (0.80 + 0.015 * wide) };
+    for (const zoom of [1.50, 1.60, 1.70]) {
+      for (const vpX of [0.655, 0.69, 0.725]) {
+        for (const vpY of [0.27, 0.31, 0.36]) {
+          const z = 12 / aspect;
+          const pose = solveDriveCameraPose({
+            focal: h * 1.5 * zoom,
+            vp: { x: vpX * w, y: vpY * h },
+            cameraZ: 0,
+            anchor: { x: 0, y: 0, z },
+            front: { x: 0, y: 0, z: z + 2.6 },
+            rearFar: { x: -1.45, y: 0, z },
+            anchorScreen,
+            contacts,
+          });
+          const p = pose.project(0, 0, z);
+          assert.ok(pose.fitOk, `fit failed at ${w}x${h}, zoom ${zoom}, vp ${vpX}/${vpY}: ${pose.fitError}`);
+          assert.ok(Math.abs(p.x - anchorScreen.x) < 0.01);
+          assert.ok(Math.abs(p.y - anchorScreen.y) < 0.01);
+        }
+      }
+    }
+  }
 });
 
 test('project returns finite coordinates', () => {

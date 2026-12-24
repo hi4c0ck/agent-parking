@@ -109,9 +109,44 @@ let gateSprite = null
 // (GATE_COLORS; accent for unknown) at render time (per-color cache;
 // source-in keeps the alpha profile intact).
 const gateTints = new Map()
+const MAX_GATE_TINT_CACHE = 16
+const MAX_PROFILE_VISUAL_CACHE = 32
+
+function releaseCanvasResource(canvas) {
+  if (!canvas || typeof canvas.width !== 'number') return
+  try { canvas.width = 0; canvas.height = 0 } catch (e) {}
+}
+
+function releaseAvatarResource(entry) {
+  const img = entry && (entry.img || entry.pending)
+  if (!img) return
+  try {
+    img.onload = null
+    img.onerror = null
+    if (typeof img.getContext === 'function') { img.width = 0; img.height = 0 }
+    else if (typeof img.removeAttribute === 'function') img.removeAttribute('src')
+    if (entry) { entry.img = null; entry.pending = null }
+  } catch (e) {}
+}
+
+function touchCache(cache, key, value) {
+  if (cache.get(key) !== value) return
+  cache.delete(key)
+  cache.set(key, value)
+}
+
+function trimCache(cache, limit, release) {
+  while (cache.size > limit) {
+    const oldestKey = cache.keys().next().value
+    const value = cache.get(oldestKey)
+    cache.delete(oldestKey)
+    if (release) release(value)
+  }
+}
 function gateTinted(color) {
   if (!color || !gateSprite) return gateSprite
   let c = gateTints.get(color)
+  if (c) { touchCache(gateTints, color, c); return c }
   if (!c) {
     c = document.createElement('canvas')
     c.width = 256
@@ -122,6 +157,7 @@ function gateTinted(color) {
     g.fillStyle = color
     g.fillRect(0, 0, 256, 32)
     gateTints.set(color, c)
+    trimCache(gateTints, MAX_GATE_TINT_CACHE, releaseCanvasResource)
   }
   return c
 }
@@ -420,7 +456,7 @@ const carShadeCache = new Map()
 // body without touching its opacity.
 function carShadeMap(slot) {
   let sm = carShadeCache.get(slot.id)
-  if (sm) return sm
+  if (sm) { touchCache(carShadeCache, slot.id, sm); return sm }
   const spr = carSprite(slot)
   sm = document.createElement('canvas')
   sm.width = 200
@@ -455,12 +491,13 @@ function carShadeMap(slot) {
   }
   sctx.putImageData(img, 0, 0)
   carShadeCache.set(slot.id, sm)
+  trimCache(carShadeCache, MAX_PROFILE_VISUAL_CACHE, releaseCanvasResource)
   return sm
 }
 
 function carSprite(slot) {
   let spr = carSpriteCache.get(slot.id)
-  if (spr) return spr
+  if (spr) { touchCache(carSpriteCache, slot.id, spr); return spr }
   const v = variantOf(slot)
   spr = document.createElement('canvas')
   spr.width = 200
@@ -473,6 +510,7 @@ function carSprite(slot) {
     paintCarBody(sctx, slot)
   }
   carSpriteCache.set(slot.id, spr)
+  trimCache(carSpriteCache, MAX_PROFILE_VISUAL_CACHE, releaseCanvasResource)
   return spr
 }
 
@@ -1342,8 +1380,8 @@ function drawOrb(ctx, slot, cx, cy, r) {
 const avatarCache = new Map()
 function avatarImage(id) {
   let e = avatarCache.get(id)
-  if (e) return e.ready ? e.img : null
-  e = { img: null, ready: false, failed: false }
+  if (e) { touchCache(avatarCache, id, e); return e.ready ? e.img : null }
+  e = { img: null, pending: null, ready: false, failed: false }
   avatarCache.set(id, e)
   try {
     const base =
@@ -1353,18 +1391,56 @@ function avatarImage(id) {
           encodeURIComponent(id) +
           '/assets/avatar.png'
     const img = new Image()
+    e.pending = img
     img.onload = () => {
-      e.img = img
-      e.ready = true
+      try {
+        const iw = img.naturalWidth || img.width || 1
+        const ih = img.naturalHeight || img.height || 1
+        const scale = Math.min(1, 128 / Math.max(iw, ih))
+        const thumb = document.createElement('canvas')
+        thumb.width = Math.max(1, Math.round(iw * scale))
+        thumb.height = Math.max(1, Math.round(ih * scale))
+        const tctx = thumb.getContext('2d')
+        if (!tctx) throw new Error('avatar thumbnail context unavailable')
+        tctx.drawImage(img, 0, 0, thumb.width, thumb.height)
+        e.img = thumb
+        e.ready = true
+      } catch (err) { e.failed = true }
+      img.onload = null
+      img.onerror = null
+      img.removeAttribute('src')
+      e.pending = null
     }
     img.onerror = () => {
       e.failed = true
+      img.onload = null
+      img.onerror = null
+      img.removeAttribute('src')
+      e.pending = null
     }
     img.src = base
   } catch (err) {
     e.failed = true
   }
+  trimCache(avatarCache, MAX_PROFILE_VISUAL_CACHE, releaseAvatarResource)
   return null
+}
+
+function pruneProfileVisualCaches(slots) {
+  const keep = new Set((Array.isArray(slots) ? slots : [])
+    .filter((slot) => slot && slot.id && !slot.placeholder)
+    .map((slot) => slot.id))
+  const prune = (cache, release) => {
+    for (const [id, value] of cache) {
+      if (keep.has(id)) continue
+      cache.delete(id)
+      release(value)
+    }
+    trimCache(cache, MAX_PROFILE_VISUAL_CACHE, release)
+  }
+  prune(carSpriteCache, releaseCanvasResource)
+  prune(carShadeCache, releaseCanvasResource)
+  prune(avatarCache, releaseAvatarResource)
 }
 
 function rgbaOf(hex, a) {
@@ -1407,9 +1483,11 @@ function drawDisc(ctx, slot, cx, cy, r, showIcon, theme, tNow, glyphAlphaMul) {
   } else {
     const img = avatarImage(slot.id)
     if (img) {
-      const s = Math.max((r * 2) / img.naturalWidth, (r * 2) / img.naturalHeight)
+      const iw = img.naturalWidth || img.width
+      const ih = img.naturalHeight || img.height
+      const s = Math.max((r * 2) / iw, (r * 2) / ih)
       ctx.globalAlpha = 0.3 * (glyphAlphaMul === undefined ? 1 : glyphAlphaMul)
-      ctx.drawImage(img, cx - (img.naturalWidth * s) / 2, cy - (img.naturalHeight * s) / 2, img.naturalWidth * s, img.naturalHeight * s)
+      ctx.drawImage(img, cx - (iw * s) / 2, cy - (ih * s) / 2, iw * s, ih * s)
       ctx.globalAlpha = 1
     } else if (UI_META[slot.id]) {
       drawOrb(ctx, slot, cx, cy, r)
@@ -2186,12 +2264,19 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
     img.src = DRIVE_CAR_IMAGE_PATH
     img.onload = () => {
       console.log('[drive] external car image loaded', img.naturalWidth, 'x', img.naturalHeight)
+      const sourceW = img.naturalWidth || img.width
+      const sourceH = img.naturalHeight || img.height
+      const downsample = Math.min(1, 1024 / Math.max(sourceW, sourceH))
       const c = document.createElement('canvas')
-      c.width = img.naturalWidth || img.width
-      c.height = img.naturalHeight || img.height
+      c.width = Math.max(1, Math.round(sourceW * downsample))
+      c.height = Math.max(1, Math.round(sourceH * downsample))
       const ctx = c.getContext('2d')
-      ctx.drawImage(img, 0, 0)
+      ctx.drawImage(img, 0, 0, c.width, c.height)
       _driveCarImgData = ctx.getImageData(0, 0, c.width, c.height)
+      c.width = 0; c.height = 0
+      img.onload = null
+      img.onerror = null
+      img.removeAttribute('src')
     }
     img.onerror = (e) => { console.warn('[drive] failed to load external car image, falling back to procedural sprite', e) }
   })()
@@ -2242,6 +2327,7 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
         d[i] = col[0]; d[i+1] = col[1]; d[i+2] = col[2]; d[i+3] = 255
       }
       c.putImageData(img, 0, 0)
+      if (_cachedSpr) { _cachedSpr.width = 0; _cachedSpr.height = 0 }
       spr.__wheels = DRIVE_CAR_WHEELS_EXT
       spr.__smooth = true   // external image: smooth scaling
       _cachedSpr = spr
@@ -2249,6 +2335,8 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
       return spr
     }
     // Fallback: build from ASCII matrix (original procedural sprite).
+    const fallbackPalKey = 'fallback:' + pal.accent + pal.dark + pal.cream
+    if (_cachedSpr && _cachedPalKey === fallbackPalKey) return _cachedSpr
     const ROWS = DRIVE_CAR_MATRIX.length
     const COLS = DRIVE_CAR_MATRIX[0].length
     const spr = document.createElement('canvas')
@@ -2278,6 +2366,9 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
     c.putImageData(img, 0, 0)
     spr.__wheels = DRIVE_CAR_WHEELS
     spr.__smooth = false  // ASCII sprite: pixelated
+    if (_cachedSpr) { _cachedSpr.width = 0; _cachedSpr.height = 0 }
+    _cachedSpr = spr
+    _cachedPalKey = fallbackPalKey
     return spr
   }
 function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx, speedN, tiltDeg, groundAtX, el, frontEdgeSeek, rearEdgeSeek, gRear, gFront, narrowFactor = 1.0, gRearPx = 0, gFrontPx = 0, curveX = 0, roadGradeAngle = 0, gRearFarPx = 0, gRearFarPy = 0, cameraYaw = 0, cameraPitch = 0, cameraFitError = NaN) {
@@ -2971,6 +3062,14 @@ function solveDriveCameraPose({
   }
 }
 
+const ROAD_OBJ_TYPES = Object.freeze(['gas', 'motel', 'truck', 'parking'])
+const ROAD_OBJECT_SCALE = Object.freeze({ gas: 4.6, motel: 4.7, truck: 5.7, parking: 4.3 })
+const ROAD_OBJECT_SHOULDER = Object.freeze({ gas: 2.25, motel: 2.45, truck: 1.65, parking: 1.75 })
+const ROAD_OBJECT_YAW = Object.freeze({ gas: 0.62, motel: 0.42, truck: 0.12, parking: 0 })
+const ROAD_OBJECT_MAX_HEIGHT = Object.freeze({ gas: 0.40, motel: 0.36, truck: 0.25, parking: 0.28 })
+const ROAD_OBJECT_EVENT_SPACING = 128
+const ROAD_OBJECT_SPAWN_CHANCE = 0.45
+
 function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const o = opts || {}
   const pal = drivePaletteFor(o.palette || 'gold', o.profileId || 'default')
@@ -2988,17 +3087,11 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const aspect = clamp(W / Math.max(1, H), 1, 3)
   const wideT = clamp((aspect - 1) / 2, 0, 1)
 
-  // Recomputed after solving the camera; the rendered horizon follows camera pitch gently.
-  let sceneHorizonY = H * (0.22 + 0.02 * wideT)
-
-  // Optical centre. This is NOT the screen position of the car.
-  const VP = {
-    x: W * 0.72,
-    y: H / 3,
-  }
-
-  // Wider field of view than the previous 5.5H setup.
-  const FOCAL = H * 1.5
+  // The actual horizon is the camera's vanishing line. Keep the distant
+  // scene attached to the road projection; do not paint a second ground plane.
+  let sceneHorizonY = H * 0.31
+  let VP = { x: W * 0.69, y: sceneHorizonY }
+  let FOCAL = H * 1.5
 
   // Keep the road functions available before calculating speed and grade.
   const roadYAt = (z) =>
@@ -3063,6 +3156,21 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const camZ = speedPhase * 6.5
 
   const roadGradeRad = gradeAt(camZ + baseCarGap)
+  const lookGrade = gradeAt(camZ + 22)
+  const lookHeading = Math.atan2(
+    roadXAt(camZ + 28) - roadXAt(camZ + 18),
+    10
+  )
+  const turnIntensity = clamp(Math.abs(lookHeading) / 0.07, 0, 1)
+  const gradeIntensity = clamp(Math.abs(lookGrade) / 0.14, 0, 1)
+  const cameraZoom = clamp(1.52 + 0.11 * turnIntensity + 0.07 * gradeIntensity, 1.50, 1.70)
+  const turnLead = clamp(lookHeading * 0.45, -0.035, 0.035)
+  VP = {
+    x: W * clamp(0.69 + turnLead, 0.64, 0.74),
+    y: H * clamp(0.31 - lookGrade * 0.16 + 0.012 * Math.sin(el * 0.045), 0.27, 0.36),
+  }
+  sceneHorizonY = VP.y
+  FOCAL = H * 1.5 * cameraZoom
   const roadGradeN = clamp(roadGradeRad / 0.14, -1, 1)
 
   // Uphill: closer and larger. Downhill: farther and smaller.
@@ -3086,41 +3194,6 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   }
   const heavePx = springAt(el) * H * 0.022
   const pitchPx = (springAt(el + 0.07) - springAt(el - 0.07)) * H * 0.12 + surge * H * 0.028 * hs
-  const hillOff = speedPhase * 24 * 1.03
-
-  // --- hills: two scrolling silhouette layers (algorithmic hill drift
-  // fills very wide panes; the ground stays "unreachable" at the VP)
-  // One terrain heightfield drives hills, crest, road occlusion and
-  // vegetation grounding — the invisible geometry behind the scene.
-  const terrainTopAt = (x, baseY, amp, seedOff) =>
-    baseY + Math.sin((x + hillOff) * 0.006 + seedOff) * amp + Math.sin((x + hillOff * 0.6) * 0.017 + seedOff * 2) * amp * 0.45
-  const hillLayer = (topAt, col, alpha = 1, edgeCol = pal.ink) => {
-    ctx.save()
-    ctx.globalAlpha *= alpha
-    ctx.beginPath()
-    ctx.moveTo(0, H)
-    ctx.lineTo(0, topAt(0))
-    for (let x = 8; x < W; x += 8) ctx.lineTo(x, topAt(x))
-    ctx.lineTo(W, topAt(W))
-    ctx.lineTo(W, H)
-    ctx.closePath()
-    ctx.fillStyle = col
-    ctx.fill()
-    if (edgeCol) {
-      ctx.beginPath()
-      ctx.moveTo(0, topAt(0))
-      for (let x = 8; x < W; x += 8) ctx.lineTo(x, topAt(x))
-      ctx.lineTo(W, topAt(W))
-      ctx.strokeStyle = edgeCol
-      ctx.lineWidth = 1.5
-      ctx.stroke()
-    }
-    ctx.restore()
-  }
-  // Distant ridge follows the scene horizon; the middle ridge adds depth.
-  const farTopAt = (x) => terrainTopAt(x, sceneHorizonY + H * 0.025, H * 0.048, 1.7)
-  const midTopAt = (x) => terrainTopAt(x, sceneHorizonY + H * 0.115, H * 0.060, 4.2)
-
   // --- road geometry: the road ENTERS FROM THE LEFT BORDER (wide there,
   // under the car), crosses the centre at half width, and tapers to the
   // vanishing point (3/4 W, 1/3 H). Drawn as vertical stepped columns,
@@ -3168,29 +3241,11 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     z: carZ,
   }
 
-  // R is the near-side rear wheel, not the centre of the car.
-  // Keep the car in the left/near foreground rather than at the optical centre.
-  // Its vertical screen position is the response of a damped camera-follow spring.
-  const anchorYBase = 0.80 + 0.02 * wideT
-  const followYTarget = roadYAt(carZ)
-  if (!Number.isFinite(drawDrive.cameraFollowY)) {
-    drawDrive.cameraFollowY = followYTarget
-  }
-  const followAlpha = 1 - Math.exp(-dtDrive / 1.1)
-  drawDrive.cameraFollowY += (followYTarget - drawDrive.cameraFollowY) * followAlpha
-  const terrainDeltaY = followYTarget - drawDrive.cameraFollowY
-  const pixelsPerWorldY = FOCAL / Math.max(4.5, carGap * 1.05)
-  const terrainShiftY = clamp(terrainDeltaY * pixelsPerWorldY, -H * 0.22, H * 0.22)
-  const suspensionShiftY = clamp(heavePx * 0.75, -H * 0.04, H * 0.04)
-  const gradeShiftY = roadGradeN * H * 0.025
-
+  // R is the near-side rear wheel, not the vehicle centre. Keep the car
+  // in the lower-left foreground; smooth gaze/zoom motion happens in VP and FOCAL.
   const anchorScreen = {
-    x: W * (0.52 - 0.01 * wideT),
-    y: clamp(
-      H * anchorYBase - terrainShiftY - suspensionShiftY - gradeShiftY,
-      H * 0.58,
-      H * 1.04
-    ),
+    x: W * (0.46 - 0.03 * wideT),
+    y: H * (0.80 + 0.015 * wideT),
   }
 
   const cameraPose = solveDriveCameraPose({
@@ -3221,13 +3276,6 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const cameraYaw = cameraPose.yaw
   const cameraPitch = cameraPose.pitch
   const cameraDepthAt = cameraPose.cameraDepthAt
-  // Let the distant landscape react slightly to camera pitch without leaving the frame.
-  // The world horizon can be far off-screen in this stylised 2.5D camera, so use a damped influence.
-  sceneHorizonY = clamp(
-    H * (0.28 + 0.02 * wideT) - FOCAL * Math.tan(cameraPitch) * 0.06,
-    H * 0.22,
-    H * 0.34
-  )
   const cameraFitError = cameraPose.fitError
   const project = cameraPose.project
 
@@ -3332,11 +3380,6 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   }
 
   ctx.restore()
-
-  // Continuous full-width terrain: the first ridge defines the horizon,
-  // the second ridge creates a nearer layer instead of leaving empty colour below the sky.
-  hillLayer(farTopAt, mixHex(pal.accent, pal.dark, 0.30), 0.96, pal.cream)
-  hillLayer(midTopAt, mixHex(pal.accent, pal.dark, 0.58), 0.84, pal.ink)
 
   // One world-locked stream for both grass and roadside objects.
   // rel spans behind the camera (-12m) through the far scene (+108m);
@@ -3447,10 +3490,11 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // per frame and z-sorted INTO the segment painter below (correct
   // occlusion by construction). Nearer-than-car items pass after the car.
   const tufts = []
-  for (let i = 0; i < 26; i++) {
-    const rel = fract(i / 26 + driveRnd(i, 41) * 0.02 - camZ / STREAM_SPAN) * STREAM_SPAN + STREAM_MIN_REL
+  for (let i = 0; i < 12; i++) {
+    if (driveRnd(i, 46) > 0.42) continue
+    const rel = fract(i / 12 + driveRnd(i, 41) * 0.02 - camZ / STREAM_SPAN) * STREAM_SPAN + STREAM_MIN_REL
     const zAbs = camZ + rel
-    const side = driveRnd(i, 43) > 0.25 ? 1 : -1
+    const side = driveRnd(i, 43) > 0.5 ? 1 : -1
     const lat = roadHalfW + 0.5 + driveRnd(i, 48) * 1.8
     const P = project(roadXAt(zAbs) + side * lat, roadYAt(zAbs), zAbs)
     if (!P || P.cameraDepth <= NEAR || P.x < -300 || P.x > W + 300 || P.y > H + 20 || P.y < -20) continue
@@ -3476,44 +3520,25 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     tufts.push({ zAbs, afterCar: P.cameraDepth < carDepth, draw })
   }
   tufts.sort((a, b) => b.zAbs - a.zAbs)
-  // --- Dynamic roadside objects on the LEFT side of the road.
-  // Deterministic placement along z: gas stations, road motels, truck
-  // parking. One every ~40 world metres — not too frequent.
-  // Drawn in the segment painter (z-sorted) so hills/road occlude correctly.
-  const drawDist = 150
-  const ROAD_OBJ_TYPES = ['gas', 'motel', 'truck', 'parking']
-  const ROAD_OBJECT_SHOULDER = { gas: 1.65, motel: 1.85, truck: 1.25, parking: 1.35 }
+  // Large roadside landmarks are rare world events, not a continuous stream.
+  // A 128m cell has a 45% chance of one landmark; empty cells stay empty.
   const roadObjs = []
-  // Five landmarks per 120m stream: recognizable, spaced-out set pieces
-  // instead of a dense procession of tiny generic blocks.
-  const nRoadObjs = 5
-  for (let i = 0; i < nRoadObjs; i++) {
-    // Continuous wrapping like tufts: objects stream toward and past the
-    // camera instead of levitating at a fixed distance ahead.
-    const rel = fract(i / nRoadObjs + driveRnd(i, 91) * 0.02 - camZ / STREAM_SPAN) * STREAM_SPAN + STREAM_MIN_REL
-    const zAbs = camZ + rel
-    const type = ROAD_OBJ_TYPES[i % ROAD_OBJ_TYPES.length]
-    const side = driveRnd(i, 94) > 0.5 ? 1 : -1
-    // This is the road-facing edge of the object, not its centre.
-    // Type-specific shoulder keeps large buildings farther from the lane.
-    const lat =
-      roadHalfW +
-      ROAD_OBJECT_SHOULDER[type] +
-      driveRnd(i, 93) * 0.25
-    // Projection is recalculated every frame at draw time so perspective
-    // scale updates as the camera moves. Do not cache P here.
-    // Compute P once here only for the afterCar depth check.
-    const P = project(
-      roadXAt(zAbs) + side * lat,
-      roadYAt(zAbs),
-      zAbs
-    )
+  const firstObjectCell = Math.floor((camZ + STREAM_MIN_REL) / ROAD_OBJECT_EVENT_SPACING) - 1
+  const lastObjectCell = Math.floor((camZ + STREAM_MAX_REL) / ROAD_OBJECT_EVENT_SPACING) + 1
+  for (let cell = firstObjectCell; cell <= lastObjectCell; cell++) {
+    if (driveRnd(cell, 91) >= ROAD_OBJECT_SPAWN_CHANCE) continue
+    const zAbs = (cell + 0.20 + driveRnd(cell, 95) * 0.60) * ROAD_OBJECT_EVENT_SPACING
+    const rel = zAbs - camZ
+    if (rel < STREAM_MIN_REL || rel > STREAM_MAX_REL) continue
+    const type = ROAD_OBJ_TYPES[Math.floor(driveRnd(cell, 92) * ROAD_OBJ_TYPES.length)]
+    const side = driveRnd(cell, 94) > 0.5 ? 1 : -1
+    // The frontage anchor is the road-facing edge; the footprint extends outward.
+    const lat = roadHalfW + ROAD_OBJECT_SHOULDER[type] + driveRnd(cell, 93) * 0.4
+    const P = project(roadXAt(zAbs) + side * lat, roadYAt(zAbs), zAbs)
     if (!P || P.cameraDepth <= NEAR) continue
     roadObjs.push({
-      zAbs, type, lat, side, seed: i,
+      zAbs, type, lat, side, seed: cell,
       alphaBase: clamp((STREAM_MAX_REL - rel) / STREAM_FADE_IN, 0, 1),
-      // Both sides use depth-based afterCar. Projection is recalculated every
-      // frame, so switching draw passes no longer causes size discontinuity.
       afterCar: P.cameraDepth < carDepth,
     })
   }
@@ -3535,8 +3560,6 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       roadXAt(obj.zAbs + 0.5) -
       roadXAt(obj.zAbs - 0.5)
 
-    const zPerMetre = 1 / Math.hypot(1, dxDz)
-
     ctx.save()
     if (alpha !== undefined) ctx.globalAlpha *= alpha
 
@@ -3547,20 +3570,27 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     // as the previous scaled Canvas drawing.
     const lw = Math.max(1.25, Math.min(5, sz / 64))
 
-    // Local sprite coordinates: x=0..100, y=-60..0.
-    // X is fixed at the roadside offset from the road centre.
-    // Local X follows the road longitudinally (world Z).
-    // Local Y follows world vertical, with the ground following roadYAt.
+    // Rotate a local facade basis around the object centre. Positive yaw
+    // turns its frontage toward the road; the depth axis still points outward.
+    const frontageYaw = ROAD_OBJECT_YAW[type] || 0
+    const yawSin = Math.sin(frontageYaw)
+    const yawCos = Math.cos(frontageYaw)
+    const tangentLength = Math.hypot(1, dxDz)
+    const tangentX = dxDz / tangentLength
+    const tangentZ = 1 / tangentLength
+    const outwardX = obj.side / tangentLength
+    const outwardZ = -obj.side * dxDz / tangentLength
+    const facadeX = tangentX * yawCos - outwardX * yawSin
+    const facadeZ = tangentZ * yawCos - outwardZ * yawSin
+    const depthX = tangentX * yawSin + outwardX * yawCos
+    const depthZ = tangentZ * yawSin + outwardZ * yawCos
+    const objectCenterX = roadXAt(obj.zAbs) + obj.side * obj.lat
     const localToWorld = (localX, localY, localDepth = 0) => {
       const alongRoad = (localX - 50) * worldScale / 64
-      const z = obj.zAbs + alongRoad * zPerMetre
       const outward = localDepth * worldScale / 64
-
-      return [
-        roadXAt(z) + obj.side * (obj.lat + outward),
-        roadYAt(z) - localY * worldScale / 64,
-        z,
-      ]
+      const x = objectCenterX + alongRoad * facadeX + outward * depthX
+      const z = obj.zAbs + alongRoad * facadeZ + outward * depthZ
+      return [x, roadYAt(z) - localY * worldScale / 64, z]
     }
 
     const poly = (pts, fill, stroke = pal.ink, width = lw) => {
@@ -3782,12 +3812,6 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   }
   // Approximate world-height multipliers for each landmark.
   // The actual screen size is still determined by perspective (P.s).
-  const ROAD_OBJECT_SCALE = {
-    gas: 4.6,
-    motel: 4.7,
-    truck: 5.7,
-    parking: 4.3,
-  }
 
   let tuftIdx = 0
   // Near-plane clipping in WORLD space: quads crossing the camera plane
@@ -4079,7 +4103,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     drawDot(carCxAdj, carBaseY, '#ffffff', 6, 'carCxAdj')
     // Delta text top-left
     ctx.fillStyle = '#fff'; ctx.font = '12px monospace'
-    ctx.fillText(`carZ=${carZ.toFixed(1)} camY=${camY.toFixed(1)} followY=${drawDrive.cameraFollowY.toFixed(2)}`, 10, 24)
+    ctx.fillText(`carZ=${carZ.toFixed(1)} camY=${camY.toFixed(2)}`, 10, 24)
     ctx.fillText(`rearEdgeSeek=${rearEdgeSeek.toFixed(1)} frontEdgeSeek=${frontEdgeSeek.toFixed(1)}`, 10, 40)
     ctx.fillText(`lat=${carLatOff.toFixed(2)} target=${drawDrive.latTarget.toFixed(2)} carW=${carW.toFixed(0)}`, 10, 56)
     const renderStats = drawDriveCar.lastRenderStats
@@ -4107,6 +4131,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       10, 104
     )
     ctx.fillText(`camY=${camY.toFixed(2)} clearance=${(camY - roadYAt(carZ - 6)).toFixed(2)}`, 10, 88)
+    ctx.fillText(`visual cache: cars=${carSpriteCache.size} shades=${carShadeCache.size} avatars=${avatarCache.size} gates=${gateTints.size}`, 10, 136)
     ctx.fillText(
       `yaw=${(cameraYaw * 57.2958).toFixed(2)}° pitch=${(cameraPitch * 57.2958).toFixed(2)}° camFit=${cameraFitError.toExponential(2)}`,
       10, 120
@@ -4243,6 +4268,11 @@ function ParkingPane() {
   driveRef.current.palette = drivePalette
   const currentProfileRef = useRef(currentProfile)
   currentProfileRef.current = currentProfile
+
+  // Offscreen canvases and decoded avatar images are global caches.
+  // Prune deleted profile ids, and release all backing stores on unmount.
+  useEffect(() => { pruneProfileVisualCaches(slots) }, [slots])
+  useEffect(() => () => pruneProfileVisualCaches([]), [])
 
   useEffect(() => {
     try { ctx_storage_set_key(DRIVE_STORAGE_KEY, { palette: drivePalette }) } catch (e) { /* in-memory only */ }
@@ -4553,6 +4583,9 @@ function ParkingPane() {
           drawDrive.latCurrent = 3.55
           drawDrive.lastTs = performance.now()
           drawDrive.speedPhase = 0
+          drawDrive.cameraYaw = -0.12
+          drawDrive.cameraPitch = 0.18
+          drawDrive.cameraFitError = NaN
           driveRef.current.active = true
           driveRef.current.enteredAt = performance.now()
           popupRef.current = null

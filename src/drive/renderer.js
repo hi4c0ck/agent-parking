@@ -6,16 +6,29 @@ export const DRIVE_RENDER_CONSTS = {
   CAR_GAP_BASE: 6.4,
   NEAR: 2.2,
   FOCAL_MULT: 1.5,
-  VP_X: 0.72,
-  VP_Y: 1 / 3,
-  SCENE_HORIZON_BASE: 0.22,
-  SCENE_HORIZON_WIDE: 0.02,
-  SCENE_HORIZON_MIN: 0.22,
-  SCENE_HORIZON_MAX: 0.34,
-  CAMERA_FOLLOW_TAU_S: 1.1,
-  CAMERA_ANCHOR_X: 0.52,
-  CAMERA_ANCHOR_Y: 0.80,
+  VP_X: 0.69,
+  VP_Y: 0.31,
+  SCENE_HORIZON_BASE: 0.31,
+  SCENE_HORIZON_WIDE: 0.00,
+  CAMERA_ZOOM_MIN: 1.50,
+  CAMERA_ZOOM_MAX: 1.70,
+  CAMERA_ZOOM_BASE: 1.52,
+  CAMERA_ANCHOR_X: 0.43,
+  CAMERA_ANCHOR_Y: 0.81,
 };
+
+export function computeDriveCameraView(elapsedSeconds, upcomingGrade = 0, upcomingHeading = 0) {
+  const t = Number.isFinite(elapsedSeconds) ? elapsedSeconds : 0;
+  const grade = Number.isFinite(upcomingGrade) ? upcomingGrade : 0;
+  const heading = Number.isFinite(upcomingHeading) ? upcomingHeading : 0;
+  const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+  const turnIntensity = clamp(Math.abs(heading) / 0.07, 0, 1);
+  const gradeIntensity = clamp(Math.abs(grade) / 0.14, 0, 1);
+  const zoom = clamp(1.52 + 0.11 * turnIntensity + 0.07 * gradeIntensity, 1.50, 1.70);
+  const vpX = clamp(0.69 + clamp(heading * 0.45, -0.035, 0.035), 0.64, 0.74);
+  const vpY = clamp(0.31 - grade * 0.16 + 0.012 * Math.sin(t * 0.045), 0.27, 0.36);
+  return { zoom, vpX, vpY };
+}
 
 export const DRIVE_SCENE_CONFIGS = [
   { palette: 'gold', profileId: 'engine-workspace', sceneIndex: 0 },

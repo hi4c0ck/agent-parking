@@ -3,8 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { TUFT_COUNT, PROP_SCALE, createTuftCarGuard, tuftWorldZ } from '../../../src/drive/scenery.js';
 
-test('TUFT_COUNT is positive', () => {
-  assert.ok(TUFT_COUNT > 0);
+test('TUFT_COUNT is deliberately sparse', () => {
+  assert.equal(TUFT_COUNT, 12);
 });
 
 test('PROP_SCALE has all types', () => {

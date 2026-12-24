@@ -1,6 +1,6 @@
 // src/drive/scenery.js — scenery constants and helpers
 
-export const TUFT_COUNT = 30;
+export const TUFT_COUNT = 12;
 export const TUFT_STREAM_SPAN = 120;
 export const TUFT_MIN_REL = -12;
 export const TUFT_MAX_REL = 108;

@@ -352,27 +352,38 @@ var ROAD_OBJECT_SCALE = {
   parking: 4.3
 };
 var ROAD_OBJECT_TYPES = ["gas", "motel", "truck", "parking"];
-var ROAD_OBJECT_CLEARANCE = 1.25;
+var ROAD_OBJECT_CLEARANCE = 1.65;
 var ROAD_OBJECT_SHOULDER = {
-  gas: 1.65,
-  motel: 1.85,
-  truck: 1.25,
-  parking: 1.35
+  gas: 2.25,
+  motel: 2.45,
+  truck: 1.65,
+  parking: 1.75
 };
+var ROAD_OBJECT_EVENT_SPACING = 128;
+var ROAD_OBJECT_SPAWN_CHANCE = 0.45;
+var ROAD_OBJECT_YAW = { gas: 0.62, motel: 0.42, truck: 0.12, parking: 0 };
+var ROAD_OBJECT_MAX_HEIGHT = { gas: 0.4, motel: 0.36, truck: 0.25, parking: 0.28 };
 var STREAM_MAX_REL = 108;
 var STREAM_FADE_IN = 18;
 var STREAM_NEAR_FADE = 1;
 var NEAR = 2.2;
 function objectLat(roadHalfW, i, rng, type = "gas") {
   const shoulder = ROAD_OBJECT_SHOULDER[type] ?? ROAD_OBJECT_CLEARANCE;
-  return roadHalfW + shoulder + rng(i, 93) * 0.25;
+  return roadHalfW + shoulder + rng(i, 93) * 0.4;
+}
+function shouldSpawnRoadObject(cell, rng) {
+  return rng(cell, 91) < ROAD_OBJECT_SPAWN_CHANCE;
+}
+function roadsideObjectType(cell, rng) {
+  const index = Math.floor(rng(cell, 92) * ROAD_OBJECT_TYPES.length);
+  return ROAD_OBJECT_TYPES[index];
 }
 function environmentAlpha(rel, depth) {
   return Math.max(0, Math.min(1, (STREAM_MAX_REL - rel) / STREAM_FADE_IN)) * Math.max(0, Math.min(1, (depth - NEAR) / STREAM_NEAR_FADE));
 }
 
 // src/drive/scenery.js
-var TUFT_COUNT = 30;
+var TUFT_COUNT = 12;
 var TUFT_STREAM_SPAN = 120;
 var TUFT_MIN_REL = -12;
 var PROP_SCALE = {
@@ -406,16 +417,28 @@ var DRIVE_RENDER_CONSTS = {
   CAR_GAP_BASE: 6.4,
   NEAR: 2.2,
   FOCAL_MULT: 1.5,
-  VP_X: 0.72,
-  VP_Y: 1 / 3,
-  SCENE_HORIZON_BASE: 0.22,
-  SCENE_HORIZON_WIDE: 0.02,
-  SCENE_HORIZON_MIN: 0.22,
-  SCENE_HORIZON_MAX: 0.34,
-  CAMERA_FOLLOW_TAU_S: 1.1,
-  CAMERA_ANCHOR_X: 0.52,
-  CAMERA_ANCHOR_Y: 0.8
+  VP_X: 0.69,
+  VP_Y: 0.31,
+  SCENE_HORIZON_BASE: 0.31,
+  SCENE_HORIZON_WIDE: 0,
+  CAMERA_ZOOM_MIN: 1.5,
+  CAMERA_ZOOM_MAX: 1.7,
+  CAMERA_ZOOM_BASE: 1.52,
+  CAMERA_ANCHOR_X: 0.43,
+  CAMERA_ANCHOR_Y: 0.81
 };
+function computeDriveCameraView(elapsedSeconds, upcomingGrade = 0, upcomingHeading = 0) {
+  const t = Number.isFinite(elapsedSeconds) ? elapsedSeconds : 0;
+  const grade = Number.isFinite(upcomingGrade) ? upcomingGrade : 0;
+  const heading = Number.isFinite(upcomingHeading) ? upcomingHeading : 0;
+  const clamp2 = (value, min, max) => Math.max(min, Math.min(max, value));
+  const turnIntensity = clamp2(Math.abs(heading) / 0.07, 0, 1);
+  const gradeIntensity = clamp2(Math.abs(grade) / 0.14, 0, 1);
+  const zoom = clamp2(1.52 + 0.11 * turnIntensity + 0.07 * gradeIntensity, 1.5, 1.7);
+  const vpX = clamp2(0.69 + clamp2(heading * 0.45, -0.035, 0.035), 0.64, 0.74);
+  const vpY = clamp2(0.31 - grade * 0.16 + 0.012 * Math.sin(t * 0.045), 0.27, 0.36);
+  return { zoom, vpX, vpY };
+}
 var DRIVE_SCENE_CONFIGS = [
   { palette: "gold", profileId: "engine-workspace", sceneIndex: 0 },
   { palette: "gold", profileId: "engine-workspace", sceneIndex: 1 },
@@ -570,9 +593,13 @@ export {
   DRIVE_SPRITE_CONTACTS,
   PROP_SCALE,
   ROAD_OBJECT_CLEARANCE,
+  ROAD_OBJECT_EVENT_SPACING,
+  ROAD_OBJECT_MAX_HEIGHT,
   ROAD_OBJECT_SCALE,
   ROAD_OBJECT_SHOULDER,
+  ROAD_OBJECT_SPAWN_CHANCE,
   ROAD_OBJECT_TYPES,
+  ROAD_OBJECT_YAW,
   TUFT_COUNT,
   buildParkUrl,
   buildStatusUrl,
@@ -580,6 +607,7 @@ export {
   clamp,
   clampScroll,
   computeBackoff,
+  computeDriveCameraView,
   computeDriveMotion,
   computeRigidTransform,
   createDriveState,
@@ -606,7 +634,9 @@ export {
   parseStatusResponse,
   roadXAt,
   roadYAt,
+  roadsideObjectType,
   seedSlots,
+  shouldSpawnRoadObject,
   slotX,
   smoothstep,
   snap3,
