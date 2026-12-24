@@ -2282,6 +2282,7 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
   }
 function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx, speedN, tiltDeg, groundAtX, el, frontEdgeSeek, rearEdgeSeek, gRear, gFront, narrowFactor = 1.0, gRearPx = 0, gFrontPx = 0, curveX = 0, roadGradeAngle = 0) {
   const spr = buildDriveCarSprite(pal, variant, tiltDeg)
+  drawDriveCar.lastRenderStats = null
   const carWn = carW * narrowFactor  // narrowed width
   const scale = carWn / spr.width
   const carH = carW * (spr.height / spr.width)  // height unchanged (not narrowed)
@@ -2350,53 +2351,88 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   // so the car nosedives on descents and drifts through corners (not static).
   // Debug points (RL/R/F) are computed THROUGH the same transform.
   if (spr.__smooth) {
-    // 1. Откалиброванные UV низа колёс (512x288)
-    const RL = { u: 0.135, vBot: 0.855 }  // заднее левое колесо
-    const R  = { u: 0.595, vBot: 0.915 }  // заднее правое колесо (пивот)
-    const F  = { u: 0.855, vBot: 0.530 }  // переднее правое колесо
+    // Calibrated source-image tire contacts (native image coordinates are 512x288).
+    const RL = { u: 0.135, vBot: 0.855 }  // rear far-side tire, diagnostic only
+    const R  = { u: 0.595, vBot: 0.915 }  // rear near-side tire / rigid pivot
+    const F  = { u: 0.855, vBot: 0.530 }  // front near-side tire
 
     let debugOn = false
     try { debugOn = localStorage.getItem('ap_drive_debug') === '1' } catch (e) {}
 
-    // 2. ЕДИНЫЙ масштаб 1:1 (никакого сплющивания по осям!)
-    const carAspect = spr.height / spr.width
-    const drawW = carW
-    const drawH = carW * carAspect
-    const sLeft = cx - drawW / 2
+    // Solve the sprite pose from the axle itself. Do NOT calculate its source
+    // angle from normalized UV deltas: source pixels are 512x288, not square.
+    // For the current R/F calibration that shortcut is off by about 16 degrees.
+    const srcR = {
+      x: R.u * spr.width,
+      y: R.vBot * spr.height,
+    }
+    const srcF = {
+      x: F.u * spr.width,
+      y: F.vBot * spr.height,
+    }
+    const srcDx = srcF.x - srcR.x
+    const srcDy = srcF.y - srcR.y
+    const srcLen = Math.hypot(srcDx, srcDy)
 
-    // 3. Реакция на рельеф: поворачиваем спрайт так, чтобы переднее колесо F
-    //    тянулось к дороге. roadGradeAngle уже очищен от перспективы камеры
-    //    и изгиба трассы — в нём только продольный уклон полотна.
-    const pitchRot = clamp(
-      roadGradeAngle,
-      -0.20,
-      0.20
-    )
+    // R and F targets are projected from the same world-space road path and
+    // camera. Fit both with a similarity transform: translation + rotation +
+    // ONE uniform scale. This preserves the complete 3/4-view body silhouette.
+    const dstDx = gFrontPx - gRearPx
+    const dstDy = gFront - gRear
+    const dstLen = Math.hypot(dstDx, dstDy)
+    const validAxis =
+      Number.isFinite(dstDx) && Number.isFinite(dstDy) &&
+      dstDx > 1 && dstLen > 1 && srcLen > 1
 
-    // Крен на поворотах временно отключён — сначала проверяем чистый
-    // продольный наклон, иначе снова смешаем несколько причин в одном rot.
-    const rollRot = 0
-    const rot = pitchRot
+    // Scale is derived from projected wheelbase, not viewport width clamps.
+    // Therefore camera depth changes the car size naturally and consistently.
+    const spriteScale = validAxis ? dstLen / srcLen : carW / spr.width
+    const drawW = spr.width * spriteScale
+    const drawH = spr.height * spriteScale
+    const sourceAngle = Math.atan2(srcDy, srcDx)
+    const targetAngle = validAxis ? Math.atan2(dstDy, dstDx) : sourceAngle
+    const angleDelta = targetAngle - sourceAngle
+    const rot = Math.atan2(Math.sin(angleDelta), Math.cos(angleDelta))
 
-    // Притирка/занос по полосе в поворотах — отключён на время теста.
-    const driftX = 0
-
-    // 4. Отрисовка: строго translate + rotate + drawImage (без ctx.transform!)
-    // Пивот привязан к точке контакта заднего RIGHT колеса на дороге (gRearP).
-    const px = gRearPx
+    // Pin source R to the rear road target. Invalid projection gets a safe,
+    // unrotated fallback using the previous size estimate.
+    const px = validAxis ? gRearPx : cx - drawW / 2 + R.u * drawW
     const py = gRear
 
     ctx.save()
     ctx.translate(px, py)
     ctx.rotate(rot)
-    ctx.drawImage(
-      spr, 0, 0, spr.width, spr.height,
-      -R.u * drawW, -R.vBot * drawH,
-      Math.ceil(drawW), Math.ceil(drawH)
-    )
+    ctx.scale(spriteScale, spriteScale)
+    ctx.drawImage(spr, -srcR.x, -srcR.y)
     ctx.restore()
 
-    // 6. Дебаг-маркеры
+    // Map diagnostic points through exactly the same transform as the sprite.
+    const cA = Math.cos(rot)
+    const sA = Math.sin(rot)
+    const mapContact = (pt) => {
+      const dx = (pt.u * spr.width - srcR.x) * spriteScale
+      const dy = (pt.vBot * spr.height - srcR.y) * spriteScale
+      return {
+        x: px + dx * cA - dy * sA,
+        y: py + dx * sA + dy * cA,
+      }
+    }
+    const pRL = mapContact(RL)
+    const pF = mapContact(F)
+    const axleError = validAxis
+      ? Math.hypot(pF.x - gFrontPx, pF.y - gFront)
+      : NaN
+
+    // The outer drawDrive() HUD reads these values; `rot` is local here.
+    drawDriveCar.lastRenderStats = {
+      rotationRad: rot,
+      scale: spriteScale,
+      drawW,
+      drawH,
+      axleError,
+      roadGradeAngle,
+    }
+
     if (debugOn) {
       const label = (x, y, text, col) => {
         ctx.font = '10px monospace'
@@ -2406,24 +2442,32 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
         ctx.fillStyle = col
         ctx.fillText(text, x, y)
       }
-      const cA = Math.cos(rot), sA = Math.sin(rot)
-      const uvToScreen = (pt) => {
-        const dx = (pt.u - R.u) * drawW
-        const dy = (pt.vBot - R.vBot) * drawH
-        return { x: px + dx * cA - dy * sA, y: py + dx * sA + dy * cA }
-      }
-      const pRL = uvToScreen(RL)
-      const pF  = uvToScreen(F)
+
+      // Blue = transformed RL; green = R target/pivot; red = transformed F.
       ctx.fillStyle = '#00a2ff'; ctx.beginPath(); ctx.arc(pRL.x, pRL.y, 4, 0, 6.2832); ctx.fill()
       ctx.fillStyle = '#00ff00'; ctx.beginPath(); ctx.arc(px, py, 4, 0, 6.2832); ctx.fill()
       ctx.fillStyle = '#ff0000'; ctx.beginPath(); ctx.arc(pF.x, pF.y, 4, 0, 6.2832); ctx.fill()
+
+      // Yellow target ring should coincide with the red F marker (sub-pixel error).
+      if (validAxis) {
+        ctx.strokeStyle = '#ffff00'
+        ctx.lineWidth = 1
+        ctx.beginPath()
+        ctx.arc(gFrontPx, gFront, 7, 0, 6.2832)
+        ctx.stroke()
+      }
+
       label(pRL.x - 24, pRL.y + 4, 'RL', '#00a2ff')
       label(px + 8, py - 14, 'R', '#00ff00')
       label(pF.x + 8, pF.y - 4, 'F', '#ff0000')
       label(12, ctx.canvas.height - 10,
-        `rot=${(rot*57.3).toFixed(1)}° pitch=${(pitchRot*57.3).toFixed(1)}° roll=${(rollRot*57.3).toFixed(1)}° drift=${driftX|0}px`,
+        `rot=${(rot * 57.3).toFixed(2)}° scale=${spriteScale.toFixed(3)} drawW=${drawW.toFixed(0)} axleErr=${Number.isFinite(axleError) ? axleError.toFixed(3) : 'n/a'}px`,
         '#ffffff')
     }
+
+    // Balance drawDriveCar()'s outer save(); this branch returns before the
+    // strip renderer, which has its own cleanup at the end of the function.
+    ctx.restore()
     return drawH
   }
   // ASCII sprites: full strip-based drawing with physics
@@ -3133,7 +3177,14 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     ctx.fillText(`carZ=${carZ.toFixed(1)} camY=${camY.toFixed(1)} lift=${camYLift.toFixed(2)}`, 10, 24)
     ctx.fillText(`rearEdgeSeek=${rearEdgeSeek.toFixed(1)} frontEdgeSeek=${frontEdgeSeek.toFixed(1)}`, 10, 40)
     ctx.fillText(`lat=${carLatOff.toFixed(2)} target=${drawDrive.latTarget.toFixed(2)} carW=${carW.toFixed(0)}`, 10, 56)
-    ctx.fillText(`grade=${(roadGradeAngle * 57.2958).toFixed(2)}° rot=${(rot * 57.2958).toFixed(2)}°`, 10, 72)
+    const renderStats = drawDriveCar.lastRenderStats
+    const renderRot = renderStats && Number.isFinite(renderStats.rotationRad)
+      ? `${(renderStats.rotationRad * 57.2958).toFixed(2)}°`
+      : '--'
+    const renderWidth = renderStats && Number.isFinite(renderStats.drawW)
+      ? renderStats.drawW.toFixed(0)
+      : '--'
+    ctx.fillText(`grade=${(roadGradeAngle * 57.2958).toFixed(2)}° pose=${renderRot} drawW=${renderWidth}px`, 10, 72)
     ctx.fillText(`camY=${camY.toFixed(2)} clearance=${(camY - roadYAt(carZ - 6)).toFixed(2)}`, 10, 88)
 
     const centerP = project(roadXAt(carZ), roadYAt(carZ), carZ)
