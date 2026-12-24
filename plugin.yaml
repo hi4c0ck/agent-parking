@@ -1,0 +1,13 @@
+id: agent-parking
+name: Agent Parking
+version: 0.1.0
+description: Visual parking lot for Hermes agent profiles with Drive mode
+author: hi4c0ck
+entrypoint: desktop/plugin.js
+backend: dashboard/plugin_api.py
+category: productivity
+tags:
+  - parking
+  - agents
+  - dashboard
+  - drive

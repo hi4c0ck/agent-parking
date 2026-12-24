@@ -1,0 +1,9 @@
+{
+  "name": "agent-parking",
+  "label": "Agent Parking",
+  "description": "Backend for the Agent Parking desktop pane: real served/parked state, gateway RSS, per-profile last activity, and native multiplex park/wake via the hermes CLI.",
+  "version": "0.2.0",
+  "icon": "Car",
+  "tab": { "hidden": true },
+  "api": "plugin_api.py"
+}
