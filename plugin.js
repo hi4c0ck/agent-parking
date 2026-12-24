@@ -3459,18 +3459,14 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     // overlap the road surface (their drawing extends left from the base point).
     const sideOffset = 1.5
     const lat = roadHalfW + sideOffset + driveRnd(i, 93) * 0.5
-    const P = project(
-      roadXAt(zAbs) + side * lat,
-      roadYAt(zAbs),
-      zAbs
-    )
-    if (!P || P.cameraDepth <= NEAR) continue
+    // Projection is recalculated every frame at draw time so perspective
+    // scale updates as the camera moves. Do not cache P here.
     roadObjs.push({
-      zAbs, type, lat, P, zi: rel, seed: i,
-      alpha: environmentAlpha(rel, P.cameraDepth),
+      zAbs, type, lat, side, seed: i,
+      alphaBase: clamp((STREAM_MAX_REL - rel) / STREAM_FADE_IN, 0, 1),
       // Right-side objects stay in one draw pass — they never overlap the
       // car's screen position, so no depth-plane switch is needed.
-      afterCar: side < 0 && P.cameraDepth < carDepth,
+      afterCar: side < 0,
     })
   }
   roadObjs.sort((a, b) => b.zAbs - a.zAbs)
@@ -3608,12 +3604,6 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     parking: 4.3,
   }
 
-  const roadObjectSize = (obj) =>
-    Math.min(
-      H * 0.72,
-      (ROAD_OBJECT_SCALE[obj.type] || 4.0) * obj.P.s
-    )
-
   let tuftIdx = 0
   // Near-plane clipping in WORLD space: quads crossing the camera plane
   // are clipped at dz=NEAR before projection. (Clamping dz bent geometry
@@ -3686,11 +3676,16 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       while (roadObjIdx < roadObjs.length && roadObjs[roadObjIdx].zAbs > z0) {
         const obj = roadObjs[roadObjIdx++]
         if (obj.afterCar) continue
-        const pp = obj.P
-        if (pp.x >= -300 && pp.x <= canvasW + 300 && pp.y >= -20 && pp.y <= H + 20) {
-          const sz = roadObjectSize(obj)
-          drawRoadObject(pp.x, pp.y, sz, obj.type, obj.alpha)
-        }
+        const P = project(
+          roadXAt(obj.zAbs) + obj.side * obj.lat,
+          roadYAt(obj.zAbs),
+          obj.zAbs
+        )
+        if (!P || P.cameraDepth <= NEAR) continue
+        if (P.x < -300 || P.x > canvasW + 300 || P.y < -20 || P.y > H + 20) continue
+        const sz = Math.min(H * 0.72, (ROAD_OBJECT_SCALE[obj.type] || 4.0) * P.s)
+        const alpha = obj.alphaBase * clamp((P.cameraDepth - NEAR) / STREAM_NEAR_FADE, 0, 1)
+        drawRoadObject(P.x, P.y, sz, obj.type, alpha)
       }
     }
   }
@@ -3910,13 +3905,17 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   for (const t of tufts) if (t.afterCar) t.draw(true, tuftCarGuard)
   // Road objects that passed the camera — draw after the car so they occlude correctly
   for (const obj of roadObjs) {
-    if (obj.afterCar) {
-      const pp = obj.P
-      if (pp.x >= -300 && pp.x <= canvasW + 300 && pp.y >= -20 && pp.y <= H + 20) {
-        const sz = roadObjectSize(obj)
-        drawRoadObject(pp.x, pp.y, sz, obj.type, obj.alpha)
-      }
-    }
+    if (!obj.afterCar) continue
+    const P = project(
+      roadXAt(obj.zAbs) + obj.side * obj.lat,
+      roadYAt(obj.zAbs),
+      obj.zAbs
+    )
+    if (!P || P.cameraDepth <= NEAR) continue
+    if (P.x < -300 || P.x > canvasW + 300 || P.y < -20 || P.y > H + 20) continue
+    const sz = Math.min(H * 0.72, (ROAD_OBJECT_SCALE[obj.type] || 4.0) * P.s)
+    const alpha = obj.alphaBase * clamp((P.cameraDepth - NEAR) / STREAM_NEAR_FADE, 0, 1)
+    drawRoadObject(P.x, P.y, sz, obj.type, alpha)
   }
   // --- sparse echo dashes dissolving the right field (reference texture)
   for (let ey = 12; ey < H - 8; ey += 9) {
