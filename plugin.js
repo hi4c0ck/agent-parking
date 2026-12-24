@@ -2351,7 +2351,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   // Debug points (RL/R/F) are computed THROUGH the same transform.
   if (spr.__smooth) {
     // 1. Откалиброванные UV низа колёс (512x288)
-    const RL = { u: 0.135, vBot: 0.875 }  // заднее левое колесо
+    const RL = { u: 0.135, vBot: 0.855 }  // заднее левое колесо
     const R  = { u: 0.595, vBot: 0.915 }  // заднее правое колесо (пивот)
     const F  = { u: 0.855, vBot: 0.530 }  // переднее правое колесо
 
@@ -2764,13 +2764,17 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // across the lane; smooth lerp keeps it from snapping. dt from last frame.
   const steerSpeed = 1.6 // world metres per second of target drift
   const steerLerp = 7.0  // how fast current lat catches up to target
-  const latMin = -roadHalfW + 1.5
-  const latMax = roadHalfW - 1.5
+  const laneMargin = 0.55
+  const latMin = laneMargin
+  const latMax = roadHalfW - laneMargin
+  const latStart = latMax
+
   const nowTs = tNow
   const dtDrive = drawDrive.lastTs ? clamp((nowTs - drawDrive.lastTs) / 1000, 0, 0.1) : 0
   drawDrive.lastTs = nowTs
-  if (drawDrive.latTarget === undefined) drawDrive.latTarget = 2.05
-  if (drawDrive.latCurrent === undefined) drawDrive.latCurrent = 2.05
+
+  if (drawDrive.latTarget === undefined) drawDrive.latTarget = latStart
+  if (drawDrive.latCurrent === undefined) drawDrive.latCurrent = latStart
   if (driveKeys.left)  drawDrive.latTarget = Math.max(latMin, drawDrive.latTarget - steerSpeed * dtDrive)
   if (driveKeys.right) drawDrive.latTarget = Math.min(latMax, drawDrive.latTarget + steerSpeed * dtDrive)
   drawDrive.latTarget = clamp(drawDrive.latTarget, latMin, latMax)
@@ -3130,6 +3134,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     ctx.fillText(`rearEdgeSeek=${rearEdgeSeek.toFixed(1)} frontEdgeSeek=${frontEdgeSeek.toFixed(1)}`, 10, 40)
     ctx.fillText(`lat=${carLatOff.toFixed(2)} target=${drawDrive.latTarget.toFixed(2)} carW=${carW.toFixed(0)}`, 10, 56)
     ctx.fillText(`grade=${(roadGradeAngle * 57.2958).toFixed(2)}° rot=${(rot * 57.2958).toFixed(2)}°`, 10, 72)
+    ctx.fillText(`camY=${camY.toFixed(2)} clearance=${(camY - roadYAt(carZ - 6)).toFixed(2)}`, 10, 88)
 
     const centerP = project(roadXAt(carZ), roadYAt(carZ), carZ)
     drawDot(centerP.x, centerP.y, '#ffffff', 4, 'ROAD CENTER')
@@ -3554,8 +3559,8 @@ function ParkingPane() {
           parkLog('CLICK: drive -> active=true')
           driveKeys.left = false
           driveKeys.right = false
-          drawDrive.latTarget = 2.05
-          drawDrive.latCurrent = 2.05
+          drawDrive.latTarget = 3.55
+          drawDrive.latCurrent = 3.55
           drawDrive.lastTs = performance.now()
           driveRef.current.active = true
           driveRef.current.enteredAt = performance.now()
