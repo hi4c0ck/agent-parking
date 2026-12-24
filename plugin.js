@@ -42,6 +42,22 @@
    })
  }
 
+ // --- Drive-mode steering input (persistent across frames) ---
+ const driveKeys = { left: false, right: false }
+ const driveKeyDown = (e) => {
+   if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') driveKeys.left = true
+   if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') driveKeys.right = true
+ }
+ const driveKeyUp = (e) => {
+   if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') driveKeys.left = false
+   if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') driveKeys.right = false
+ }
+ if (typeof window !== 'undefined' && !window.__parkDriveKeysLogged) {
+   window.__parkDriveKeysLogged = true
+   window.addEventListener('keydown', driveKeyDown)
+   window.addEventListener('keyup', driveKeyUp)
+ }
+
 import { useEffect, useRef, useState } from 'react'
 import { haptic, host, useValue } from '@hermes/plugin-sdk'
 import { jsx } from 'react/jsx-runtime'
@@ -2336,11 +2352,13 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     const drawH = carW * carAspect
     const sLeft = cx - drawW / 2
 
-    // 3. Реакция только на РЕАЛЬНЫЙ рельеф (отклонение от базовой перспективы)
-    // На ровной дороге gradeDelta == 0 -> машина стоит ровно в своём естественном ракурсе!
-    const baseRoadDy = -65 * (drawH / 288)
-    const gradeDelta = (gFront - gRear) - baseRoadDy
-    const pitchRot   = clamp(gradeDelta / Math.max(120, drawH * 0.8), -0.07, 0.07) // ±4° на горках
+    // 3. Реакция на рельеф: поворачиваем спрайт так, чтобы переднее колесо F
+    //    тянулось к дороге (gFrontP). Угол колёсной базы в спрайте (~ -37°)
+    //    и угол дороги (R target -> F target) обычно отличаются — компенсируем
+    //    разницу мягко (коэф. 0.5), чтобы кузов не заваливался на бок.
+    const spriteBaseAngle = Math.atan2(F.vBot - R.vBot, F.u - R.u)
+    const roadAngle       = Math.atan2(gFront - gRear, gFrontPx - gRearPx)
+    const pitchRot        = clamp((roadAngle - spriteBaseAngle) * 0.5, -0.14, 0.14)
 
     // 4. Реакция на поворот дороги (лёгкий занос по полосе + крен кузова)
     const turnFactor = clamp(curveX / Math.max(60, drawW * 0.25), -1.0, 1.0)
@@ -2353,7 +2371,10 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     const driftX = clamp(-turnFactor * (drawW * 0.05), -drawW * 0.06, drawW * 0.025)
 
     // 5. Отрисовка: строго translate + rotate + drawImage (без ctx.transform!)
-    const px = sLeft + R.u * drawW + driftX
+    // Пивот привязан к точке контакта заднего RIGHT колеса на дороге (gRearP),
+    // а не к экранному центру машины — тогда переднее колесо естественно тянется
+    // к дороге через pitch-поворот.
+    const px = gRearPx + driftX
     const py = gRear
 
     ctx.save()
@@ -2729,20 +2750,35 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const camYLift = clamp(roadRiseAhead, 0, 2.0) * 1.6 // smooth lift, no hard threshold flicker
   const carZBase = camZ + 6.4 - camYLift * 0.5 // surge forward when cresting
   const carZ = carZBase
-  const carLatOff = 2.35  // right lane: R (u=0.595) sits near right edge, F (u=0.855) stays on asphalt, not on the curb (knob: ±0.2)
+  const roadHalfW = 4.1
+  // --- Steering: ArrowLeft/ArrowRight (or A/D) moves the car laterally
+  // across the lane; smooth lerp keeps it from snapping. dt from last frame.
+  const steerSpeed = 1.6 // world metres per second of target drift
+  const steerLerp = 7.0  // how fast current lat catches up to target
+  const latMin = -roadHalfW + 1.5
+  const latMax = roadHalfW - 1.5
+  const nowTs = tNow
+  const dtDrive = drawDrive.lastTs ? clamp((nowTs - drawDrive.lastTs) / 1000, 0, 0.1) : 0
+  drawDrive.lastTs = nowTs
+  if (drawDrive.latTarget === undefined) drawDrive.latTarget = 2.35
+  if (drawDrive.latCurrent === undefined) drawDrive.latCurrent = 2.35
+  if (driveKeys.left)  drawDrive.latTarget = Math.max(latMin, drawDrive.latTarget - steerSpeed * dtDrive)
+  if (driveKeys.right) drawDrive.latTarget = Math.min(latMax, drawDrive.latTarget + steerSpeed * dtDrive)
+  drawDrive.latTarget = clamp(drawDrive.latTarget, latMin, latMax)
+  drawDrive.latCurrent += (drawDrive.latTarget - drawDrive.latCurrent) * Math.min(1, steerLerp * dtDrive)
+  const carLatOff = drawDrive.latCurrent
   const carXW = roadXAt(carZ) + carLatOff
   const FOCAL = H * 3.4
   const camX = carXW + (VP.x - W * 0.26) * 6.4 / FOCAL // camera follows car laterally; car pinned left (~26% width), road flows left-to-right; no per-frame FOV jumps because camX moves in sync with carXW
-  drawDrive.camYSmooth = drawDrive.camYSmooth ?? (roadYAt(carZ - 6) + 0.9)
-  const camYTarget = roadYAt(carZ - 6) + 0.9 + camYLift
-  drawDrive.camYSmooth += (camYTarget - drawDrive.camYSmooth) * 0.10
+  drawDrive.camYSmooth = drawDrive.camYSmooth ?? (roadYAt(carZ - 6) + 1.2)
+  const camYTarget = roadYAt(carZ - 6) + 1.2 + camYLift
+  drawDrive.camYSmooth += (camYTarget - drawDrive.camYSmooth) * 0.25
   const camY = drawDrive.camYSmooth
   const project = (X, Y, Z) => {
     const dz = Z - camZ
     const s = FOCAL / Math.max(dz, 2.2) // clamp behind-camera: near quads stay huge, never pop in
     return { x: VP.x + (X - camX) * s, y: VP.y - (Y - camY) * s, s, z: Z }
   }
-  const roadHalfW = 4.1
   const quad = (a, b, c2, d2, col, alpha) => {
     ctx.save()
     if (alpha !== undefined) ctx.globalAlpha *= alpha
