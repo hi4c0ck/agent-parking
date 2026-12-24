@@ -324,17 +324,48 @@ function environmentAlpha(rel, depth) {
   return Math.max(0, Math.min(1, (STREAM_MAX_REL - rel) / STREAM_FADE_IN)) * Math.max(0, Math.min(1, (depth - NEAR) / STREAM_NEAR_FADE));
 }
 
+// src/drive/scenery.js
+var TUFT_COUNT = 30;
+var TUFT_STREAM_SPAN = 120;
+var TUFT_MIN_REL = -12;
+var PROP_SCALE = {
+  grass: 0.45,
+  bush: 0.75,
+  stone: 0.65,
+  sign: 1.15,
+  conifer: 1.7
+};
+function tuftWorldZ(i, nTufts, camZ) {
+  const rel = i / nTufts * TUFT_STREAM_SPAN + TUFT_MIN_REL;
+  return camZ + rel;
+}
+function createTuftCarGuard(carX, carZ, carWidth) {
+  return {
+    carX,
+    carZ,
+    carWidth,
+    isInGuardZone: (tuftX, tuftZ) => {
+      const dx = Math.abs(tuftX - carX);
+      const dz = Math.abs(tuftZ - carZ);
+      return dx < carWidth * 0.6 && dz < 8;
+    }
+  };
+}
+
 // src/index.js
 var index_default = {};
 export {
   DRIVE_SPRITE_CONTACTS,
+  PROP_SCALE,
   ROAD_OBJECT_CLEARANCE,
   ROAD_OBJECT_SCALE,
   ROAD_OBJECT_TYPES,
+  TUFT_COUNT,
   clamp,
   computeDriveMotion,
   computeRigidTransform,
   createDriveState,
+  createTuftCarGuard,
   index_default as default,
   driveRnd,
   easeInQuad,
@@ -349,6 +380,7 @@ export {
   roadYAt,
   smoothstep,
   snap3,
-  solveDriveCameraPose
+  solveDriveCameraPose,
+  tuftWorldZ
 };
 //# sourceMappingURL=plugin.js.map
