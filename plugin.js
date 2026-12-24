@@ -3455,10 +3455,14 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const zAbs = camZ + rel
     const type = ROAD_OBJ_TYPES[i % ROAD_OBJ_TYPES.length]
     const side = driveRnd(i, 94) > 0.5 ? 1 : -1
-    // Right side keeps the same clearance as the left so objects never
-    // overlap the road surface (their drawing extends left from the base point).
-    const sideOffset = 1.5
-    const lat = roadHalfW + sideOffset + driveRnd(i, 93) * 0.5
+    // Object is a vertical surface along the road, not a flat sprite.
+    // Its width no longer spreads across the lane.
+    const ROAD_OBJECT_CLEARANCE = 0.85
+
+    const lat =
+      roadHalfW +
+      ROAD_OBJECT_CLEARANCE +
+      driveRnd(i, 93) * 0.15
     // Projection is recalculated every frame at draw time so perspective
     // scale updates as the camera moves. Do not cache P here.
     // Compute P once here only for the afterCar depth check.
@@ -3481,8 +3485,14 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // Every roadside structure is built from the active four-tone palette:
   // dark mass, ink contour, accent structure and cream for lights/signs.
   // Local coordinates are 100 units wide × 60 high, with y=0 at ground.
-  const drawRoadObject = (x, y, sz, type, alpha) => {
+  const drawRoadObject = (obj, alpha, centerP) => {
+    const type = obj.type
+    const P = centerP
+    if (!P || !Number.isFinite(P.s)) return
+    const sz = Math.min(H * 0.72, (ROAD_OBJECT_SCALE[type] || 4.0) * P.s)
     if (!Number.isFinite(sz) || sz < 1) return
+    const x = P.x
+    const y = P.y
     ctx.save()
     if (alpha !== undefined) ctx.globalAlpha *= alpha
     const u = sz / 64
@@ -3692,7 +3702,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
         if (P.x < -300 || P.x > canvasW + 300 || P.y < -20 || P.y > H + 20) continue
         const sz = Math.min(H * 0.72, (ROAD_OBJECT_SCALE[obj.type] || 4.0) * P.s)
         const alpha = obj.alphaBase * clamp((P.cameraDepth - NEAR) / STREAM_NEAR_FADE, 0, 1)
-        drawRoadObject(P.x, P.y, sz, obj.type, alpha)
+        drawRoadObject(obj, alpha, P)
       }
     }
   }
@@ -3922,7 +3932,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     if (P.x < -300 || P.x > canvasW + 300 || P.y < -20 || P.y > H + 20) continue
     const sz = Math.min(H * 0.72, (ROAD_OBJECT_SCALE[obj.type] || 4.0) * P.s)
     const alpha = obj.alphaBase * clamp((P.cameraDepth - NEAR) / STREAM_NEAR_FADE, 0, 1)
-    drawRoadObject(P.x, P.y, sz, obj.type, alpha)
+    drawRoadObject(obj, alpha, P)
   }
   // --- sparse echo dashes dissolving the right field (reference texture)
   for (let ey = 12; ey < H - 8; ey += 9) {
