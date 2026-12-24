@@ -3491,42 +3491,153 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     if (!P || !Number.isFinite(P.s)) return
     const sz = Math.min(H * 0.72, (ROAD_OBJECT_SCALE[type] || 4.0) * P.s)
     if (!Number.isFinite(sz) || sz < 1) return
-    const x = P.x
-    const y = P.y
+    // A landmark is a vertical roadside plane.
+    // Its horizontal axis follows the road, not the screen.
+    const worldScale = sz / P.s
+    if (!Number.isFinite(worldScale) || worldScale <= 0) return
+
+    const dxDz =
+      roadXAt(obj.zAbs + 0.5) -
+      roadXAt(obj.zAbs - 0.5)
+
+    const zPerMetre = 1 / Math.hypot(1, dxDz)
+
     ctx.save()
     if (alpha !== undefined) ctx.globalAlpha *= alpha
-    const u = sz / 64
-    ctx.translate(x - 50 * u, y)
-    ctx.scale(u, u)
+
     ctx.lineJoin = 'miter'
     ctx.lineCap = 'square'
-    const lw = Math.max(1, 1.5 / u)
-    const poly = (pts, fill, stroke = pal.ink, width = lw) => {
-      ctx.beginPath()
-      pts.forEach(([px, py], i) => i ? ctx.lineTo(px, py) : ctx.moveTo(px, py))
-      ctx.closePath()
-      if (fill) { ctx.fillStyle = fill; ctx.fill() }
-      if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = width; ctx.stroke() }
+
+    // Keep approximately the same screen-space outline thickness
+    // as the previous scaled Canvas drawing.
+    const lw = Math.max(1.5, sz / 64)
+
+    // Local sprite coordinates: x=0..100, y=-60..0.
+    // X is fixed at the roadside offset from the road centre.
+    // Local X follows the road longitudinally (world Z).
+    // Local Y follows world vertical, with the ground following roadYAt.
+    const localToWorld = (localX, localY) => {
+      const alongRoad = (localX - 50) * worldScale / 64
+      const z = obj.zAbs + alongRoad * zPerMetre
+
+      return [
+        roadXAt(z) + obj.side * obj.lat,
+        roadYAt(z) - localY * worldScale / 64,
+        z,
+      ]
     }
+
+    const poly = (pts, fill, stroke = pal.ink, width = lw) => {
+      const world = pts.map(([x, y]) => localToWorld(x, y))
+      const clipped = clipNear(world)
+
+      if (clipped.length < 3) return
+
+      const projected = clipped.map(([x, y, z]) => project(x, y, z))
+      if (projected.some(p =>
+        !p || !Number.isFinite(p.x) || !Number.isFinite(p.y)
+      )) return
+
+      ctx.beginPath()
+      projected.forEach((p, i) => {
+        if (i === 0) ctx.moveTo(p.x, p.y)
+        else ctx.lineTo(p.x, p.y)
+      })
+      ctx.closePath()
+
+      if (fill) {
+        ctx.fillStyle = fill
+        ctx.fill()
+      }
+
+      if (stroke) {
+        ctx.strokeStyle = stroke
+        ctx.lineWidth = width
+        ctx.stroke()
+      }
+    }
+
+    const clipWorldSegment = (a, b) => {
+      const da = cameraDepthAt(a[0], a[1], a[2]) - NEAR
+      const db = cameraDepthAt(b[0], b[1], b[2]) - NEAR
+
+      if (da < 0 && db < 0) return null
+
+      let A = a
+      let B = b
+
+      if (da < 0) {
+        const t = da / (da - db)
+        A = a.map((v, i) => v + (b[i] - v) * t)
+      } else if (db < 0) {
+        const t = da / (da - db)
+        B = a.map((v, i) => v + (b[i] - v) * t)
+      }
+
+      return [A, B]
+    }
+
     const line = (pts, color = pal.ink, width = lw) => {
       ctx.beginPath()
-      pts.forEach(([px, py], i) => i ? ctx.lineTo(px, py) : ctx.moveTo(px, py))
+
+      for (let i = 1; i < pts.length; i++) {
+        const a = localToWorld(...pts[i - 1])
+        const b = localToWorld(...pts[i])
+        const clipped = clipWorldSegment(a, b)
+
+        if (!clipped) continue
+
+        const pa = project(...clipped[0])
+        const pb = project(...clipped[1])
+
+        if (!pa || !pb) continue
+
+        ctx.moveTo(pa.x, pa.y)
+        ctx.lineTo(pb.x, pb.y)
+      }
+
       ctx.strokeStyle = color
       ctx.lineWidth = width
       ctx.stroke()
     }
+
     const rect = (rx, ry, rw, rh, fill, stroke = pal.ink, width = lw) =>
-      poly([[rx, ry], [rx + rw, ry], [rx + rw, ry + rh], [rx, ry + rh]], fill, stroke, width)
-    const circle = (cx, cy, r, fill, stroke = pal.ink, width = lw) => {
-      ctx.beginPath()
-      ctx.arc(cx, cy, r, 0, Math.PI * 2)
-      if (fill) { ctx.fillStyle = fill; ctx.fill() }
-      if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = width; ctx.stroke() }
+      poly(
+        [
+          [rx, ry],
+          [rx + rw, ry],
+          [rx + rw, ry + rh],
+          [rx, ry + rh],
+        ],
+        fill,
+        stroke,
+        width
+      )
+
+    const ellipse = (
+      cx, cy, rx, ry,
+      fill,
+      stroke = pal.ink,
+      width = lw
+    ) => {
+      const pts = []
+
+      for (let i = 0; i < 24; i++) {
+        const a = i / 24 * Math.PI * 2
+        pts.push([
+          cx + Math.cos(a) * rx,
+          cy + Math.sin(a) * ry,
+        ])
+      }
+
+      poly(pts, fill, stroke, width)
     }
-    ctx.fillStyle = pal.dark
-    ctx.beginPath()
-    ctx.ellipse(51, -2, 48, 4, 0, 0, Math.PI * 2)
-    ctx.fill()
+
+    const circle = (cx, cy, r, fill, stroke = pal.ink, width = lw) =>
+      ellipse(cx, cy, r, r, fill, stroke, width)
+
+    // Grounding strip at the bottom of the roadside object.
+    ellipse(51, -2, 48, 4, pal.dark, null, lw)
 
     if (type === 'gas') {
       // Service shop behind a broad canopy; pumps and hoses sit in front.
@@ -3591,24 +3702,23 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       }
       line([[4, -12], [97, -12]], pal.ink, lw)
     } else { // parking / rest area
-      // Small pull-off apron with marked bays, parked cars and a P pylon.
-      poly([[2, -5], [86, -5], [100, 0], [15, 0]], pal.dark, pal.ink, lw)
-      for (const px of [12, 35, 58]) line([[px, -4], [px + 12, -16]], pal.cream, lw * 0.8)
-      const miniCar = (cx, cy, body) => {
-        poly([[cx, cy], [cx + 4, cy - 6], [cx + 17, cy - 6], [cx + 22, cy], [cx + 22, cy + 4], [cx, cy + 4]], body)
-        poly([[cx + 6, cy - 5], [cx + 9, cy - 9], [cx + 15, cy - 9], [cx + 18, cy - 5]], pal.ink, pal.ink, lw * 0.6)
-        circle(cx + 5, cy + 4, 2.4, pal.ink, pal.cream, lw * 0.45)
-        circle(cx + 17, cy + 4, 2.4, pal.ink, pal.cream, lw * 0.45)
-      }
-      miniCar(11, -19, pal.accent)
-      miniCar(40, -19, pal.dark)
+      // Sign pylon only. Apron is drawn separately as a world surface.
       line([[83, -4], [83, -43]], pal.ink, lw * 1.4)
       rect(73, -52, 20, 15, pal.accent)
-      ctx.fillStyle = pal.cream
-      ctx.font = 'bold 13px monospace'
-      ctx.textAlign = 'center'
-      ctx.textBaseline = 'middle'
-      ctx.fillText('P', 83, -44)
+      // Vector letter P.
+      line(
+        [
+          [80, -41],
+          [80, -50],
+          [87, -50],
+          [92, -47],
+          [92, -44],
+          [87, -41],
+          [80, -41],
+        ],
+        pal.cream,
+        lw * 1.1
+      )
     }
     ctx.restore()
   }
@@ -3654,6 +3764,32 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     ctx.closePath()
     ctx.fill()
     ctx.restore()
+  }
+  const drawParkingApron = (obj, alpha = 1) => {
+    const side = obj.side
+
+    const z0 = obj.zAbs - 8
+    const z1 = obj.zAbs + 8
+
+    const taper = 2.5
+    const inner = roadHalfW - 0.18
+    const outer = roadHalfW + 7.2
+
+    const point = (z, lateral) => [
+      roadXAt(z) + side * lateral,
+      roadYAt(z) + 0.015,
+      z,
+    ]
+
+    quadW(
+      [
+        point(z0, inner),
+        point(z1, inner),
+        point(z1 - taper, outer),
+        point(z0 + taper, outer),
+      ],
+      pal.dark
+    )
   }
   const canvasW = W
   {
@@ -3702,9 +3838,22 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
         if (P.x < -300 || P.x > canvasW + 300 || P.y < -20 || P.y > H + 20) continue
         const sz = Math.min(H * 0.72, (ROAD_OBJECT_SCALE[obj.type] || 4.0) * P.s)
         const alpha = obj.alphaBase * clamp((P.cameraDepth - NEAR) / STREAM_NEAR_FADE, 0, 1)
+        if (obj.type === 'parking') drawParkingApron(obj, alpha)
         drawRoadObject(obj, alpha, P)
       }
     }
+  }
+
+  // Parking aprons for objects ahead of the car.
+  for (const obj of roadObjs) {
+    if (obj.type !== 'parking' || obj.afterCar) continue
+    const P = project(
+      roadXAt(obj.zAbs) + obj.side * obj.lat,
+      roadYAt(obj.zAbs),
+      obj.zAbs
+    )
+    if (!P || P.cameraDepth <= NEAR) continue
+    drawParkingApron(obj, obj.alphaBase * clamp((P.cameraDepth - NEAR) / STREAM_NEAR_FADE, 0, 1))
   }
 
   // --- speed streaks (right / bottom field, before the car)
@@ -3932,6 +4081,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     if (P.x < -300 || P.x > canvasW + 300 || P.y < -20 || P.y > H + 20) continue
     const sz = Math.min(H * 0.72, (ROAD_OBJECT_SCALE[obj.type] || 4.0) * P.s)
     const alpha = obj.alphaBase * clamp((P.cameraDepth - NEAR) / STREAM_NEAR_FADE, 0, 1)
+    if (obj.type === 'parking') drawParkingApron(obj, alpha)
     drawRoadObject(obj, alpha, P)
   }
   // --- sparse echo dashes dissolving the right field (reference texture)
