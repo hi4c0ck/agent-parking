@@ -352,13 +352,20 @@ var ROAD_OBJECT_SCALE = {
   parking: 4.3
 };
 var ROAD_OBJECT_TYPES = ["gas", "motel", "truck", "parking"];
-var ROAD_OBJECT_CLEARANCE = 0.85;
+var ROAD_OBJECT_CLEARANCE = 1.25;
+var ROAD_OBJECT_SHOULDER = {
+  gas: 1.65,
+  motel: 1.85,
+  truck: 1.25,
+  parking: 1.35
+};
 var STREAM_MAX_REL = 108;
 var STREAM_FADE_IN = 18;
 var STREAM_NEAR_FADE = 1;
 var NEAR = 2.2;
-function objectLat(roadHalfW, i, rng) {
-  return roadHalfW + ROAD_OBJECT_CLEARANCE + rng(i, 93) * 0.15;
+function objectLat(roadHalfW, i, rng, type = "gas") {
+  const shoulder = ROAD_OBJECT_SHOULDER[type] ?? ROAD_OBJECT_CLEARANCE;
+  return roadHalfW + shoulder + rng(i, 93) * 0.25;
 }
 function environmentAlpha(rel, depth) {
   return Math.max(0, Math.min(1, (STREAM_MAX_REL - rel) / STREAM_FADE_IN)) * Math.max(0, Math.min(1, (depth - NEAR) / STREAM_NEAR_FADE));
@@ -402,7 +409,12 @@ var DRIVE_RENDER_CONSTS = {
   VP_X: 0.72,
   VP_Y: 1 / 3,
   SCENE_HORIZON_BASE: 0.22,
-  SCENE_HORIZON_WIDE: 0.02
+  SCENE_HORIZON_WIDE: 0.02,
+  SCENE_HORIZON_MIN: 0.22,
+  SCENE_HORIZON_MAX: 0.34,
+  CAMERA_FOLLOW_TAU_S: 1.1,
+  CAMERA_ANCHOR_X: 0.52,
+  CAMERA_ANCHOR_Y: 0.8
 };
 var DRIVE_SCENE_CONFIGS = [
   { palette: "gold", profileId: "engine-workspace", sceneIndex: 0 },
@@ -559,6 +571,7 @@ export {
   PROP_SCALE,
   ROAD_OBJECT_CLEARANCE,
   ROAD_OBJECT_SCALE,
+  ROAD_OBJECT_SHOULDER,
   ROAD_OBJECT_TYPES,
   TUFT_COUNT,
   buildParkUrl,

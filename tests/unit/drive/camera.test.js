@@ -23,6 +23,23 @@ test('solveDriveCameraPose returns valid pose', () => {
   assert.ok(typeof pose.cameraDepthAt === 'function');
 });
 
+test('solver pins road contact to a left-foreground anchor', () => {
+  const anchorScreen = { x: 0.51 * 1280, y: 0.82 * 188 };
+  const pose = solveDriveCameraPose({
+    focal: 188 * 1.5,
+    vp: { x: 0.72 * 1280, y: 188 / 3 },
+    cameraZ: 0,
+    anchor: { x: 0, y: 0, z: 6.4 },
+    front: { x: 0, y: 0, z: 8.4 },
+    rearFar: { x: 2.0, y: 0, z: 6.4 },
+    anchorScreen,
+    contacts,
+  });
+  const p = pose.project(0, 0, 6.4);
+  assert.ok(Math.abs(p.x - anchorScreen.x) < 0.01);
+  assert.ok(Math.abs(p.y - anchorScreen.y) < 0.01);
+});
+
 test('project returns finite coordinates', () => {
   const pose = solveDriveCameraPose({
     focal: 188 * 1.5,

@@ -2988,8 +2988,8 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const aspect = clamp(W / Math.max(1, H), 1, 3)
   const wideT = clamp((aspect - 1) / 2, 0, 1)
 
-  // Scenic horizon: approximately 22–24% of the image height.
-  const sceneHorizonY = H * (0.22 + 0.02 * wideT)
+  // Recomputed after solving the camera; the rendered horizon follows camera pitch gently.
+  let sceneHorizonY = H * (0.22 + 0.02 * wideT)
 
   // Optical centre. This is NOT the screen position of the car.
   const VP = {
@@ -3094,16 +3094,32 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // vegetation grounding — the invisible geometry behind the scene.
   const terrainTopAt = (x, baseY, amp, seedOff) =>
     baseY + Math.sin((x + hillOff) * 0.006 + seedOff) * amp + Math.sin((x + hillOff * 0.6) * 0.017 + seedOff * 2) * amp * 0.45
-  const hillLayer = (baseY, amp, col, alpha, seedOff, edgeCol, topMod) => {
-    for (let x = 0; x < W; x += 6) {
-      const rawTop = terrainTopAt(x, baseY, amp, seedOff)
-      const top = topMod ? topMod(x, rawTop) : rawTop
-      pxRect(ctx, x, snap3(top), 6, H - top + 3, col, alpha)
-      if (edgeCol) pxRect(ctx, x, snap3(top), 6, 2, edgeCol, alpha * 0.9)
+  const hillLayer = (topAt, col, alpha = 1, edgeCol = pal.ink) => {
+    ctx.save()
+    ctx.globalAlpha *= alpha
+    ctx.beginPath()
+    ctx.moveTo(0, H)
+    ctx.lineTo(0, topAt(0))
+    for (let x = 8; x < W; x += 8) ctx.lineTo(x, topAt(x))
+    ctx.lineTo(W, topAt(W))
+    ctx.lineTo(W, H)
+    ctx.closePath()
+    ctx.fillStyle = col
+    ctx.fill()
+    if (edgeCol) {
+      ctx.beginPath()
+      ctx.moveTo(0, topAt(0))
+      for (let x = 8; x < W; x += 8) ctx.lineTo(x, topAt(x))
+      ctx.lineTo(W, topAt(W))
+      ctx.strokeStyle = edgeCol
+      ctx.lineWidth = 1.5
+      ctx.stroke()
     }
+    ctx.restore()
   }
-  // Far hill = accent ground mass against the tinted sky, dark contour on top.
-  const farTopAt = (x) => terrainTopAt(x, sceneHorizonY + H * 0.035, H * 0.02, 1.7)
+  // Distant ridge follows the scene horizon; the middle ridge adds depth.
+  const farTopAt = (x) => terrainTopAt(x, sceneHorizonY + H * 0.025, H * 0.048, 1.7)
+  const midTopAt = (x) => terrainTopAt(x, sceneHorizonY + H * 0.115, H * 0.060, 4.2)
 
   // --- road geometry: the road ENTERS FROM THE LEFT BORDER (wide there,
   // under the car), crosses the centre at half width, and tapers to the
@@ -3153,18 +3169,28 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   }
 
   // R is the near-side rear wheel, not the centre of the car.
-  // Its screen anchor is calculated for the actual sprite geometry.
-  //
-  // The anchor moves with aspect ratio:
-  // 3:1 -> 0.80H, 2:1 -> 0.72H, 1:1 -> 0.68H
-  //
-  // A subtle grade offset makes the car travel vertically through
-  // the composition instead of being pinned to one screen row.
-  const anchorYBase = 0.68 + 0.04 * wideT + 0.08 * wideT * wideT
+  // Keep the car in the left/near foreground rather than at the optical centre.
+  // Its vertical screen position is the response of a damped camera-follow spring.
+  const anchorYBase = 0.80 + 0.02 * wideT
+  const followYTarget = roadYAt(carZ)
+  if (!Number.isFinite(drawDrive.cameraFollowY)) {
+    drawDrive.cameraFollowY = followYTarget
+  }
+  const followAlpha = 1 - Math.exp(-dtDrive / 1.1)
+  drawDrive.cameraFollowY += (followYTarget - drawDrive.cameraFollowY) * followAlpha
+  const terrainDeltaY = followYTarget - drawDrive.cameraFollowY
+  const pixelsPerWorldY = FOCAL / Math.max(4.5, carGap * 1.05)
+  const terrainShiftY = clamp(terrainDeltaY * pixelsPerWorldY, -H * 0.22, H * 0.22)
+  const suspensionShiftY = clamp(heavePx * 0.75, -H * 0.04, H * 0.04)
+  const gradeShiftY = roadGradeN * H * 0.025
 
   const anchorScreen = {
-    x: W * 0.53,
-    y: H * (anchorYBase - 0.025 * roadGradeN),
+    x: W * (0.52 - 0.01 * wideT),
+    y: clamp(
+      H * anchorYBase - terrainShiftY - suspensionShiftY - gradeShiftY,
+      H * 0.58,
+      H * 1.04
+    ),
   }
 
   const cameraPose = solveDriveCameraPose({
@@ -3195,6 +3221,13 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const cameraYaw = cameraPose.yaw
   const cameraPitch = cameraPose.pitch
   const cameraDepthAt = cameraPose.cameraDepthAt
+  // Let the distant landscape react slightly to camera pitch without leaving the frame.
+  // The world horizon can be far off-screen in this stylised 2.5D camera, so use a damped influence.
+  sceneHorizonY = clamp(
+    H * (0.28 + 0.02 * wideT) - FOCAL * Math.tan(cameraPitch) * 0.06,
+    H * 0.22,
+    H * 0.34
+  )
   const cameraFitError = cameraPose.fitError
   const project = cameraPose.project
 
@@ -3299,6 +3332,11 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   }
 
   ctx.restore()
+
+  // Continuous full-width terrain: the first ridge defines the horizon,
+  // the second ridge creates a nearer layer instead of leaving empty colour below the sky.
+  hillLayer(farTopAt, mixHex(pal.accent, pal.dark, 0.30), 0.96, pal.cream)
+  hillLayer(midTopAt, mixHex(pal.accent, pal.dark, 0.58), 0.84, pal.ink)
 
   // One world-locked stream for both grass and roadside objects.
   // rel spans behind the camera (-12m) through the far scene (+108m);
@@ -3444,6 +3482,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // Drawn in the segment painter (z-sorted) so hills/road occlude correctly.
   const drawDist = 150
   const ROAD_OBJ_TYPES = ['gas', 'motel', 'truck', 'parking']
+  const ROAD_OBJECT_SHOULDER = { gas: 1.65, motel: 1.85, truck: 1.25, parking: 1.35 }
   const roadObjs = []
   // Five landmarks per 120m stream: recognizable, spaced-out set pieces
   // instead of a dense procession of tiny generic blocks.
@@ -3455,14 +3494,12 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const zAbs = camZ + rel
     const type = ROAD_OBJ_TYPES[i % ROAD_OBJ_TYPES.length]
     const side = driveRnd(i, 94) > 0.5 ? 1 : -1
-    // Object is a vertical surface along the road, not a flat sprite.
-    // Its width no longer spreads across the lane.
-    const ROAD_OBJECT_CLEARANCE = 0.85
-
+    // This is the road-facing edge of the object, not its centre.
+    // Type-specific shoulder keeps large buildings farther from the lane.
     const lat =
       roadHalfW +
-      ROAD_OBJECT_CLEARANCE +
-      driveRnd(i, 93) * 0.15
+      ROAD_OBJECT_SHOULDER[type] +
+      driveRnd(i, 93) * 0.25
     // Projection is recalculated every frame at draw time so perspective
     // scale updates as the camera moves. Do not cache P here.
     // Compute P once here only for the afterCar depth check.
@@ -3489,12 +3526,10 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const type = obj.type
     const P = centerP
     if (!P || !Number.isFinite(P.s)) return
-    const sz = Math.min(H * 0.72, (ROAD_OBJECT_SCALE[type] || 4.0) * P.s)
-    if (!Number.isFinite(sz) || sz < 1) return
-    // A landmark is a vertical roadside plane.
-    // Its horizontal axis follows the road, not the screen.
-    const worldScale = sz / P.s
-    if (!Number.isFinite(worldScale) || worldScale <= 0) return
+    const worldScale = ROAD_OBJECT_SCALE[type] || 4.0
+    const sz = worldScale * P.s
+    if (!Number.isFinite(sz) || sz < 1 || !Number.isFinite(worldScale) || worldScale <= 0) return
+    // The frontage follows the road tangent; depth extends outward from the shoulder.
 
     const dxDz =
       roadXAt(obj.zAbs + 0.5) -
@@ -3510,25 +3545,26 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
 
     // Keep approximately the same screen-space outline thickness
     // as the previous scaled Canvas drawing.
-    const lw = Math.max(1.5, sz / 64)
+    const lw = Math.max(1.25, Math.min(5, sz / 64))
 
     // Local sprite coordinates: x=0..100, y=-60..0.
     // X is fixed at the roadside offset from the road centre.
     // Local X follows the road longitudinally (world Z).
     // Local Y follows world vertical, with the ground following roadYAt.
-    const localToWorld = (localX, localY) => {
+    const localToWorld = (localX, localY, localDepth = 0) => {
       const alongRoad = (localX - 50) * worldScale / 64
       const z = obj.zAbs + alongRoad * zPerMetre
+      const outward = localDepth * worldScale / 64
 
       return [
-        roadXAt(z) + obj.side * obj.lat,
+        roadXAt(z) + obj.side * (obj.lat + outward),
         roadYAt(z) - localY * worldScale / 64,
         z,
       ]
     }
 
     const poly = (pts, fill, stroke = pal.ink, width = lw) => {
-      const world = pts.map(([x, y]) => localToWorld(x, y))
+      const world = pts.map(([x, y, depth = 0]) => localToWorld(x, y, depth))
       const clipped = clipNear(world)
 
       if (clipped.length < 3) return
@@ -3556,6 +3592,25 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
         ctx.stroke()
       }
     }
+
+    // Extruded backing faces turn the large landmarks into simple 2.5D volumes.
+    // Positive local depth always points away from the road, on either side.
+    const drawVolumeBacking = () => {
+      if (type === 'gas') {
+        const d = 28
+        poly([[79, -14, 0], [79, -14, d], [79, -45, d], [79, -45, 0]], pal.dark, pal.ink, lw)
+        poly([[10, -45, 0], [79, -45, 0], [79, -45, d], [10, -45, d]], pal.accent, pal.ink, lw)
+      } else if (type === 'motel') {
+        const d = 36
+        poly([[93, -9, 0], [93, -9, d], [93, -35, d], [93, -35, 0]], pal.dark, pal.ink, lw)
+        poly([[7, -38, 0], [93, -38, 0], [93, -38, d], [7, -38, d]], pal.accent, pal.ink, lw)
+      } else if (type === 'truck') {
+        const d = 15
+        poly([[65, -14, 0], [65, -14, d], [65, -39, d], [65, -39, 0]], pal.dark, pal.ink, lw)
+        poly([[3, -39, 0], [65, -39, 0], [65, -39, d], [3, -39, d]], pal.accent, pal.ink, lw)
+      }
+    }
+    drawVolumeBacking()
 
     const clipWorldSegment = (a, b) => {
       const da = cameraDepthAt(a[0], a[1], a[2]) - NEAR
@@ -3636,8 +3691,11 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const circle = (cx, cy, r, fill, stroke = pal.ink, width = lw) =>
       ellipse(cx, cy, r, r, fill, stroke, width)
 
-    // Grounding strip at the bottom of the roadside object.
-    ellipse(51, -2, 48, 4, pal.dark, null, lw)
+    // Ground footprint: a thin plane extending outward from the road-facing wall.
+    if (type !== 'parking') {
+      const footprintDepth = type === 'gas' ? 28 : type === 'motel' ? 36 : 15
+      poly([[3, 0, 0], [97, 0, 0], [97, 0, footprintDepth], [3, 0, footprintDepth]], pal.dark, null, lw)
+    }
 
     if (type === 'gas') {
       // Service shop behind a broad canopy; pumps and hoses sit in front.
@@ -3767,29 +3825,28 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   }
   const drawParkingApron = (obj, alpha = 1) => {
     const side = obj.side
-
-    const z0 = obj.zAbs - 8
-    const z1 = obj.zAbs + 8
-
-    const taper = 2.5
+    const z0 = obj.zAbs - 9
+    const z1 = obj.zAbs + 9
+    const taper = 3.5
     const inner = roadHalfW - 0.18
-    const outer = roadHalfW + 7.2
-
+    const outer = roadHalfW + 9.0
     const point = (z, lateral) => [
       roadXAt(z) + side * lateral,
       roadYAt(z) + 0.015,
       z,
     ]
-
-    quadW(
-      [
-        point(z0, inner),
-        point(z1, inner),
-        point(z1 - taper, outer),
-        point(z0 + taper, outer),
-      ],
-      pal.dark
-    )
+    ctx.save()
+    ctx.globalAlpha *= clamp(alpha, 0, 1)
+    quadW([point(z0, inner), point(z1, inner), point(z1 - taper, outer), point(z0 + taper, outer)], pal.dark)
+    // Painted bay separators: thin transverse markings, projected with the apron.
+    for (const z of [obj.zAbs - 4.5, obj.zAbs, obj.zAbs + 4.5]) {
+      const w = 0.10
+      quadW([
+        point(z - w, inner + 0.8), point(z + w, inner + 0.8),
+        point(z + w, outer - 0.8), point(z - w, outer - 0.8),
+      ], pal.cream)
+    }
+    ctx.restore()
   }
   const canvasW = W
   {
@@ -3836,25 +3893,15 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
         )
         if (!P || P.cameraDepth <= NEAR) continue
         if (P.x < -300 || P.x > canvasW + 300 || P.y < -20 || P.y > H + 20) continue
-        const sz = Math.min(H * 0.72, (ROAD_OBJECT_SCALE[obj.type] || 4.0) * P.s)
-        const alpha = obj.alphaBase * clamp((P.cameraDepth - NEAR) / STREAM_NEAR_FADE, 0, 1)
+            const alpha = obj.alphaBase * clamp((P.cameraDepth - NEAR) / STREAM_NEAR_FADE, 0, 1)
         if (obj.type === 'parking') drawParkingApron(obj, alpha)
         drawRoadObject(obj, alpha, P)
       }
     }
   }
 
-  // Parking aprons for objects ahead of the car.
-  for (const obj of roadObjs) {
-    if (obj.type !== 'parking' || obj.afterCar) continue
-    const P = project(
-      roadXAt(obj.zAbs) + obj.side * obj.lat,
-      roadYAt(obj.zAbs),
-      obj.zAbs
-    )
-    if (!P || P.cameraDepth <= NEAR) continue
-    drawParkingApron(obj, obj.alphaBase * clamp((P.cameraDepth - NEAR) / STREAM_NEAR_FADE, 0, 1))
-  }
+  // Aprons are already drawn once in the z-sorted segment painter,
+  // immediately before their corresponding parking signs.
 
   // --- speed streaks (right / bottom field, before the car)
   for (let i = 0; i < 10; i++) {
@@ -4032,7 +4079,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     drawDot(carCxAdj, carBaseY, '#ffffff', 6, 'carCxAdj')
     // Delta text top-left
     ctx.fillStyle = '#fff'; ctx.font = '12px monospace'
-    ctx.fillText(`carZ=${carZ.toFixed(1)} camY=${camY.toFixed(1)} lift=${camYLift.toFixed(2)}`, 10, 24)
+    ctx.fillText(`carZ=${carZ.toFixed(1)} camY=${camY.toFixed(1)} followY=${drawDrive.cameraFollowY.toFixed(2)}`, 10, 24)
     ctx.fillText(`rearEdgeSeek=${rearEdgeSeek.toFixed(1)} frontEdgeSeek=${frontEdgeSeek.toFixed(1)}`, 10, 40)
     ctx.fillText(`lat=${carLatOff.toFixed(2)} target=${drawDrive.latTarget.toFixed(2)} carW=${carW.toFixed(0)}`, 10, 56)
     const renderStats = drawDriveCar.lastRenderStats
@@ -4079,7 +4126,6 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     )
     if (!P || P.cameraDepth <= NEAR) continue
     if (P.x < -300 || P.x > canvasW + 300 || P.y < -20 || P.y > H + 20) continue
-    const sz = Math.min(H * 0.72, (ROAD_OBJECT_SCALE[obj.type] || 4.0) * P.s)
     const alpha = obj.alphaBase * clamp((P.cameraDepth - NEAR) / STREAM_NEAR_FADE, 0, 1)
     if (obj.type === 'parking') drawParkingApron(obj, alpha)
     drawRoadObject(obj, alpha, P)

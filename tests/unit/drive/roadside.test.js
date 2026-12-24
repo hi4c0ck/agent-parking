@@ -1,7 +1,7 @@
 // tests/unit/drive/roadside.test.js
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ROAD_OBJECT_SCALE, ROAD_OBJECT_CLEARANCE, environmentAlpha, objectLat } from '../../../src/drive/roadside.js';
+import { ROAD_OBJECT_SCALE, ROAD_OBJECT_CLEARANCE, ROAD_OBJECT_SHOULDER, environmentAlpha, objectLat } from '../../../src/drive/roadside.js';
 
 test('ROAD_OBJECT_SCALE has all types', () => {
   assert.ok(ROAD_OBJECT_SCALE.gas);
@@ -24,8 +24,11 @@ test('environmentAlpha is 0 at near plane', () => {
   assert.equal(a, 0);
 });
 
-test('objectLat returns value beyond road half-width', () => {
-  const rng = (i, k) => 0.5;
-  const lat = objectLat(4.1, 0, rng);
-  assert.ok(lat > 4.1);
+test('objectLat applies type-specific shoulder clearance', () => {
+  const rng = () => 0.5;
+  for (const type of ['gas', 'motel', 'truck', 'parking']) {
+    const lat = objectLat(4.1, 0, rng, type);
+    assert.ok(lat >= 4.1 + ROAD_OBJECT_SHOULDER[type]);
+  }
+  assert.ok(ROAD_OBJECT_SHOULDER.motel > ROAD_OBJECT_SHOULDER.truck);
 });

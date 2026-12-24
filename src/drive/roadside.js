@@ -9,7 +9,14 @@ export const ROAD_OBJECT_SCALE = {
 
 export const ROAD_OBJECT_TYPES = ['gas', 'motel', 'truck', 'parking'];
 
-export const ROAD_OBJECT_CLEARANCE = 0.85;
+export const ROAD_OBJECT_CLEARANCE = 1.25;
+
+export const ROAD_OBJECT_SHOULDER = {
+  gas: 1.65,
+  motel: 1.85,
+  truck: 1.25,
+  parking: 1.35,
+};
 
 export const STREAM_SPAN = 120;
 export const STREAM_MIN_REL = -12;
@@ -21,8 +28,9 @@ export const NEAR = 2.2;
 /**
  * Compute world-space lateral offset for a roadside object.
  */
-export function objectLat(roadHalfW, i, rng) {
-  return roadHalfW + ROAD_OBJECT_CLEARANCE + rng(i, 93) * 0.15;
+export function objectLat(roadHalfW, i, rng, type = 'gas') {
+  const shoulder = ROAD_OBJECT_SHOULDER[type] ?? ROAD_OBJECT_CLEARANCE;
+  return roadHalfW + shoulder + rng(i, 93) * 0.25;
 }
 
 /**
