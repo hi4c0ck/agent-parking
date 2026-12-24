@@ -3454,8 +3454,8 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const rel = fract(i / nRoadObjs + driveRnd(i, 91) * 0.02 - camZ / STREAM_SPAN) * STREAM_SPAN + STREAM_MIN_REL
     const zAbs = camZ + rel
     const type = ROAD_OBJ_TYPES[i % ROAD_OBJ_TYPES.length]
-    const side = i % 2 === 0 ? -1 : 1
-    const lat = roadHalfW + 0.7 + driveRnd(i, 93) * 1.2 // left or right of road edge
+    const side = driveRnd(i, 94) > 0.5 ? 1 : -1
+    const lat = roadHalfW + 1.5 + driveRnd(i, 93) * 1.5 // clear of road edge on either side
     const P = project(
       roadXAt(zAbs) + side * lat,
       roadYAt(zAbs),
