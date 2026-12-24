@@ -2481,6 +2481,22 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
         ctx.fillText('RL tgt', gRearFarPx + 10, gRearFarPy - 4)
       }
 
+      // Error vector: blue RL actual -> yellow RL road target.
+      if (rlError) {
+        ctx.save()
+        ctx.strokeStyle = '#ff00ff'
+        ctx.lineWidth = 1.5
+        ctx.setLineDash([4, 3])
+
+        ctx.beginPath()
+        ctx.moveTo(pRL.x, pRL.y)
+        ctx.lineTo(gRearFarPx, gRearFarPy)
+        ctx.stroke()
+
+        ctx.setLineDash([])
+        ctx.restore()
+      }
+
       label(pRL.x - 24, pRL.y + 4, 'RL', '#00a2ff')
       label(px + 8, py - 14, 'R', '#00ff00')
       label(pF.x + 8, pF.y - 4, 'F', '#ff0000')
@@ -3222,7 +3238,20 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const renderRlErr = renderStats && Number.isFinite(renderStats.rlError)
       ? renderStats.rlError.toFixed(1)
       : '--'
-    ctx.fillText(`grade=${(roadGradeAngle * 57.2958).toFixed(2)}° pose=${renderRot} drawW=${renderWidth}px rlErr=${renderRlErr}px`, 10, 72)
+    const renderRlDx = renderStats && Number.isFinite(renderStats.rlErrorX)
+      ? renderStats.rlErrorX.toFixed(1)
+      : '--'
+    const renderRlDy = renderStats && Number.isFinite(renderStats.rlErrorY)
+      ? renderStats.rlErrorY.toFixed(1)
+      : '--'
+    ctx.fillText(
+      `grade=${(roadGradeAngle * 57.2958).toFixed(2)}° pose=${renderRot} drawW=${renderWidth}px`,
+      10, 72
+    )
+    ctx.fillText(
+      `RL dx=${renderRlDx} dy=${renderRlDy} err=${renderRlErr}px`,
+      10, 104
+    )
     ctx.fillText(`camY=${camY.toFixed(2)} clearance=${(camY - roadYAt(carZ - 6)).toFixed(2)}`, 10, 88)
 
     const centerP = project(roadXAt(carZ), roadYAt(carZ), carZ)
