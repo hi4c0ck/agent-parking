@@ -3461,12 +3461,19 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const lat = roadHalfW + sideOffset + driveRnd(i, 93) * 0.5
     // Projection is recalculated every frame at draw time so perspective
     // scale updates as the camera moves. Do not cache P here.
+    // Compute P once here only for the afterCar depth check.
+    const P = project(
+      roadXAt(zAbs) + side * lat,
+      roadYAt(zAbs),
+      zAbs
+    )
+    if (!P || P.cameraDepth <= NEAR) continue
     roadObjs.push({
       zAbs, type, lat, side, seed: i,
       alphaBase: clamp((STREAM_MAX_REL - rel) / STREAM_FADE_IN, 0, 1),
-      // Right-side objects stay in one draw pass — they never overlap the
-      // car's screen position, so no depth-plane switch is needed.
-      afterCar: side < 0,
+      // Right-side objects stay in one draw pass (no depth-plane switch).
+      // Left-side objects use depth-based afterCar (normal behaviour).
+      afterCar: side < 0 && P.cameraDepth < carDepth,
     })
   }
   roadObjs.sort((a, b) => b.zAbs - a.zAbs)
