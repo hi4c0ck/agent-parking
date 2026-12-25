@@ -278,9 +278,13 @@ export function computeDriveMotion(state, input, dt) {
   // Keep it roughly consistent with world distance.
   const speedN = speedMps / 6.5; // convert m/s to phase units (6.5 m per phase unit)
   state.speedPhase = (state.speedPhase || 0) + speedN * safeDt;
-  const camZ = state.speedPhase * 6.5;
+
+  // carGap is the desired world-space separation between car and camera.
+  // camZ is derived from car position minus gap, NOT from speedPhase.
+  // This guarantees carZW - cameraWorldZ = carGap + cameraDolly.
   const carGap = clamp(5.8 - 0.18 * clamp(gradeN, -1, 1), 4.7, 7.6);
-  const carZ = camZ + carGap;
+  const carZ = state.carZ;
+  const camZ = carZ - carGap;
 
   // ── 13. Camera dolly from acceleration ────────────────────────
   const dollyTarget = clamp(

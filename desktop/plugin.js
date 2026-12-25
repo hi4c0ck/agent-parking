@@ -184,9 +184,9 @@ function computeDriveMotion(state, input, dt) {
   const previewGradeRad = lookahead[lookahead.length - 1].grade;
   const speedN = speedMps / 6.5;
   state.speedPhase = (state.speedPhase || 0) + speedN * safeDt;
-  const camZ = state.speedPhase * 6.5;
   const carGap = clamp(5.8 - 0.18 * clamp(gradeN, -1, 1), 4.7, 7.6);
-  const carZ = camZ + carGap;
+  const carZ = state.carZ;
+  const camZ = carZ - carGap;
   const dollyTarget = clamp(
     finalLongitudinalAccel * DRIVE_DOLLY_ACCEL_FACTOR,
     -DRIVE_DOLLY_MAX,
