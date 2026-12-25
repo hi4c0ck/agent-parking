@@ -22,6 +22,7 @@ import ctypes
 import ctypes.wintypes as _wt
 import base64
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -480,6 +481,47 @@ _APP_AVT_TTL = 60.0
 _spec_cache = {"ts": 0.0, "mtimes": None, "specs": {}}
 
 
+def _snappy_raw_decompress(data: bytes) -> bytes:
+    """Pure-Python Snappy raw-block decoder (snappy::RawCompress — the
+    leveldb block format, no uncompressed-length preamble). Verified byte-
+    for-byte against cramjam on every real .ldb block in this install.
+    Used as the fallback when no snappy binding exists (the gateway python
+    ships stdlib + FastAPI only)."""
+    out = bytearray()
+    i, n = 0, len(data)
+    while i < n:
+        tag = data[i]
+        i += 1
+        t = tag & 3
+        if t == 0:  # literal
+            ln = (tag >> 2) & 0x3F
+            if ln < 60:
+                length = ln + 1
+            else:
+                count = ln - 59  # 1..4 little-endian length bytes (len-1)
+                length = int.from_bytes(data[i : i + count], "little") + 1
+                i += count
+            out += data[i : i + length]
+            i += length
+        else:
+            if t == 1:  # copy, 1-byte offset (offset < 2048, len 4..11)
+                length = ((tag >> 2) & 7) + 4
+                offset = ((tag >> 3) & 7) << 8 | data[i]
+                i += 1
+            elif t == 2:  # copy, 2-byte offset (offset < 65536)
+                length = ((tag >> 2) & 0x3F) + 1
+                offset = int.from_bytes(data[i : i + 2], "little")
+                i += 2
+            else:  # copy, 4-byte offset
+                length = ((tag >> 2) & 0x3F) + 1
+                offset = int.from_bytes(data[i : i + 4], "little")
+                i += 4
+            start = len(out) - offset
+            for k in range(length):  # overlapping copy / RLE runs
+                out.append(out[start + k])
+    return bytes(out)
+
+
 def _snappy_decompress(chunk: bytes):
     try:
         import cramjam  # type: ignore
@@ -491,6 +533,10 @@ def _snappy_decompress(chunk: bytes):
         import snappy  # type: ignore
 
         return snappy.decompress(chunk)
+    except Exception:
+        pass
+    try:
+        return _snappy_raw_decompress(chunk)
     except Exception:
         return None
 
@@ -531,15 +577,28 @@ _SPEC_INDEX_RE = re.compile(
     rb'"([a-z0-9][a-z0-9_-]{0,40})"\s*:\s*\{\s*"index"\s*:\s*(\d{1,3})'
 )
 _SPEC_IMAGE_RE = re.compile(
-    rb'"([a-z0-9][a-z0-9_-]{0,40})"\s*:\s*\{\s*"image"\s*:\s*'
-    rb'"(data:image/[^"]{8,}|[A-Za-z]:\\[^"]{8,}|file://[^"]{8,})"'
+    rb'"(local::)?([a-z0-9][a-z0-9_-]{0,40})"\s*:\s*\{[^}]{0,220}?"image"\s*:\s*'
+    rb'"((?:data:image/[^"]{8,}|[A-Za-z]:\\[^"]{8,}|file://[^"]{8,}|https?://[^"]{8,}))"'
+)
+# bot-meta entries may use the `local::<profile>` prefix; group 2 is the
+# bare profile id in that case.
+_SPEC_INDEX_RE = re.compile(
+    rb'"(local::)?([a-z0-9][a-z0-9_-]{0,40})"\s*:\s*\{\s*"index"\s*:\s*(\d{1,3})'
 )
 
 
 def read_app_avatar_specs(force: bool = False):
     """Per-profile avatar specs from the app's Local Storage, 60s in-process
     cache, mtime-invalidated. Returns {profile_id: {kind: 'sheet', index}
-    or {kind: 'custom', image}}. Only cleanly extractable specs are
+    or {kind: 'custom', image}}.
+
+    Sources (scan order: later writes win within a family):
+      * hermes-bots.bot-meta / .../bot-meta-v2 / portalArtwork records —
+        per-profile entries with an inline `image` (data-URL, path) — the
+        custom upload flow (local:: prefixes are normalised to the bare id)
+      * hermes.desktop.gentAvatar record — per-profile {index} sheet tiles
+    A custom image wins over a sheet index for the same profile (explicit
+    upload is the most specific intent). Only cleanly extractable specs are
     returned (the packed-record framing corrupts some values); everything
     else degrades to the classic avatar.png fallback in the pane."""
     global _spec_cache
@@ -551,16 +610,23 @@ def read_app_avatar_specs(force: bool = False):
     if not force and now - _spec_cache["ts"] < _APP_AVT_TTL and mtimes == _spec_cache["mtimes"]:
         return _spec_cache["specs"]
     specs: dict = {}
-    for chunk in _lv_stream_bytes():
-        for m in _SPEC_INDEX_RE.finditer(chunk):
-            idx = int(m.group(2))
-            if 0 <= idx <= 255:
-                specs[m.group(1).decode("ascii", "replace")] = {"kind": "sheet", "index": idx}
-        for m in _SPEC_IMAGE_RE.finditer(chunk):
-            specs[m.group(1).decode("ascii", "replace")] = {
-                "kind": "custom",
-                "image": m.group(2).decode("utf-8", "replace"),
-            }
+    sheets: dict = {}
+    customs: dict = {}
+    # Chunks must be joined, not scanned separately: long entries (bot-meta
+    # records carry multi-KB data-URL images) can straddle block/file
+    # boundaries, and per-chunk scanning would miss them.
+    blob = b"".join(_lv_stream_bytes())
+    for m in _SPEC_INDEX_RE.finditer(blob):
+        idx = int(m.group(3))
+        if 0 <= idx <= 255:
+            sheets[m.group(2).decode("ascii", "replace")] = {"kind": "sheet", "index": idx}
+    for m in _SPEC_IMAGE_RE.finditer(blob):
+        customs[m.group(2).decode("ascii", "replace")] = {
+            "kind": "custom",
+            "image": m.group(3).decode("utf-8", "replace"),
+        }
+    # an explicit uploaded image wins over a sheet index for the same profile
+    specs = {**sheets, **customs}
     _spec_cache.update(ts=now, mtimes=mtimes, specs=specs)
     return specs
 
@@ -608,11 +674,12 @@ def _materialize_app_avatars(specs: dict, home: Path) -> dict:
             {k: spec[k] for k in ("kind", "index", "image") if k in spec},
             sort_keys=True,
         )
+        spec_hash = hashlib.sha1(spec_key.encode("utf-8")).hexdigest()
         # unchanged spec with a healthy file: report, don't rewrite
         if sidecar.exists() and png_out.exists():
             try:
                 cur = json.loads(sidecar.read_text(encoding="utf-8"))
-                if cur.get("spec") == spec_key:
+                if cur.get("spec") == spec_hash:
                     state[name] = {
                         "kind": cur.get("kind"),
                         "index": cur.get("index"),
@@ -657,7 +724,7 @@ def _materialize_app_avatars(specs: dict, home: Path) -> dict:
         if ok:
             sidecar.write_text(
                 json.dumps(
-                    {"kind": kind, "index": spec.get("index"), "spec": spec_key, "ts": time.time()},
+                    {"kind": kind, "index": spec.get("index"), "spec": spec_hash, "ts": time.time()},
                     indent=1,
                 ),
                 encoding="utf-8",

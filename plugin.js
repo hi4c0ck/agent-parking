@@ -50,20 +50,6 @@
    brake: false,
  }
 
- const driveKeyDown = (e) => {
-   if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') driveKeys.left = true
-   if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') driveKeys.right = true
-   if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') driveKeys.accel = true
-   if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') driveKeys.brake = true
- }
-
- const driveKeyUp = (e) => {
-   if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') driveKeys.left = false
-   if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') driveKeys.right = false
-   if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') driveKeys.accel = false
-   if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') driveKeys.brake = false
- }
-
  const clearDriveKeys = () => {
    driveKeys.left = false
    driveKeys.right = false
@@ -71,12 +57,7 @@
    driveKeys.brake = false
  }
 
- if (typeof window !== 'undefined' && !window.__parkDriveKeysLogged) {
-   window.__parkDriveKeysLogged = true
-   window.addEventListener('keydown', driveKeyDown)
-   window.addEventListener('keyup', driveKeyUp)
- }
-
+ // Global blur/visibility resets so stuck keys don't survive tab switches.
  if (typeof window !== 'undefined') {
    window.addEventListener('blur', clearDriveKeys)
    document.addEventListener('visibilitychange', () => {
@@ -84,7 +65,7 @@
    })
  }
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useCallback } from 'react'
 import { haptic, host, useValue } from '@hermes/plugin-sdk'
 import { jsx } from 'react/jsx-runtime'
 
@@ -1395,22 +1376,32 @@ const avatarCache = new Map()
 // Avatar loads are re-issued after failure (retryAt backoff) and after
 // invalidateVisualCaches() (RLD button): the file:// URL stays PLAIN —
 // a query string broke in-app file loads (all discs fell back to orbs).
-function avatarImage(id) {
+// App-chosen avatars (sheet tile / custom upload materialized by the
+// backend to profiles/<id>/assets/app-avatar.png) take precedence over
+// the classic avatar.png when the /status payload lists the profile in
+// appAvatars — the key gets an '@app' suffix so both variants can be
+// cached at once and RLD/re-resolve can switch between them.
+function avatarImage(id, appAv) {
   const nowMs = Date.now()
-  let e = avatarCache.get(id)
+  const useApp = !!(appAv && id !== 'default' && (appAv.kind === 'custom' || appAv.kind === 'sheet'))
+  const key = id + (useApp ? '@app' : '')
+  let e = avatarCache.get(key)
   if (e) {
-    touchCache(avatarCache, id, e)
+    touchCache(avatarCache, key, e)
     if (e.ready) return e.img
     // settled failure past its backoff window: re-issue the load below
     if (e.failed && !e.pending && nowMs >= (e.retryAt || 0)) e.failed = false
     else return null
   } else {
     e = { img: null, pending: null, ready: false, failed: false, retryAt: 0, logged: false }
-    avatarCache.set(id, e)
+    avatarCache.set(key, e)
   }
   try {
-    const base =
-      id === 'default'
+    const base = useApp
+      ? 'file:///C:/Users/user/AppData/Local/hermes/profiles/' +
+        encodeURIComponent(id) +
+        '/assets/app-avatar.png'
+      : id === 'default'
         ? 'file:///C:/Users/user/AppData/Local/hermes/assets/avatar.png'
         : 'file:///C:/Users/user/AppData/Local/hermes/profiles/' +
           encodeURIComponent(id) +
@@ -1455,9 +1446,13 @@ function avatarImage(id) {
 }
 
 function pruneProfileVisualCaches(slots) {
-  const keep = new Set((Array.isArray(slots) ? slots : [])
-    .filter((slot) => slot && slot.id && !slot.placeholder)
-    .map((slot) => slot.id))
+  const keep = new Set()
+  for (const slot of Array.isArray(slots) ? slots : []) {
+    if (slot && slot.id && !slot.placeholder) {
+      keep.add(slot.id)
+      keep.add(slot.id + '@app') // app-avatar variant may be cached alongside
+    }
+  }
   const prune = (cache, release) => {
     for (const [id, value] of cache) {
       if (keep.has(id)) continue
@@ -1499,7 +1494,7 @@ function rgbaOf(hex, a) {
 // (caller derives r from row height). White outline. Content priority:
 // real avatar image > chat-list orb > pixel glyph; parity placeholder
 // slots (odd profile count) show a plain 'P'.
-function drawDisc(ctx, slot, cx, cy, r, showIcon, theme, tNow, glyphAlphaMul) {
+function drawDisc(ctx, slot, cx, cy, r, showIcon, theme, tNow, glyphAlphaMul, appAv) {
   const wet = !theme || theme.wet
   const tones = wet ? ['#3a4048', '#2f3540'] : ['#c6cbd2', '#aeb4bd']
   const pulse = 1 + 0.045 * Math.sin((tNow || 0) / 900 + (hashFor(slot.id) % 7))
@@ -1527,7 +1522,7 @@ function drawDisc(ctx, slot, cx, cy, r, showIcon, theme, tNow, glyphAlphaMul) {
     ctx.textBaseline = 'middle'
     ctx.fillText('P', cx, cy + 1)
   } else {
-    const img = avatarImage(slot.id)
+    const img = avatarImage(slot.id, appAv && appAv[slot.id])
     if (img) {
       const iw = img.naturalWidth || img.width
       const ih = img.naturalHeight || img.height
@@ -2005,7 +2000,7 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
     const colAlphaMul = fade0 ? fade0.from + (fade0.to - fade0.from) * fadeP : 1
     const glyphAlphaMul = slot.state === 'parked' && fade0 && fade0.to === 0.6 ? fadeP : 1
     // FX toggle: hides profile discs/orbs/icons + fuel columns
-    if (effectsOn) drawDisc(ctx, slot, carCx, carCy, clamp(rowH * 0.36, 11, 26), slot.state === 'parked' && !anim, theme, tNow, glyphAlphaMul)
+    if (effectsOn) drawDisc(ctx, slot, carCx, carCy, clamp(rowH * 0.36, 11, 26), slot.state === 'parked' && !anim, theme, tNow, glyphAlphaMul, gwInfo && gwInfo.appAvatars)
 
     // concrete wheel stops at the bay head
     ctx.save()
@@ -4500,6 +4495,28 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       10,
       152
     )
+    // Keyboard control hint + telemetry.
+    const focusOk = drawDrive.cameraFocused !== false
+    const keyChars =
+      (driveKeys.left ? 'L' : '-') +
+      (driveKeys.right ? 'R' : '-') +
+      (driveKeys.accel ? 'G' : '-') +
+      (driveKeys.brake ? 'B' : '-')
+    ctx.fillText(
+      `keys=${keyChars} speedN=${drawDrive.speedN ? drawDrive.speedN.toFixed(2) : '--'} dolly=${(drawDrive.cameraDolly || 0).toFixed(2)} lat=${drawDrive.latCurrent ? drawDrive.latCurrent.toFixed(2) : '--'}/${drawDrive.latTarget ? drawDrive.latTarget.toFixed(2) : '--'}`,
+      10,
+      168
+    )
+    if (!focusOk) {
+      ctx.fillStyle = '#ffff00'
+      ctx.fillText('CLICK SCENE TO CONTROL', 10, 184)
+      ctx.fillStyle = '#ffffff'
+      ctx.fillText('← → STEER · ↑ ACCELERATE · ↓ BRAKE', 10, 200)
+    } else {
+      ctx.fillStyle = '#00ff00'
+      ctx.fillText('SCENE FOCUSED ← → STEER · ↑ ACCELERATE · ↓ BRAKE', 10, 184)
+      ctx.fillStyle = '#ffffff'
+    }
     const centerP = project(roadXAt(carZ), roadYAt(carZ), carZ)
     drawDot(centerP.x, centerP.y, '#ffffff', 4, 'ROAD CENTER')
   }
@@ -4631,6 +4648,59 @@ function ParkingPane() {
   driveRef.current.palette = drivePalette
   const currentProfileRef = useRef(currentProfile)
   currentProfileRef.current = currentProfile
+
+  // --- Drive-mode keyboard input (registered per-component lifecycle) ---
+  // Handlers close over driveKeys (module-level) and driveRef (component ref),
+  // so they are stable across renders and safe to register once with capture.
+  const driveKeyDown = useCallback((e) => {
+    if (!driveRef.current.active) return
+    const active = document.activeElement
+    if (active && (
+      active.tagName === 'INPUT' ||
+      active.tagName === 'TEXTAREA' ||
+      active.tagName === 'SELECT' ||
+      active.isContentEditable
+    )) return
+    const code = e.code
+    if (code === 'ArrowLeft' || code === 'KeyA') {
+      driveKeys.left = true
+      e.preventDefault()
+      e.stopPropagation()
+    }
+    if (code === 'ArrowRight' || code === 'KeyD') {
+      driveKeys.right = true
+      e.preventDefault()
+      e.stopPropagation()
+    }
+    if (code === 'ArrowUp' || code === 'KeyW') {
+      driveKeys.accel = true
+      e.preventDefault()
+      e.stopPropagation()
+    }
+    if (code === 'ArrowDown' || code === 'KeyS') {
+      driveKeys.brake = true
+      e.preventDefault()
+      e.stopPropagation()
+    }
+  }, [])
+
+  const driveKeyUp = useCallback((e) => {
+    const code = e.code
+    if (code === 'ArrowLeft' || code === 'KeyA') driveKeys.left = false
+    if (code === 'ArrowRight' || code === 'KeyD') driveKeys.right = false
+    if (code === 'ArrowUp' || code === 'KeyW') driveKeys.accel = false
+    if (code === 'ArrowDown' || code === 'KeyS') driveKeys.brake = false
+  }, [])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined
+    window.addEventListener('keydown', driveKeyDown, true)
+    window.addEventListener('keyup', driveKeyUp, true)
+    return () => {
+      window.removeEventListener('keydown', driveKeyDown, true)
+      window.removeEventListener('keyup', driveKeyUp, true)
+    }
+  }, [driveKeyDown, driveKeyUp])
 
   // Offscreen canvases and decoded avatar images are global caches.
   // Prune deleted profile ids, and release all backing stores on unmount.
@@ -4890,6 +4960,7 @@ function ParkingPane() {
       if (hits.driveExit && inRect(hits.driveExit)) {
       haptic('tap')
       driveRef.current.active = false
+      drawDrive.cameraFocused = false
       clearDriveKeys()
       }
       return
@@ -4954,9 +5025,13 @@ function ParkingPane() {
           drawDrive.cameraYaw = -0.12
           drawDrive.cameraPitch = 0.18
           drawDrive.cameraFitError = NaN
+          drawDrive.cameraFocused = false
           driveRef.current.active = true
           driveRef.current.enteredAt = performance.now()
           popupRef.current = null
+          // Give the scene focus so keyboard commands reach the drive controls.
+          const cv = canvasRef.current
+          if (cv) { cv.focus({ preventScroll: true }); drawDrive.cameraFocused = true }
         } else if (b.id === 'zoo') {
           parkLog('CLICK: zoo -> toggleZoo() ENTER')
           try {
@@ -5277,6 +5352,7 @@ function ParkingPane() {
     style: { position: 'relative', width: '100%', height: '100%' },
     children: jsx('canvas', {
       ref: canvasRef,
+      tabIndex: 0,
       'aria-label': 'Agent parking lot',
       // native title tooltip is managed per-frame in the rAF loop
       // (shown over empty space only — see LOT_TITLE there)
@@ -5285,6 +5361,10 @@ function ParkingPane() {
         const oy = e.nativeEvent.offsetY
         parkLog('JSX onClick ox=', ox, 'oy=', oy)
         handleClick(ox, oy)
+      },
+      onPointerDown: (e) => {
+        const cv = canvasRef.current
+        if (cv) { cv.focus({ preventScroll: true }); drawDrive.cameraFocused = true }
       },
       onPointerMove: (e) => {
         const ox = e.nativeEvent.offsetX
