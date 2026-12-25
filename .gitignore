@@ -7,6 +7,15 @@ __pycache__/
 *.bak-*
 *.patch
 media/.browser-marker.txt
+media/debug_img.py
+media/format.html
+media/log_only.py
+media/netty_snappy.html
+media/snappy-c.h
+media/snappy.cc
+media/snappy_raw.py
+media/vm_entry.py
+tools/mock-live.json
 desktop/plugin.js.map
 *.drive-visual.bak
 *.cinematic-sparse.bak

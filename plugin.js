@@ -4731,13 +4731,14 @@ function ParkingPane() {
   const toggleQueueRef = useRef([])
   const queueWorkerRef = useRef(false)
   const animWaitersRef = useRef(new Map())
-  const refreshStatus = async () => {
+  const refreshStatus = async (freshAppAvatars = false) => {
     // The pane->host->gateway chain can transiently fail ("gateway
     // ensure timed out", "Gateway starting (deadline)"): retry with a
     // short backoff instead of dropping the whole poll cycle.
     let st = null
+    const path = freshAppAvatars ? '/status?freshAppAvatars=1' : '/status'
     for (let attempt = 0; attempt < 3; attempt++) {
-      st = await park_rest('/status')
+      st = await park_rest(path)
       if (st && st.profiles) break
       await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)))
     }
@@ -5056,10 +5057,11 @@ function ParkingPane() {
           } catch (e) { parkErr('toggleEffects THREW:', e && e.stack ? e.stack : String(e)) }
           parkLog('CLICK: fx -> toggleEffects() EXIT effects.on=', effectsRef.current && effectsRef.current.on)
         } else if (b.id === 'reload') {
-          parkLog('CLICK: reload visual caches (avatars/sprites/tints re-read, render loop untouched)')
+          parkLog('CLICK: reload visual caches (avatars/sprites/tints re-read, render loop untouched) + re-resolve app avatars from the app DB')
           try {
             invalidateVisualCaches()
-            host.notify({ kind: 'info', message: 'parking: visual caches reloaded — icons re-read from disk, render kept' })
+            refreshStatus(true)
+            host.notify({ kind: 'info', message: 'parking: visual caches + app avatar sources reloaded — icons re-read from disk, render kept' })
           } catch (e) { parkErr('reload visual caches THREW:', e && e.stack ? e.stack : String(e)) }
         } else if (b.id === 'parkIdle') {
           parkLog('CLICK: parkIdle')
