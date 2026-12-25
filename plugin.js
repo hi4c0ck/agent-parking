@@ -3225,27 +3225,40 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const latMax = roadHalfW - laneMargin
   const latStart = latMax
 
-  const cameraRear = {
-    x: carXW,
-    y: roadYAt(carZ),
-    z: carZ,
-  }
-
-  const cameraFront = {
-    x: roadXAt(carZ + DRIVE_WHEELBASE) + frontLatOff,
-    y: roadYAt(carZ + DRIVE_WHEELBASE),
-    z: carZ + DRIVE_WHEELBASE,
-  }
-
-  const axleDX = cameraFront.x - cameraRear.x
-  const axleDZ = cameraFront.z - cameraRear.z
+  // --- Axle geometry shared by the camera pose anchors and the RL road target.
+  // R = near-side rear wheel contact, F = front wheel contact. Both use the
+  // same lateral offsets so the axle vector is identical between the camera
+  // pose (rearFar anchor) and the RL tgt marker drawn on screen. Previously
+  // cameraRear used motion.carXW (car centre) while gRearP used
+  // roadXAt(carZ) + carLatOff (rear axle with lateral offset), so at lateral
+  // movement the two RL targets diverged and the solver's rearFar disagreed
+  // with the on-screen RL tgt.
+  const rearZ = carZ
+  const frontZ = carZ + DRIVE_WHEELBASE
+  const rearX = roadXAt(rearZ) + carLatOff
+  const frontX = roadXAt(frontZ) + frontLatOff
+  const axleDX = frontX - rearX
+  const axleDZ = frontZ - rearZ
   const axleLength = Math.max(1e-6, Math.hypot(axleDX, axleDZ))
 
   // Rear axle is perpendicular to the actual R->F direction.
-  const rearFarZ = carZ + (axleDX / axleLength) * DRIVE_REAR_TRACK_WIDTH
+  const rearFarZ = rearZ + (axleDX / axleLength) * DRIVE_REAR_TRACK_WIDTH
+  const rearFarX = rearX - (axleDZ / axleLength) * DRIVE_REAR_TRACK_WIDTH
+
+  const cameraRear = {
+    x: rearX,
+    y: roadYAt(rearZ),
+    z: rearZ,
+  }
+
+  const cameraFront = {
+    x: frontX,
+    y: roadYAt(frontZ),
+    z: frontZ,
+  }
 
   const cameraRearFar = {
-    x: carXW - (axleDZ / axleLength) * DRIVE_REAR_TRACK_WIDTH,
+    x: rearFarX,
     y: roadYAt(rearFarZ),
     z: rearFarZ,
   }
@@ -4256,12 +4269,13 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const gFrontP = project(frontX, frontY, frontZ)
 
     // Far-side rear wheel road target (diagnostic anchor for RL marker).
-    const rearTrackWidth = DRIVE_REAR_TRACK_WIDTH
+    // Uses the same rearX/frontX/axle geometry computed above so the RL tgt
+    // marker on screen matches the solver's rearFar anchor exactly.
     const axleDX = frontX - rearX
     const axleDZ = frontZ - rearZ
     const axleLength = Math.max(1e-6, Math.hypot(axleDX, axleDZ))
-    const rearFarZ = rearZ + (axleDX / axleLength) * rearTrackWidth
-    const rearFarX = rearX - (axleDZ / axleLength) * rearTrackWidth
+    const rearFarZ = rearZ + (axleDX / axleLength) * DRIVE_REAR_TRACK_WIDTH
+    const rearFarX = rearX - (axleDZ / axleLength) * DRIVE_REAR_TRACK_WIDTH
     const gRearFarP = project(
       rearFarX,
       roadYAt(rearFarZ),

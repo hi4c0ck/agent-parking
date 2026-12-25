@@ -49,3 +49,23 @@ export function mapContact(pt, srcR, spriteScale, rot, px, py) {
     y: py + dx * sA + dy * cA,
   };
 }
+
+/**
+ * Compute the world-space position of the far-side rear wheel (RL)
+ * given the near-side rear contact (R) and front contact (F).
+ *
+ * The RL point is placed perpendicular to the axle (R->F direction) at
+ * trackWidth from R, on the far side of the car. Returns { x, z } in
+ * world metres; the screen y is roadYAt(z).
+ *
+ * Used by both the camera pose (rearFar anchor) and the RL tgt road
+ * target drawn on screen, so both must agree on the same axle geometry.
+ */
+export function computeRearFarPoint(rearX, rearZ, frontX, frontZ, trackWidth) {
+  const axleDX = frontX - rearX
+  const axleDZ = frontZ - rearZ
+  const axleLength = Math.max(1e-6, Math.hypot(axleDX, axleDZ))
+  const rearFarZ = rearZ + (axleDX / axleLength) * trackWidth
+  const rearFarX = rearX - (axleDZ / axleLength) * trackWidth
+  return { x: rearFarX, z: rearFarZ }
+}

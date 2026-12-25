@@ -667,7 +667,7 @@ function buildRealDriveFrame(m, opts = {}) {
     cinematicBasePitch = 0.18,
     dt = DT_REAL,
   } = opts;
-  const cameraRear = { x: m.carXW, y: roadYAt(m.carZW), z: m.carZW };
+  const cameraRear = { x: roadXAt(m.carZW) + (m.carLatOff || 0), y: roadYAt(m.carZW), z: m.carZW };
   const cameraFront = {
     x: roadXAt(m.carZW + DRIVE_WHEELBASE) + (m.carLatOff || 0),
     y: roadYAt(m.carZW + DRIVE_WHEELBASE),
@@ -678,7 +678,7 @@ function buildRealDriveFrame(m, opts = {}) {
   const axleLength = Math.max(1e-6, Math.hypot(axleDX, axleDZ));
   const rearFarZ = m.carZW + (axleDX / axleLength) * DRIVE_REAR_TRACK_WIDTH;
   const cameraRearFar = {
-    x: m.carXW - (axleDZ / axleLength) * DRIVE_REAR_TRACK_WIDTH,
+    x: cameraRear.x - (axleDZ / axleLength) * DRIVE_REAR_TRACK_WIDTH,
     y: roadYAt(rearFarZ),
     z: rearFarZ,
   };

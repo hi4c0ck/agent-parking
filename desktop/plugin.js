@@ -3778,22 +3778,27 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const latMin = laneMargin;
   const latMax = roadHalfW - laneMargin;
   const latStart = latMax;
+  const rearZ = carZ;
+  const frontZ = carZ + DRIVE_WHEELBASE;
+  const rearX = roadXAt2(rearZ) + carLatOff;
+  const frontX = roadXAt2(frontZ) + frontLatOff;
+  const axleDX = frontX - rearX;
+  const axleDZ = frontZ - rearZ;
+  const axleLength = Math.max(1e-6, Math.hypot(axleDX, axleDZ));
+  const rearFarZ = rearZ + axleDX / axleLength * DRIVE_REAR_TRACK_WIDTH;
+  const rearFarX = rearX - axleDZ / axleLength * DRIVE_REAR_TRACK_WIDTH;
   const cameraRear = {
-    x: carXW,
-    y: roadYAt2(carZ),
-    z: carZ
+    x: rearX,
+    y: roadYAt2(rearZ),
+    z: rearZ
   };
   const cameraFront = {
-    x: roadXAt2(carZ + DRIVE_WHEELBASE) + frontLatOff,
-    y: roadYAt2(carZ + DRIVE_WHEELBASE),
-    z: carZ + DRIVE_WHEELBASE
+    x: frontX,
+    y: roadYAt2(frontZ),
+    z: frontZ
   };
-  const axleDX = cameraFront.x - cameraRear.x;
-  const axleDZ = cameraFront.z - cameraRear.z;
-  const axleLength = Math.max(1e-6, Math.hypot(axleDX, axleDZ));
-  const rearFarZ = carZ + axleDX / axleLength * DRIVE_REAR_TRACK_WIDTH;
   const cameraRearFar = {
-    x: carXW - axleDZ / axleLength * DRIVE_REAR_TRACK_WIDTH,
+    x: rearFarX,
     y: roadYAt2(rearFarZ),
     z: rearFarZ
   };
@@ -4607,28 +4612,27 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const frontEdgeSeek2 = clamp2(frontGap - carW2 * 0.1, 0, carW2 * 0.8) * 0.7;
     const rearEdgeSeek2 = clamp2(rearGap - carW2 * 0.3, 0, carW2 * 0.8) * 0.4;
     const wheelbase = 2.6;
-    const rearZ = carZ;
-    const frontZ = carZ + wheelbase;
-    const rearX = roadXAt2(rearZ) + carLatOff;
-    const frontX = roadXAt2(frontZ) + frontLatOff;
-    const rearY = roadYAt2(rearZ);
-    const frontY = roadYAt2(frontZ);
-    const gRearP = project(rearX, rearY, rearZ);
-    const gFrontP = project(frontX, frontY, frontZ);
-    const rearTrackWidth = DRIVE_REAR_TRACK_WIDTH;
-    const axleDX2 = frontX - rearX;
-    const axleDZ2 = frontZ - rearZ;
+    const rearZ2 = carZ;
+    const frontZ2 = carZ + wheelbase;
+    const rearX2 = roadXAt2(rearZ2) + carLatOff;
+    const frontX2 = roadXAt2(frontZ2) + frontLatOff;
+    const rearY = roadYAt2(rearZ2);
+    const frontY = roadYAt2(frontZ2);
+    const gRearP = project(rearX2, rearY, rearZ2);
+    const gFrontP = project(frontX2, frontY, frontZ2);
+    const axleDX2 = frontX2 - rearX2;
+    const axleDZ2 = frontZ2 - rearZ2;
     const axleLength2 = Math.max(1e-6, Math.hypot(axleDX2, axleDZ2));
-    const rearFarZ2 = rearZ + axleDX2 / axleLength2 * rearTrackWidth;
-    const rearFarX = rearX - axleDZ2 / axleLength2 * rearTrackWidth;
+    const rearFarZ2 = rearZ2 + axleDX2 / axleLength2 * DRIVE_REAR_TRACK_WIDTH;
+    const rearFarX2 = rearX2 - axleDZ2 / axleLength2 * DRIVE_REAR_TRACK_WIDTH;
     const gRearFarP = project(
-      rearFarX,
+      rearFarX2,
       roadYAt2(rearFarZ2),
       rearFarZ2
     );
     const gRear2 = gRearP ? gRearP.y : carBaseY2;
     const gFront2 = gFrontP ? gFrontP.y : carBaseY2;
-    const flatFrontP = project(frontX, rearY, frontZ);
+    const flatFrontP = project(frontX2, rearY, frontZ2);
     const screenAngle = (a, b) => Math.atan2(b.y - a.y, b.x - a.x);
     const wrapAngle3 = (a) => Math.atan2(Math.sin(a), Math.cos(a));
     const actualAngle = screenAngle(gRearP, gFrontP);
