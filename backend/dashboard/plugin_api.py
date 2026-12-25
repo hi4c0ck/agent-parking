@@ -34,6 +34,10 @@ from pathlib import Path
 
 from fastapi import APIRouter, Body
 
+import sys as _sys
+_sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import leveldb_reader as _ldb  # noqa: E402  (read-only LevelDB reader, deployed alongside)
+
 router = APIRouter()
 
 _PROFILE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
@@ -609,22 +613,29 @@ def read_app_avatar_specs(force: bool = False):
         mtimes = {}
     if not force and now - _spec_cache["ts"] < _APP_AVT_TTL and mtimes == _spec_cache["mtimes"]:
         return _spec_cache["specs"]
-    specs: dict = {}
-    sheets: dict = {}
-    customs: dict = {}
-    # Chunks must be joined, not scanned separately: long entries (bot-meta
-    # records carry multi-KB data-URL images) can straddle block/file
-    # boundaries, and per-chunk scanning would miss them.
-    blob = b"".join(_lv_stream_bytes())
-    for m in _SPEC_INDEX_RE.finditer(blob):
-        idx = int(m.group(3))
-        if 0 <= idx <= 255:
-            sheets[m.group(2).decode("ascii", "replace")] = {"kind": "sheet", "index": idx}
-    for m in _SPEC_IMAGE_RE.finditer(blob):
-        customs[m.group(2).decode("ascii", "replace")] = {
-            "kind": "custom",
-            "image": m.group(3).decode("utf-8", "replace"),
-        }
+    # Read real logical records (active SSTables per MANIFEST + WAL
+    # WriteBatches, latest sequence per key, tombstones applied) and extract
+    # specs from each record's VALUE — never from a joined raw byte stream.
+    resolved, _stats = _ldb.read_db_records(_LDB_DIR)
+    avatar_records = []
+    for key, (value, seq, typ) in resolved.items():
+        if typ != 1 or not value:
+            continue
+        if any(nd in key for nd in (b"gentAvatar", b"bot-meta", b"Avatar", b"artwork")):
+            avatar_records.append((seq, value))
+    avatar_records.sort(key=lambda x: -x[0])  # newest first
+    sheets = {}
+    customs = {}
+    for _seq, value in avatar_records:
+        for m in _SPEC_INDEX_RE.finditer(value):
+            idx = int(m.group(3))
+            if 0 <= idx <= 255:
+                sheets.setdefault(m.group(2).decode("ascii", "replace"), {"kind": "sheet", "index": idx})
+        for m in _SPEC_IMAGE_RE.finditer(value):
+            customs.setdefault(m.group(2).decode("ascii", "replace"), {
+                "kind": "custom",
+                "image": m.group(3).decode("utf-8", "replace"),
+            })
     # an explicit uploaded image wins over a sheet index for the same profile
     specs = {**sheets, **customs}
     _spec_cache.update(ts=now, mtimes=mtimes, specs=specs)
