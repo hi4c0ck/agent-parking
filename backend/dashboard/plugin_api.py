@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes as _wt
+import base64
 import datetime
 import json
 import os
@@ -442,6 +443,232 @@ def _status():
 @router.get("/status")
 def status():
     return _status()
+
+
+# ---------------------------------------------------------------- app avatars
+# The desktop app picks a per-profile "agent avatar": either a tile index
+# into the built-in agent-avatars-sheet (16x16 grid of 160px tiles) or a
+# custom image. The selection lives in the app's Local Storage leveldb
+# (C:\Users\user\AppData\Roaming\Hermes\Local Storage\leveldb) under the
+# `hermes.desktop.gentAvatar` key as a packed binary record — the pane
+# cannot read that partition. So we best-effort extract each profile's
+# spec from the raw leveldb byte streams and materialize it as plain PNGs
+# next to the profile:
+#
+#   profiles/<id>/assets/app-avatar.png    the image (sheet tile or custom)
+#   profiles/<id>/assets/app-avatar.json   sidecar: {kind, spec, ts}
+#
+# /status exposes the materialized state as `appAvatars`; the pane prefers
+# app-avatar.png over the classic assets/avatar.png when its profile is
+# listed. Best-effort end to end: no snappy lib, a half-written DB, or a
+# spec the framing bytes mangled all just mean "no app avatar for this
+# profile" — the pane falls back to avatar.png and then the orb. Nothing
+# in this section may raise into /status.
+
+_LDB_DIR = Path.home() / "AppData" / "Roaming" / "Hermes" / "Local Storage" / "leveldb"
+_SHEET_GLOB_DIR = (
+    Path.home()
+    / "AppData" / "Local" / "hermes" / "hermes-agent" / "apps" / "desktop"
+    / "release" / "win-unpacked" / "resources" / "app.asar.unpacked" / "dist" / "assets"
+)
+_TILE = 160
+_APP_AVT_TTL = 60.0
+_spec_cache = {"ts": 0.0, "mtimes": None, "specs": {}}
+
+
+def _snappy_decompress(chunk: bytes):
+    for mod_name, attr in (("cramjam", ("snappy", "decompress_raw")), ("snappy", "decompress")):
+        try:
+            mod = __import__(mod_name)
+            fn = getattr(getattr(mod, attr[0]) if len(attr) > 1 else mod, attr[0])
+            return fn(chunk) if len(attr) > 1 else fn(chunk)
+        except Exception:
+            continue
+    return None
+
+
+def _lv_stream_bytes():
+    """Decompressed byte streams from the app's Local Storage DB. .ldb
+    tables: 32KB data blocks (last byte 1 = snappy-compressed body).
+    .log WAL: raw records, no compression. Read-only; the app may hold
+    the DB open concurrently."""
+    out = []
+    if not _LDB_DIR.is_dir():
+        return out
+    for pat in ("*.ldb", "*.log"):
+        try:
+            files = sorted(_LDB_DIR.glob(pat), key=lambda p: p.stat().st_mtime)
+        except OSError:
+            continue
+        for f in files:
+            try:
+                raw = f.read_bytes()
+            except OSError:
+                continue
+            if f.suffix == ".log":
+                out.append(raw)
+                continue
+            off = 0
+            while off + 5 <= len(raw):
+                blen = min(32768, len(raw) - off)
+                body = raw[off : off + blen - 1]
+                flag = raw[off + blen - 1]
+                dec = _snappy_decompress(body) if flag == 1 else None
+                out.append(dec if dec is not None else body)
+                off += blen
+    return out
+
+
+_SPEC_INDEX_RE = re.compile(
+    rb'"([a-z0-9][a-z0-9_-]{0,40})"\s*:\s*\{\s*"index"\s*:\s*(\d{1,3})'
+)
+_SPEC_IMAGE_RE = re.compile(
+    rb'"([a-z0-9][a-z0-9_-]{0,40})"\s*:\s*\{\s*"image"\s*:\s*'
+    rb'"(data:image/[^"]{8,}|[A-Za-z]:\\[^"]{8,}|file://[^"]{8,})"'
+)
+
+
+def read_app_avatar_specs(force: bool = False):
+    """Per-profile avatar specs from the app's Local Storage, 60s in-process
+    cache, mtime-invalidated. Returns {profile_id: {kind: 'sheet', index}
+    or {kind: 'custom', image}}. Only cleanly extractable specs are
+    returned (the packed-record framing corrupts some values); everything
+    else degrades to the classic avatar.png fallback in the pane."""
+    global _spec_cache
+    now = time.time()
+    try:
+        mtimes = {f.name: f.stat().st_mtime for f in _LDB_DIR.iterdir()} if _LDB_DIR.is_dir() else {}
+    except OSError:
+        mtimes = {}
+    if not force and now - _spec_cache["ts"] < _APP_AVT_TTL and mtimes == _spec_cache["mtimes"]:
+        return _spec_cache["specs"]
+    specs: dict = {}
+    for chunk in _lv_stream_bytes():
+        for m in _SPEC_INDEX_RE.finditer(chunk):
+            idx = int(m.group(2))
+            if 0 <= idx <= 255:
+                specs[m.group(1).decode("ascii", "replace")] = {"kind": "sheet", "index": idx}
+        for m in _SPEC_IMAGE_RE.finditer(chunk):
+            specs[m.group(1).decode("ascii", "replace")] = {
+                "kind": "custom",
+                "image": m.group(2).decode("utf-8", "replace"),
+            }
+    _spec_cache.update(ts=now, mtimes=mtimes, specs=specs)
+    return specs
+
+
+def _sheet_png():
+    """Decode the app's AVIF sheet into a reusable cached PNG (ffmpeg)."""
+    avifs = sorted(_SHEET_GLOB_DIR.glob("agent-avatars-sheet-*.avif"))
+    if not avifs:
+        return None
+    avif = avifs[0]
+    cache_dir = Path.home() / "AppData" / "Local" / "hermes" / "cache" / "agent-parking"
+    png = cache_dir / "agent-avatars-sheet.png"
+    try:
+        if png.exists() and png.stat().st_mtime >= avif.stat().st_mtime:
+            return png
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error", "-i", str(avif), str(png)],
+            check=True,
+            timeout=30,
+        )
+        return png
+    except Exception:
+        return None
+
+
+def _materialize_app_avatars(specs: dict, home: Path) -> dict:
+    """Write app-avatar.png + sidecar for CHANGED specs; report the current
+    materialized state for all specs that have a file on disk. Never
+    raises; a failed materialization simply leaves the profile out of the
+    returned state (pane falls back to avatar.png)."""
+    state = {}
+    try:
+        profile_map = {n: p for n, p in _profile_dirs(home)}
+    except Exception:
+        return state
+    for name, spec in sorted(specs.items()):
+        pdir = profile_map.get(name)
+        if pdir is None:
+            continue
+        assets = pdir / "assets"
+        sidecar = assets / "app-avatar.json"
+        png_out = assets / "app-avatar.png"
+        spec_key = json.dumps(
+            {k: spec[k] for k in ("kind", "index", "image") if k in spec},
+            sort_keys=True,
+        )
+        # unchanged spec with a healthy file: report, don't rewrite
+        if sidecar.exists() and png_out.exists():
+            try:
+                cur = json.loads(sidecar.read_text(encoding="utf-8"))
+                if cur.get("spec") == spec_key:
+                    state[name] = {
+                        "kind": cur.get("kind"),
+                        "index": cur.get("index"),
+                        "ts": cur.get("ts"),
+                    }
+                    continue
+            except Exception:
+                pass
+        ok = False
+        kind = spec.get("kind")
+        try:
+            if kind == "sheet":
+                sheet = _sheet_png()
+                if sheet is not None:
+                    idx = int(spec["index"])
+                    crop = f"crop={_TILE}:{_TILE}:{(idx % 16) * _TILE}:{(idx // 16) * _TILE}"
+                    assets.mkdir(parents=True, exist_ok=True)
+                    subprocess.run(
+                        [
+                            "ffmpeg", "-y", "-loglevel", "error",
+                            "-i", str(sheet), "-vf", crop, str(png_out),
+                        ],
+                        check=True,
+                        timeout=30,
+                    )
+                    ok = png_out.exists()
+            elif kind == "custom":
+                ref = spec.get("image") or ""
+                assets.mkdir(parents=True, exist_ok=True)
+                if ref.startswith("data:"):
+                    _, b64 = ref.split(",", 1)
+                    png_out.write_bytes(base64.b64decode(b64))
+                    ok = True
+                else:
+                    src = ref[len("file://"):] if ref.startswith("file://") else ref
+                    src_path = Path(os.path.normpath(src))
+                    if src_path.is_file():
+                        shutil.copy2(src_path, png_out)
+                        ok = True
+        except Exception:
+            ok = False
+        if ok:
+            sidecar.write_text(
+                json.dumps(
+                    {"kind": kind, "index": spec.get("index"), "spec": spec_key, "ts": time.time()},
+                    indent=1,
+                ),
+                encoding="utf-8",
+            )
+            state[name] = {"kind": kind, "index": spec.get("index"), "ts": time.time()}
+        # stale sidecar from a spec we can no longer materialize: the pane
+        # keeps using the last good file — honest, not fabricated
+        elif sidecar.exists() and png_out.exists():
+            try:
+                cur = json.loads(sidecar.read_text(encoding="utf-8"))
+                if cur.get("spec") is not None:
+                    state[name] = {
+                        "kind": cur.get("kind"),
+                        "index": cur.get("index"),
+                        "ts": cur.get("ts"),
+                    }
+            except Exception:
+                pass
+    return state
 
 
 # ---------------------------------------------------------------- park / wake

@@ -34,7 +34,9 @@ while the gateway is live and the bay is empty it just sits there.
 ## Stage 2 — Toolbar
 
 **What you see.** A row of compact controls along the top-right of the pane:
-`PARK IDLE >24H`, `+ CUR`, a `ZOO` toggle, an `FX` toggle, and a `DRIVE` button
+`PARK IDLE >24H`, `+ CUR`, a `ZOO` toggle, an `FX` toggle, an `RLD` button
+(reloads the pane's visual caches — avatars, baked car sprites, gate tints —
+re-read from disk without stopping the render loop), and a `DRIVE` button
 with a small radio dot to its left.
 
 **What it does.**
@@ -44,6 +46,10 @@ with a small radio dot to its left.
   (cats/dogs/birds) strolling the lot.
 - **PARK IDLE >24H** bulk-parks profiles idle over 24 hours (staggered).
 - **+ CUR** adds the current profile as a new bay.
+- **RLD** clears the pane's visual caches (decoded avatars, baked car
+  sprites/shades, gate tints); the next frames re-read `avatar.png` from disk
+  and re-bake the rest. The rAF render loop is never stopped — a missing
+  image simply falls back to the orb/glyph for a few frames.
 - **DRIVE** switches the pane to the driving scene (Stage 5).
 
 Active toggles are filled with the theme accent; inactive ones are outline-only.

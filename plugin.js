@@ -42,25 +42,39 @@
    })
  }
 
- // --- Drive-mode steering input (persistent across frames) ---
- const driveKeys = { left: false, right: false }
+ // --- Drive-mode input state (persistent across frames) ---
+ const driveKeys = {
+   left: false,
+   right: false,
+   accel: false,
+   brake: false,
+ }
+
  const driveKeyDown = (e) => {
    if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') driveKeys.left = true
    if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') driveKeys.right = true
+   if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') driveKeys.accel = true
+   if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') driveKeys.brake = true
  }
+
  const driveKeyUp = (e) => {
    if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') driveKeys.left = false
    if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') driveKeys.right = false
- }
- if (typeof window !== 'undefined' && !window.__parkDriveKeysLogged) {
-   window.__parkDriveKeysLogged = true
-   window.addEventListener('keydown', driveKeyDown)
-   window.addEventListener('keyup', driveKeyUp)
+   if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') driveKeys.accel = false
+   if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') driveKeys.brake = false
  }
 
  const clearDriveKeys = () => {
    driveKeys.left = false
    driveKeys.right = false
+   driveKeys.accel = false
+   driveKeys.brake = false
+ }
+
+ if (typeof window !== 'undefined' && !window.__parkDriveKeysLogged) {
+   window.__parkDriveKeysLogged = true
+   window.addEventListener('keydown', driveKeyDown)
+   window.addEventListener('keyup', driveKeyUp)
  }
 
  if (typeof window !== 'undefined') {
@@ -1378,11 +1392,22 @@ function drawOrb(ctx, slot, cx, cy, r) {
 }
 
 const avatarCache = new Map()
+// Avatar loads are re-issued after failure (retryAt backoff) and after
+// invalidateVisualCaches() (RLD button): the file:// URL stays PLAIN —
+// a query string broke in-app file loads (all discs fell back to orbs).
 function avatarImage(id) {
+  const nowMs = Date.now()
   let e = avatarCache.get(id)
-  if (e) { touchCache(avatarCache, id, e); return e.ready ? e.img : null }
-  e = { img: null, pending: null, ready: false, failed: false }
-  avatarCache.set(id, e)
+  if (e) {
+    touchCache(avatarCache, id, e)
+    if (e.ready) return e.img
+    // settled failure past its backoff window: re-issue the load below
+    if (e.failed && !e.pending && nowMs >= (e.retryAt || 0)) e.failed = false
+    else return null
+  } else {
+    e = { img: null, pending: null, ready: false, failed: false, retryAt: 0, logged: false }
+    avatarCache.set(id, e)
+  }
   try {
     const base =
       id === 'default'
@@ -1413,6 +1438,8 @@ function avatarImage(id) {
     }
     img.onerror = () => {
       e.failed = true
+      e.retryAt = Date.now() + 4000
+      if (!e.logged) { e.logged = true; parkErr('avatar load failed:', base) }
       img.onload = null
       img.onerror = null
       img.removeAttribute('src')
@@ -1421,6 +1448,7 @@ function avatarImage(id) {
     img.src = base
   } catch (err) {
     e.failed = true
+    e.retryAt = Date.now() + 4000
   }
   trimCache(avatarCache, MAX_PROFILE_VISUAL_CACHE, releaseAvatarResource)
   return null
@@ -1441,6 +1469,24 @@ function pruneProfileVisualCaches(slots) {
   prune(carSpriteCache, releaseCanvasResource)
   prune(carShadeCache, releaseCanvasResource)
   prune(avatarCache, releaseAvatarResource)
+}
+
+// Toolbar RELOAD (RLD): drop ALL decoded/baked visual state so the next
+// frames re-read avatar.png (and re-bake car sprites/shades/gate tints)
+// from disk. Pure invalidation — the rAF render loop is never stopped or
+// touched; cache misses simply re-enter the lazy loaders (a missing
+// avatar falls back to orb/glyph for a few frames, then pops in). This
+// also clears latched load FAILURES, so a transient file problem
+// self-heals on the next press instead of waiting for the 4 s backoff.
+function invalidateVisualCaches() {
+  for (const v of avatarCache.values()) releaseAvatarResource(v)
+  avatarCache.clear()
+  for (const v of carSpriteCache.values()) releaseCanvasResource(v)
+  carSpriteCache.clear()
+  for (const v of carShadeCache.values()) releaseCanvasResource(v)
+  carShadeCache.clear()
+  for (const v of gateTints.values()) releaseCanvasResource(v)
+  gateTints.clear()
 }
 
 function rgbaOf(hex, a) {
@@ -1690,6 +1736,10 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
   const driveUiX = driveUi || { palette: 'gold', profileId: 'default' }
   const driveBtnW = 76
   const driveBtnX = W - PAD - 104 - 56 - 6 - btnZooW - 6 - btnFxW - 6 - driveBtnW
+  // RLD = reload visual caches (avatars / baked car sprites / tints) from
+  // disk without stopping the render loop (invalidateVisualCaches).
+  const btnReloadW = 40
+  const btnReload = drawButton(ctx, driveBtnX - 6 - btnReloadW, 4, btnReloadW, 'RLD', theme, false, hoverBtn === 'reload')
   const btnDrive = drawButton(ctx, driveBtnX, 4, driveBtnW, '', theme, false, hoverBtn === 'drive')
   const radioRect = { x: driveBtnX + 2, y: 4.5, w: 16, h: 17 }
   const radioCx = driveBtnX + 10
@@ -1725,7 +1775,7 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
   if (hitOut) {
     // radio rect first: handleClick takes the first hit, so the palette
     // toggle wins inside its sub-rect, the rest of the button drives.
-    hitOut.buttons.push({ id: 'drivePalette', rect: radioRect }, { id: 'drive', rect: btnDrive }, { id: 'zoo', rect: btnZoo }, { id: 'fx', rect: btnFx }, { id: 'parkIdle', rect: btnIdle }, { id: 'addCur', rect: btnAdd })
+    hitOut.buttons.push({ id: 'drivePalette', rect: radioRect }, { id: 'drive', rect: btnDrive }, { id: 'reload', rect: btnReload }, { id: 'zoo', rect: btnZoo }, { id: 'fx', rect: btnFx }, { id: 'parkIdle', rect: btnIdle }, { id: 'addCur', rect: btnAdd })
     parkLog('drawParking: buttons registered=', hitOut.buttons.map((b) => b.id + '=' + JSON.stringify(b.rect)))
   }
   ctx.restore()
@@ -2847,6 +2897,18 @@ function solveDriveCameraPose({
   anchorScreen,    // legacy screen coordinate of R, preserves composition
   contacts,        // { width, height, R, F, RL }, normalized UV contacts
   seed = { yaw: -0.12, pitch: 0.18 },
+
+  // Desired camera movement relative to the safe fitted pose.
+  desiredYawOffset = 0,
+  desiredPitchOffset = 0,
+
+  // Maximum visible rear-far contact mismatch,
+  // normalized by projected wheelbase.
+  maxRlErrorRatio = 0.055,
+
+  // Canvas bounds allow us to discount errors hidden by framing.
+  frame = null,
+
   near = 2.2,
 }) {
   const toSource = (p) => ({
@@ -2938,6 +3000,29 @@ function solveDriveCameraPose({
     }
   }
 
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
+
+  const pointVisibility = (p) => {
+    if (!frame) return 1
+
+    const mx = Math.max(1, frame.width * 0.045)
+    const my = Math.max(1, frame.height * 0.045)
+
+    const vx = clamp(
+      Math.min(p.x, frame.width - p.x) / mx,
+      0,
+      1
+    )
+
+    const vy = clamp(
+      Math.min(p.y, frame.height - p.y) / my,
+      0,
+      1
+    )
+
+    return vx * vy
+  }
+
   const evaluate = (yaw, pitch) => {
     const camera = buildPose(yaw, pitch)
     if (!camera) return null
@@ -2976,14 +3061,52 @@ function solveDriveCameraPose({
       (lenRRL / lenRF) / sourceLengthRatio
     )
 
+    // Reconstruct where the sprite's RL contact would land
+    // after the exact same rigid R->F transform used by drawDriveCar.
+    const sourceAngle = Math.atan2(vSourceRF.y, vSourceRF.x)
+    const projectedAngle = Math.atan2(vRF.y, vRF.x)
+    const rotation = wrapAngle(projectedAngle - sourceAngle)
+    const scale = lenRF / sourceRFLength
+
+    const c = Math.cos(rotation)
+    const s = Math.sin(rotation)
+
+    const farDx = vSourceRRL.x * scale
+    const farDy = vSourceRRL.y * scale
+
+    const predictedRL = {
+      x: pR.x + farDx * c - farDy * s,
+      y: pR.y + farDx * s + farDy * c,
+    }
+
+    const rlErrorPx = Math.hypot(
+      pRL.x - predictedRL.x,
+      pRL.y - predictedRL.y
+    )
+
+    const rlErrorRatio = rlErrorPx / Math.max(1, lenRF)
+
+    // A mismatch is less important when both versions of RL
+    // are outside the visible frame. If only one is clipped,
+    // the mismatch remains fully visible.
+    const rlVisibility = Math.max(
+      pointVisibility(predictedRL),
+      pointVisibility(pRL)
+    )
+
+    const visibleRlErrorRatio = rlErrorRatio * rlVisibility
+
     return {
       camera,
+      yaw,
+      pitch,
       residual: [angleResidual, ratioResidual],
       error: Math.hypot(angleResidual, ratioResidual),
+      rlErrorPx,
+      rlErrorRatio,
+      visibleRlErrorRatio,
     }
   }
-
-  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
 
   let yaw = Number.isFinite(seed.yaw) ? seed.yaw : -0.12
   let pitch = Number.isFinite(seed.pitch) ? seed.pitch : 0.18
@@ -3053,12 +3176,101 @@ function solveDriveCameraPose({
     return { ...fallback, fitError: Infinity, fitOk: false }
   }
 
+  // The exact-fit solver gives us the center of the safe region.
+  const baseYaw = best.yaw
+  const basePitch = best.pitch
+
+  const requestedYaw = clamp(
+    baseYaw + desiredYawOffset,
+    -MAX_YAW,
+    MAX_YAW
+  )
+
+  const requestedPitch = clamp(
+    basePitch + desiredPitchOffset,
+    -MAX_PITCH,
+    MAX_PITCH
+  )
+
+  // Never make the accepted region smaller than the baseline fit.
+  const allowedError = Math.max(
+    maxRlErrorRatio,
+    best.visibleRlErrorRatio + 0.002
+  )
+
+  let finalCandidate = best
+  let acceptedFraction = 0
+  let rejectedFraction = null
+
+  // Walk from the known-safe pose toward the desired camera pose.
+  // Stop at the first texture/road/frame incompatibility.
+  const STEPS = 12
+
+  for (let i = 1; i <= STEPS; i++) {
+    const t = i / STEPS
+
+    const candidateYaw = baseYaw + (requestedYaw - baseYaw) * t
+    const candidatePitch = basePitch + (requestedPitch - basePitch) * t
+
+    const candidate = evaluate(candidateYaw, candidatePitch)
+
+    if (
+      !candidate ||
+      candidate.visibleRlErrorRatio > allowedError
+    ) {
+      rejectedFraction = t
+      break
+    }
+
+    finalCandidate = candidate
+    acceptedFraction = t
+  }
+
+  // Refine the boundary without a heavy optimizer.
+  if (rejectedFraction !== null) {
+    let lo = acceptedFraction
+    let hi = rejectedFraction
+
+    for (let i = 0; i < 7; i++) {
+      const t = (lo + hi) * 0.5
+
+      const candidateYaw = baseYaw + (requestedYaw - baseYaw) * t
+      const candidatePitch = basePitch + (requestedPitch - basePitch) * t
+
+      const candidate = evaluate(candidateYaw, candidatePitch)
+
+      if (
+        candidate &&
+        candidate.visibleRlErrorRatio <= allowedError
+      ) {
+        lo = t
+        finalCandidate = candidate
+      } else {
+        hi = t
+      }
+    }
+
+    acceptedFraction = lo
+  }
+
   return {
-    ...best.camera,
-    yaw: best.yaw,
-    pitch: best.pitch,
-    fitError: best.error,
-    fitOk: best.error < 1e-4,
+    ...finalCandidate.camera,
+
+    yaw: finalCandidate.yaw,
+    pitch: finalCandidate.pitch,
+
+    fitError: finalCandidate.error,
+    fitOk: finalCandidate.visibleRlErrorRatio <= allowedError,
+
+    rlErrorPx: finalCandidate.rlErrorPx,
+    rlErrorRatio: finalCandidate.rlErrorRatio,
+    visibleRlErrorRatio: finalCandidate.visibleRlErrorRatio,
+
+    allowedRlErrorRatio: allowedError,
+    acceptedFraction,
+
+    requestedYaw,
+    requestedPitch,
   }
 }
 
@@ -3111,7 +3323,11 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
 
   // The baseline follow distance adapts to aspect ratio.
   // 3:1 -> 4m; 2:1 -> 6m; 1:1 -> 12m.
-  const baseCarGap = 12 / aspect
+  // Physical follow distance is independent of viewport aspect ratio.
+  const baseCarGap = 5.8
+
+  const throttleInput = driveKeys.accel && !driveKeys.brake ? 1 : 0
+  const brakeInput = driveKeys.brake ? 1 : 0
 
   const gradeAt = (z) =>
     Math.atan2(
@@ -3119,62 +3335,127 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       5.2
     )
 
-  // Base cruise / surge model remains, but terrain now affects actual
-  // forward movement instead of only changing visual speed streaks.
-  const surgePh = el % 11
-  const surge = surgePh < 1.8
-    ? Math.sin((surgePh / 1.8) * Math.PI)
-    : 0
-
-  const baseSpeedN = clamp(
-    1.15 + 0.3 * Math.sin(el * 0.31) + 0.6 * surge,
-    0.6,
-    2.1
-  )
-
   const previousPhase = Number.isFinite(drawDrive.speedPhase)
     ? drawDrive.speedPhase
     : 0
 
+  const previousSpeedN = Number.isFinite(drawDrive.speedN)
+    ? drawDrive.speedN
+    : 1.15
+
   const previousCamZ = previousPhase * 6.5
+
   const speedGradeN = clamp(
     gradeAt(previousCamZ + baseCarGap) / 0.14,
     -1,
     1
   )
 
-  // Uphill: slower. Downhill: faster.
-  const speedN = clamp(
-    baseSpeedN * (1 - 0.22 * speedGradeN),
-    0.45,
-    2.4
+  // Actual input-driven speed target.
+  const cruiseSpeedN = 1.15
+
+  const commandedSpeedN = clamp(
+    cruiseSpeedN + throttleInput * 0.72 - brakeInput * 0.85,
+    0.28,
+    2.2
   )
 
-  // Stateful integration: movement rate is now genuinely affected by grade.
+  const terrainTargetSpeedN = clamp(
+    commandedSpeedN * (1 - 0.22 * speedGradeN),
+    0.25,
+    2.3
+  )
+
+  const speedResponse = brakeInput
+    ? 2.8
+    : throttleInput
+      ? 1.65
+      : 0.55
+
+  const speedN = previousSpeedN + (
+    terrainTargetSpeedN - previousSpeedN
+  ) * Math.min(1, speedResponse * dtDrive)
+
+  const longitudinalAccelN = dtDrive > 0
+    ? (speedN - previousSpeedN) / dtDrive
+    : 0
+
+  drawDrive.speedN = speedN
+
   drawDrive.speedPhase = previousPhase + speedN * dtDrive
+
   const speedPhase = drawDrive.speedPhase
   const camZ = speedPhase * 6.5
 
   const roadGradeRad = gradeAt(camZ + baseCarGap)
   const lookGrade = gradeAt(camZ + 22)
-  const lookHeading = Math.atan2(
-    roadXAt(camZ + 28) - roadXAt(camZ + 18),
-    10
+
+  const wrapDriveAngle = (a) =>
+    Math.atan2(Math.sin(a), Math.cos(a))
+
+  const headingAt = (z) =>
+    Math.atan2(
+      roadXAt(z + 0.5) - roadXAt(z - 0.5),
+      1
+    )
+
+  const lookHeading = wrapDriveAngle(
+    headingAt(camZ + baseCarGap + 24) -
+    headingAt(camZ + baseCarGap + 4)
   )
-  const turnIntensity = clamp(Math.abs(lookHeading) / 0.07, 0, 1)
-  const gradeIntensity = clamp(Math.abs(lookGrade) / 0.14, 0, 1)
-  const cameraZoom = clamp(1.52 + 0.11 * turnIntensity + 0.07 * gradeIntensity, 1.50, 1.70)
-  const turnLead = clamp(lookHeading * 0.45, -0.035, 0.035)
+
+  const turnIntensity = clamp(
+    Math.abs(lookHeading) / 0.16,
+    0,
+    1
+  )
+
+  // Actual dolly, not focal-length zoom.
+  // Accelerating pulls the camera back; braking moves it closer.
+  const dollyTarget =
+    throttleInput * 0.9 -
+    brakeInput * 0.9
+
+  const dollyAlpha = dtDrive > 0
+    ? 1 - Math.exp(-dtDrive / 0.55)
+    : 0
+
+  drawDrive.cameraDolly =
+    (drawDrive.cameraDolly || 0) +
+    (dollyTarget - (drawDrive.cameraDolly || 0)) * dollyAlpha
+
+  const roadGradeN = clamp(
+    roadGradeRad / 0.14,
+    -1,
+    1
+  )
+
+  const carGap = clamp(
+    baseCarGap + drawDrive.cameraDolly - 0.18 * roadGradeN,
+    4.7,
+    7.6
+  )
+
+  const turnLead = clamp(
+    lookHeading * 0.12,
+    -0.025,
+    0.025
+  )
+
   VP = {
     x: W * clamp(0.69 + turnLead, 0.64, 0.74),
-    y: H * clamp(0.31 - lookGrade * 0.16 + 0.012 * Math.sin(el * 0.045), 0.27, 0.36),
+    y: H * clamp(
+      0.31 - lookGrade * 0.16,
+      0.27,
+      0.36
+    ),
   }
-  sceneHorizonY = VP.y
-  FOCAL = H * 1.5 * cameraZoom
-  const roadGradeN = clamp(roadGradeRad / 0.14, -1, 1)
 
-  // Uphill: closer and larger. Downhill: farther and smaller.
-  const carGap = baseCarGap * (1 - 0.18 * roadGradeN)
+  sceneHorizonY = VP.y
+
+  // Keep the focal length fixed. Perspective changes through dolly.
+  FOCAL = H * 1.5
+
   const carZ = camZ + carGap
 
   const lane = (Math.sin(el * 0.13) + 0.6 * Math.sin(el * 0.047 + 2)) / 1.6
@@ -3193,7 +3474,9 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     return s
   }
   const heavePx = springAt(el) * H * 0.022
-  const pitchPx = (springAt(el + 0.07) - springAt(el - 0.07)) * H * 0.12 + surge * H * 0.028 * hs
+  const pitchPx =
+    (springAt(el + 0.07) - springAt(el - 0.07)) * H * 0.12 +
+    clamp(longitudinalAccelN, -1.6, 1.6) * H * 0.014
   // --- road geometry: the road ENTERS FROM THE LEFT BORDER (wide there,
   // under the car), crosses the centre at half width, and tapers to the
   // vanishing point (3/4 W, 1/3 H). Drawn as vertical stepped columns,
@@ -3235,10 +3518,17 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     z: carZ + wheelbase,
   }
 
+  const axleDX = cameraFront.x - cameraRear.x
+  const axleDZ = cameraFront.z - cameraRear.z
+  const axleLength = Math.max(1e-6, Math.hypot(axleDX, axleDZ))
+
+  // Rear axle is perpendicular to the actual R->F direction.
+  const rearFarZ = carZ + (axleDX / axleLength) * rearTrackWidth
+
   const cameraRearFar = {
-    x: carXW - rearTrackWidth,
-    y: roadYAt(carZ),
-    z: carZ,
+    x: carXW - (axleDZ / axleLength) * rearTrackWidth,
+    y: roadYAt(rearFarZ),
+    z: rearFarZ,
   }
 
   // R is the near-side rear wheel, not the vehicle centre. Keep the car
@@ -3247,6 +3537,51 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     x: W * (0.46 - 0.03 * wideT),
     y: H * (0.80 + 0.015 * wideT),
   }
+
+  const yawOffsetTarget = clamp(
+    lookHeading * 0.88,
+    -0.18,
+    0.18
+  )
+
+  const pitchOffsetTarget = clamp(
+    brakeInput * 0.055 -
+    throttleInput * 0.035 -
+    lookGrade * 0.04,
+    -0.075,
+    0.085
+  )
+
+  const intentAlpha = dtDrive > 0
+    ? 1 - Math.exp(-dtDrive / 0.45)
+    : 0
+
+  drawDrive.cameraIntentYaw =
+    (drawDrive.cameraIntentYaw || 0) +
+    (yawOffsetTarget - (drawDrive.cameraIntentYaw || 0)) * intentAlpha
+
+  drawDrive.cameraIntentPitch =
+    (drawDrive.cameraIntentPitch || 0) +
+    (pitchOffsetTarget - (drawDrive.cameraIntentPitch || 0)) * intentAlpha
+
+  // The envelope becomes tighter in a wide accelerating shot,
+  // and somewhat more permissive during braking/turning,
+  // where composition can hide part of the far-side mismatch.
+  const errorLimitTarget = clamp(
+    0.035 +
+    0.018 * brakeInput +
+    0.012 * turnIntensity -
+    0.010 * throttleInput,
+    0.025,
+    0.065
+  )
+
+  drawDrive.cameraErrorLimit =
+    (drawDrive.cameraErrorLimit ?? 0.035) +
+    (
+      errorLimitTarget -
+      (drawDrive.cameraErrorLimit ?? 0.035)
+    ) * intentAlpha
 
   const cameraPose = solveDriveCameraPose({
     focal: FOCAL,
@@ -3257,10 +3592,18 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     rearFar: cameraRearFar,
     anchorScreen: anchorScreen,
     contacts: DRIVE_SPRITE_CONTACTS,
+
+    desiredYawOffset: drawDrive.cameraIntentYaw,
+    desiredPitchOffset: drawDrive.cameraIntentPitch,
+    maxRlErrorRatio: drawDrive.cameraErrorLimit,
+
+    frame: { width: W, height: H },
+
     seed: {
       yaw: Number.isFinite(drawDrive.cameraYaw)
         ? drawDrive.cameraYaw
         : -0.12,
+
       pitch: Number.isFinite(drawDrive.cameraPitch)
         ? drawDrive.cameraPitch
         : 0.18,
@@ -3270,6 +3613,8 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   drawDrive.cameraYaw = cameraPose.yaw
   drawDrive.cameraPitch = cameraPose.pitch
   drawDrive.cameraFitError = cameraPose.fitError
+  drawDrive.cameraRlError = cameraPose.rlErrorRatio
+  drawDrive.cameraAcceptedFraction = cameraPose.acceptedFraction
 
   const camX = cameraPose.camX
   const camY = cameraPose.camY
@@ -3998,10 +4343,15 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
 
     // Far-side rear wheel road target (diagnostic anchor for RL marker).
     const rearTrackWidth = 1.45
+    const axleDX = frontX - rearX
+    const axleDZ = frontZ - rearZ
+    const axleLength = Math.max(1e-6, Math.hypot(axleDX, axleDZ))
+    const rearFarZ = rearZ + (axleDX / axleLength) * rearTrackWidth
+    const rearFarX = rearX - (axleDZ / axleLength) * rearTrackWidth
     const gRearFarP = project(
-      roadXAt(rearZ) + carLatOff - rearTrackWidth,
-      rearY,
-      rearZ
+      rearFarX,
+      roadYAt(rearFarZ),
+      rearFarZ
     )
 
     const gRear = gRearP ? gRearP.y : carBaseY
@@ -4134,9 +4484,14 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     ctx.fillText(`visual cache: cars=${carSpriteCache.size} shades=${carShadeCache.size} avatars=${avatarCache.size} gates=${gateTints.size}`, 10, 136)
     ctx.fillText(
       `yaw=${(cameraYaw * 57.2958).toFixed(2)}° pitch=${(cameraPitch * 57.2958).toFixed(2)}° camFit=${cameraFitError.toExponential(2)}`,
-      10, 120
+      10,
+      120
     )
-
+    ctx.fillText(
+      `RL ${(cameraPose.rlErrorRatio * 100).toFixed(1)}% / ${(cameraPose.allowedRlErrorRatio * 100).toFixed(1)}% envelope ${(cameraPose.acceptedFraction * 100).toFixed(0)}%`,
+      10,
+      152
+    )
     const centerP = project(roadXAt(carZ), roadYAt(carZ), carZ)
     drawDot(centerP.x, centerP.y, '#ffffff', 4, 'ROAD CENTER')
   }
@@ -4525,8 +4880,9 @@ function ParkingPane() {
     if (driveRef.current.active) {
       parkLog('CLICK: drive mode active')
       if (hits.driveExit && inRect(hits.driveExit)) {
-        haptic('tap')
-        driveRef.current.active = false
+      haptic('tap')
+      driveRef.current.active = false
+      clearDriveKeys()
       }
       return
     }
@@ -4577,12 +4933,16 @@ function ParkingPane() {
           })
         } else if (b.id === 'drive') {
           parkLog('CLICK: drive -> active=true')
-          driveKeys.left = false
-          driveKeys.right = false
+          clearDriveKeys()
           drawDrive.latTarget = 3.55
           drawDrive.latCurrent = 3.55
           drawDrive.lastTs = performance.now()
           drawDrive.speedPhase = 0
+          drawDrive.speedN = 1.15
+          drawDrive.cameraDolly = 0
+          drawDrive.cameraIntentYaw = 0
+          drawDrive.cameraIntentPitch = 0
+          drawDrive.cameraErrorLimit = 0.035
           drawDrive.cameraYaw = -0.12
           drawDrive.cameraPitch = 0.18
           drawDrive.cameraFitError = NaN
@@ -4612,6 +4972,12 @@ function ParkingPane() {
             host.notify({ kind: 'info', message: `parking: effects ${effectsRef.current.on ? 'on' : 'off'}` })
           } catch (e) { parkErr('toggleEffects THREW:', e && e.stack ? e.stack : String(e)) }
           parkLog('CLICK: fx -> toggleEffects() EXIT effects.on=', effectsRef.current && effectsRef.current.on)
+        } else if (b.id === 'reload') {
+          parkLog('CLICK: reload visual caches (avatars/sprites/tints re-read, render loop untouched)')
+          try {
+            invalidateVisualCaches()
+            host.notify({ kind: 'info', message: 'parking: visual caches reloaded — icons re-read from disk, render kept' })
+          } catch (e) { parkErr('reload visual caches THREW:', e && e.stack ? e.stack : String(e)) }
         } else if (b.id === 'parkIdle') {
           parkLog('CLICK: parkIdle')
           parkIdle()
