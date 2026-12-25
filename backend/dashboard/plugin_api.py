@@ -681,6 +681,16 @@ def _materialize_app_avatars(specs: dict, home: Path) -> dict:
 
 # ---------------------------------------------------------------- park / wake
 
+def _resolve_app_avatars(home: Path, force: bool = False) -> dict:
+    """Resolve + materialize the app's avatar selections. Never raises into
+    /status: any failure degrades to an empty map (pane falls back to the
+    classic avatar.png, then the orb)."""
+    try:
+        specs = read_app_avatar_specs(force=force)
+        return _materialize_app_avatars(specs, home) if specs else {}
+    except Exception:
+        return {}
+
 def _hermes_exe(home: Path):
     found = shutil.which("hermes")
     if found:
