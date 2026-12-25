@@ -4,9 +4,16 @@ import assert from 'node:assert/strict';
 import {
   solveDriveCameraPose,
   CAMERA_MODE_CINEMATIC,
+  CAMERA_MODE_FOLLOW,
   NEAR_PLANE,
 } from '../../../src/drive/camera.js';
 import { clamp, wrapAngle } from '../../../src/shared/math.js';
+import {
+  createDriveMotionState, computeDriveMotion,
+  DRIVE_WHEELBASE, DRIVE_REAR_TRACK_WIDTH,
+} from '../../../src/drive/motion.js';
+import { roadXAt, roadYAt } from '../../../src/drive/road.js';
+import { DRIVE_SPRITE_CONTACTS } from '../../../src/drive/car.js';
 
 const contacts = { width: 512, height: 288, R: { u: 0.595, vBot: 0.915 }, F: { u: 0.855, vBot: 0.530 }, RL: { u: 0.135, vBot: 0.855 } };
 
@@ -276,10 +283,14 @@ test('camera: CINEMATIC mode dispatches to cinematic solver', () => {
   assert.ok(pose);
   assert.ok(Number.isFinite(pose.yaw));
   assert.ok(Number.isFinite(pose.pitch));
-  // Mode may be FOLLOW if cinematic pose fails RL check — that's the
-  // allowable-region limiter working correctly.
-  assert.ok(pose.mode === 'FOLLOW' || pose.mode === 'CINEMATIC',
-    `mode should be FOLLOW or CINEMATIC, got ${pose.mode}`);
+  // Valid baseline fixture (structurally safe): must be CINEMATIC, not a
+  // silent FOLLOW fallback. Before the P0 fix, a baseline whose pre-existing
+  // RL error exceeded maxRlErrorRatio made validateCandidate(baseline) fail
+  // and the solver returned FOLLOW.
+  assert.equal(pose.mode, CAMERA_MODE_CINEMATIC,
+    `valid baseline fixture should be CINEMATIC, got ${pose.mode}`);
+  assert.equal(pose.cinematicFallback, false);
+  assert.equal(pose.withinCinematicEnvelope, true);
   assert.ok(typeof pose.project === 'function');
   assert.ok(typeof pose.cameraDepthAt === 'function');
 });
@@ -612,4 +623,209 @@ test('CINEMATIC: angular velocity limit clamps per-frame yaw step and scales wit
     Math.abs(wrapAngle(unclamped.yaw - (baseYaw + sixDeg))) < 0.01,
     `with dt=1s the 6° step should be allowed (got ${wrapAngle(unclamped.yaw - baseYaw).toFixed(4)} rad)`
   );
+});
+
+// ---------------------------------------------------------------------------
+// REAL DRIVE GEOMETRY — P0 regression: CINEMATIC must not fall back to FOLLOW
+// when the baseline's pre-existing RL error exceeds maxRlErrorRatio, and must
+// report geometric accuracy (fitOk) separately from the movement envelope
+// (withinCinematicEnvelope). Built exactly like plugin.js (real motion/road/
+// sprite construction), no synthetic fixtures.
+// ---------------------------------------------------------------------------
+const DT_REAL = 1 / 60;
+const FOV_W = 1280, FOV_H = 720, FOCAL_REAL = FOV_H * 1.5;
+const VP_REAL = { x: FOV_W * 0.69, y: FOV_H * 0.31 };
+const ANCHOR_SCREEN_REAL = { x: FOV_W * 0.46, y: FOV_H * 0.80 };
+const FRAME_REAL = { width: FOV_W, height: FOV_H };
+const TOL_REAL = 0.035;
+
+function advanceMotionTo(carZ) {
+  const ms = createDriveMotionState();
+  const input = { throttle: true, brake: false, steerLeft: false, steerRight: false };
+  let m = computeDriveMotion(ms, input, DT_REAL);
+  let guard = 0;
+  while (m.carZW < carZ && guard++ < 600000) m = computeDriveMotion(ms, input, DT_REAL);
+  return m;
+}
+
+// Mirrors plugin.js drive-camera construction (lines ~3207-3228) exactly.
+function buildRealDriveFrame(m, opts = {}) {
+  const {
+    mode = CAMERA_MODE_CINEMATIC,
+    sideLookYaw = 0,
+    baseRelYaw = 0,
+    seedYaw = -0.12,
+    seedPitch = 0.18,
+    maxRlErrorRatio = TOL_REAL,
+    cinematicBasePitch = 0.18,
+    dt = DT_REAL,
+  } = opts;
+  const cameraRear = { x: m.carXW, y: roadYAt(m.carZW), z: m.carZW };
+  const cameraFront = {
+    x: roadXAt(m.carZW + DRIVE_WHEELBASE) + (m.carLatOff || 0),
+    y: roadYAt(m.carZW + DRIVE_WHEELBASE),
+    z: m.carZW + DRIVE_WHEELBASE,
+  };
+  const axleDX = cameraFront.x - cameraRear.x;
+  const axleDZ = cameraFront.z - cameraRear.z;
+  const axleLength = Math.max(1e-6, Math.hypot(axleDX, axleDZ));
+  const rearFarZ = m.carZW + (axleDX / axleLength) * DRIVE_REAR_TRACK_WIDTH;
+  const cameraRearFar = {
+    x: m.carXW - (axleDZ / axleLength) * DRIVE_REAR_TRACK_WIDTH,
+    y: roadYAt(rearFarZ),
+    z: rearFarZ,
+  };
+  const args = {
+    focal: FOCAL_REAL, vp: VP_REAL,
+    cameraZ: m.carZW - m.carGap - (m.cameraDolly || 0),
+    anchor: cameraRear, front: cameraFront, rearFar: cameraRearFar,
+    anchorScreen: ANCHOR_SCREEN_REAL, contacts: DRIVE_SPRITE_CONTACTS, mode,
+    pathHeading: m.pathHeadingRad, sideLookYaw,
+    cinematicBaseRelativeYaw: baseRelYaw, cinematicBasePitch,
+    maxRlErrorRatio, frame: FRAME_REAL, dt,
+    seed: { yaw: seedYaw, pitch: seedPitch },
+  };
+  return { args, R: cameraRear, F: cameraFront, RL: cameraRearFar };
+}
+
+function assertDepthsNearPlane(pose, frame, label) {
+  assert.ok(pose, `${label}: pose should exist`);
+  assert.ok(pose.cameraDepthAt(frame.R.x, frame.R.y, frame.R.z) > NEAR_PLANE, `${label}: R depth > near`);
+  assert.ok(pose.cameraDepthAt(frame.F.x, frame.F.y, frame.F.z) > NEAR_PLANE, `${label}: F depth > near`);
+  assert.ok(pose.cameraDepthAt(frame.RL.x, frame.RL.y, frame.RL.z) > NEAR_PLANE, `${label}: RL depth > near`);
+}
+
+test('camera: CINEMATIC baseline accepted on REAL drive geometry across windows 1-2 (no fallback)', () => {
+  const targets = [70, 90, 120, 230, 250, 280, 430, 450, 470];
+  const ms = createDriveMotionState();
+  const input = { throttle: true, brake: false, steerLeft: false, steerRight: false };
+  let m = computeDriveMotion(ms, input, DT_REAL);
+  let ti = 0, guard = 0;
+  let sawHighBaseline = false;
+  while (ti < targets.length && guard++ < 600000) {
+    m = computeDriveMotion(ms, input, DT_REAL);
+    if (m.carZW >= targets[ti]) {
+      const z = m.carZW;
+      // FOLLOW baseline (zero side-look).
+      const fBase = buildRealDriveFrame(m, { mode: CAMERA_MODE_FOLLOW });
+      const follow = solveDriveCameraPose(fBase.args);
+      assert.ok(follow, `z=${z}: FOLLOW baseline should solve`);
+      assert.ok(Number.isFinite(follow.yaw) && Number.isFinite(follow.pitch), `z=${z}: baseline yaw/pitch finite`);
+      const baseRel = follow.yaw - m.pathHeadingRad;
+
+      // CINEMATIC zero side-look with the FOLLOW yaw/pitch as baseline.
+      const fCine0 = buildRealDriveFrame(m, {
+        mode: CAMERA_MODE_CINEMATIC, sideLookYaw: 0,
+        baseRelYaw: baseRel, seedYaw: follow.yaw, seedPitch: follow.pitch,
+        cinematicBasePitch: follow.pitch,
+      });
+      const cine0 = solveDriveCameraPose(fCine0.args);
+      assert.ok(cine0, `z=${z}: CINEMATIC zero-side-look should solve`);
+      assert.equal(cine0.mode, CAMERA_MODE_CINEMATIC,
+        `z=${z}: CINEMATIC must not fall back to FOLLOW when baseline is structurally valid (followRL=${follow.rlErrorRatio.toFixed(4)})`);
+      assert.equal(cine0.cinematicFallback, false, `z=${z}: unexpected fallback`);
+      assert.equal(cine0.withinCinematicEnvelope, true, `z=${z}: baseline should be within cinematic envelope`);
+      assertDepthsNearPlane(cine0, fCine0, `z=${z} baseline`);
+
+      // Honest geometric reporting: strict fitOk vs envelope.
+      if (follow.rlErrorRatio > TOL_REAL) {
+        sawHighBaseline = true;
+        assert.equal(cine0.fitOk, false,
+          `z=${z}: fitOk should be false when baseline RL (${follow.rlErrorRatio.toFixed(4)}) > maxRlErrorRatio`);
+        assert.ok(cine0.baselineRlErrorRatio != null && cine0.baselineRlErrorRatio > TOL_REAL,
+          `z=${z}: baselineRlErrorRatio should reflect the high baseline RL`);
+        assert.ok(Math.abs(cine0.baselineRlErrorRatio - follow.rlErrorRatio) < 1e-6,
+          `z=${z}: baselineRlErrorRatio should equal the FOLLOW baseline RL`);
+        assert.ok(cine0.rlErrorRatio <= cine0.allowedRlErrorRatio + 1e-9,
+          `z=${z}: rlErrorRatio should be within allowedRlErrorRatio (envelope)`);
+      }
+
+      // Gradual side-look: must remain CINEMATIC (no fallback), depths > near,
+      // and accept SOME movement where the envelope permits (10°).
+      assert.ok(cine0.acceptedFraction > 0.99, `z=${z}: zero side-look should fully accept the baseline`);
+      let maxAcceptedSmall = 0;
+      for (const deg of [10, 20, 30, 45, 55]) {
+        const ang = (deg * Math.PI) / 180;
+        const fG = buildRealDriveFrame(m, {
+          mode: CAMERA_MODE_CINEMATIC, sideLookYaw: ang,
+          baseRelYaw: baseRel, seedYaw: follow.yaw, seedPitch: follow.pitch,
+          cinematicBasePitch: follow.pitch,
+        });
+        const cine = solveDriveCameraPose(fG.args);
+        assert.ok(cine, `z=${z} ${deg}°: CINEMATIC should solve`);
+        assert.equal(cine.mode, CAMERA_MODE_CINEMATIC,
+          `z=${z} ${deg}°: CINEMATIC must not fall back to FOLLOW (allowedRlErrorRatio=${cine.allowedRlErrorRatio})`);
+        assert.equal(cine.cinematicFallback, false, `z=${z} ${deg}°: unexpected fallback`);
+        assertDepthsNearPlane(cine, fG, `z=${z} ${deg}°`);
+        if (cine.acceptedFraction > 0) {
+          assert.ok(cine.rlErrorRatio <= cine.allowedRlErrorRatio + 1e-9,
+            `z=${z} ${deg}°: accepted pose must be within envelope`);
+          maxAcceptedSmall = Math.max(maxAcceptedSmall, cine.acceptedFraction);
+        }
+      }
+      assert.ok(maxAcceptedSmall > 0, `z=${z}: gradual side-look should accept some movement where the envelope permits`);
+      ti++;
+    }
+  }
+  assert.ok(sawHighBaseline, 'expected at least one position where FOLLOW baseline RL > maxRlErrorRatio on real geometry');
+});
+
+test('camera: CINEMATIC does not fall back when baseline RL > maxRlErrorRatio but within envelope (real geometry)', () => {
+  // Scan forward for a real-geometry position where the FOLLOW baseline RL
+  // exceeds the configured limit but is still within baseline+0.05 envelope.
+  const ms = createDriveMotionState();
+  const input = { throttle: true, brake: false, steerLeft: false, steerRight: false };
+  let m = computeDriveMotion(ms, input, DT_REAL);
+  let found = null, guard = 0;
+  while (!found && guard++ < 600000) {
+    m = computeDriveMotion(ms, input, DT_REAL);
+    if (m.carZW > 520) break;
+    if (m.carZW < 60) continue; // skip until the first shot window
+    const fBase = buildRealDriveFrame(m, { mode: CAMERA_MODE_FOLLOW });
+    const follow = solveDriveCameraPose(fBase.args);
+    if (follow && follow.rlErrorRatio > TOL_REAL) { found = { m, follow }; break; }
+  }
+  assert.ok(found, 'expected a real-geometry position with FOLLOW baseline RL > maxRlErrorRatio');
+  const { m: mHit, follow: followHit } = found;
+  const baseRel = followHit.yaw - mHit.pathHeadingRad;
+  const fCine0 = buildRealDriveFrame(mHit, {
+    mode: CAMERA_MODE_CINEMATIC, sideLookYaw: 0,
+    baseRelYaw: baseRel, seedYaw: followHit.yaw, seedPitch: followHit.pitch,
+    cinematicBasePitch: followHit.pitch,
+  });
+  const cine0 = solveDriveCameraPose(fCine0.args);
+  assert.equal(cine0.mode, CAMERA_MODE_CINEMATIC,
+    'must not fall back to FOLLOW when baseline RL > maxRlErrorRatio but within envelope');
+  assert.equal(cine0.cinematicFallback, false, 'fallback must not be set');
+  assert.equal(cine0.fitOk, false, 'fitOk false (baseline RL above maxRlErrorRatio)');
+  assert.equal(cine0.withinCinematicEnvelope, true, 'withinCinematicEnvelope true (baseline within baseline+0.05 envelope)');
+  assert.ok(cine0.baselineRlErrorRatio != null);
+  assert.ok(Math.abs(cine0.baselineRlErrorRatio - followHit.rlErrorRatio) < 1e-6,
+    'baselineRlErrorRatio should equal the FOLLOW baseline RL');
+  assertDepthsNearPlane(cine0, fCine0, 'high-baseline baseline');
+});
+
+test('camera: CINEMATIC falls back to FOLLOW for invalid near-plane baseline (separate fallback test)', () => {
+  const m = advanceMotionTo(120);
+  const fBase = buildRealDriveFrame(m, { mode: CAMERA_MODE_FOLLOW });
+  const follow = solveDriveCameraPose(fBase.args);
+  assert.ok(follow, 'FOLLOW baseline should solve');
+  const baseRel = follow.yaw - m.pathHeadingRad;
+  // Force the world triangle into the near plane (~1m in front of camera) so
+  // the baseline contacts are within NEAR_PLANE -> structurally invalid.
+  const fCine = buildRealDriveFrame(m, {
+    mode: CAMERA_MODE_CINEMATIC, sideLookYaw: 0,
+    baseRelYaw: baseRel, seedYaw: follow.yaw, seedPitch: follow.pitch,
+    cinematicBasePitch: follow.pitch,
+  });
+  const camZ = fCine.args.cameraZ;
+  fCine.args.anchor = { x: m.carXW, y: roadYAt(m.carZW), z: camZ + 1.0 };
+  fCine.args.front = { x: m.carXW + 2.0, y: roadYAt(m.carZW + 1.0), z: camZ + 1.0 };
+  fCine.args.rearFar = { x: m.carXW - 1.0, y: roadYAt(m.carZW - 1.0), z: camZ + 1.0 };
+  const cine = solveDriveCameraPose(fCine.args);
+  assert.ok(cine, 'fallback pose should exist');
+  assert.equal(cine.mode, CAMERA_MODE_FOLLOW, 'invalid near-plane baseline must fall back to FOLLOW');
+  assert.equal(cine.cinematicFallback, true, 'fallback must be flagged');
+  assert.ok(typeof cine.fallbackReason === 'string' && cine.fallbackReason.length > 0,
+    'fallbackReason should be set for diagnostics');
 });

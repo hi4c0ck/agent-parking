@@ -667,7 +667,6 @@ function solveCinematicMode({
     MAX_RELATIVE_YAW
   );
   const targetYaw = wrapAngle(baseYaw + requestedRelativeYaw);
-  const allowedError = Math.max(maxRlErrorRatio, 2e-3);
   const buildCinematicPose = (yaw, pitch = basePitch) => buildPoseAnchored(yaw, pitch, cameraZ, anchor, anchorScreen, focal, vp, NEAR);
   const evaluateCandidateAt = (yaw, pitch = basePitch) => {
     const camera = buildCinematicPose(yaw, pitch);
@@ -684,59 +683,76 @@ function solveCinematicMode({
     if (!evaluation) return null;
     return { camera, evaluation, yaw, pitch };
   };
+  const baseline = evaluateCandidateAt(baseYaw);
+  if (!baseline) {
+    return {
+      ...solveFollowMode({
+        focal,
+        vp,
+        cameraZ,
+        anchor,
+        front,
+        rearFar,
+        anchorScreen,
+        contacts,
+        seed,
+        desiredYawOffset: 0,
+        desiredPitchOffset: 0,
+        maxRlErrorRatio,
+        frame,
+        near,
+        mode: CAMERA_MODE_FOLLOW
+      }),
+      cinematicFallback: true,
+      fallbackReason: "baseline_unbuildable",
+      baselineRlErrorRatio: null,
+      allowedRlErrorRatio: maxRlErrorRatio,
+      withinCinematicEnvelope: false
+    };
+  }
+  const baselineError = baseline.evaluation.rlErrorRatio;
+  const CINEMATIC_RL_HEADROOM = 0.05;
+  const allowedError = Math.max(maxRlErrorRatio, baselineError + CINEMATIC_RL_HEADROOM);
   const validateCandidate = (candidate) => {
     if (!candidate) return false;
     const ev = candidate.evaluation;
     if (!Number.isFinite(ev.pR.x) || !Number.isFinite(ev.pR.y) || !Number.isFinite(ev.pF.x) || !Number.isFinite(ev.pF.y) || !Number.isFinite(ev.pRL.x) || !Number.isFinite(ev.pRL.y)) return false;
     if (ev.pR.cameraDepth <= NEAR || ev.pF.cameraDepth <= NEAR || ev.pRL.cameraDepth <= NEAR) return false;
-    if (ev.visibleRlErrorRatio > allowedError) return false;
+    if (ev.rlErrorRatio > allowedError) return false;
     if (frame) {
       if (ev.pR.x < -50 || ev.pR.x > frame.width + 50 || ev.pR.y < -50 || ev.pR.y > frame.height + 50) return false;
     }
     return true;
   };
-  const baseline = evaluateCandidateAt(baseYaw);
-  if (!baseline) {
-    return solveFollowMode({
-      focal,
-      vp,
-      cameraZ,
-      anchor,
-      front,
-      rearFar,
-      anchorScreen,
-      contacts,
-      seed,
-      desiredYawOffset: 0,
-      desiredPitchOffset: 0,
-      maxRlErrorRatio,
-      frame,
-      near,
-      mode: CAMERA_MODE_FOLLOW
-    });
+  if (!Number.isFinite(baselineError) || !validateCandidate(baseline)) {
+    return {
+      ...solveFollowMode({
+        focal,
+        vp,
+        cameraZ,
+        anchor,
+        front,
+        rearFar,
+        anchorScreen,
+        contacts,
+        seed,
+        desiredYawOffset: 0,
+        desiredPitchOffset: 0,
+        maxRlErrorRatio,
+        frame,
+        near,
+        mode: CAMERA_MODE_FOLLOW
+      }),
+      cinematicFallback: true,
+      fallbackReason: Number.isFinite(baselineError) ? "baseline_rejected" : "baseline_nonfinite",
+      baselineRlErrorRatio: baselineError,
+      allowedRlErrorRatio: allowedError,
+      withinCinematicEnvelope: false
+    };
   }
   const deltaYaw = wrapAngle(targetYaw - baseYaw);
   const STEP_RAD = 10 * Math.PI / 180;
   const steps = Math.max(1, Math.ceil(Math.abs(deltaYaw) / STEP_RAD));
-  if (!validateCandidate(baseline)) {
-    return solveFollowMode({
-      focal,
-      vp,
-      cameraZ,
-      anchor,
-      front,
-      rearFar,
-      anchorScreen,
-      contacts,
-      seed,
-      desiredYawOffset: 0,
-      desiredPitchOffset: 0,
-      maxRlErrorRatio,
-      frame,
-      near,
-      mode: CAMERA_MODE_FOLLOW
-    });
-  }
   let bestSafe = baseline;
   let acceptedFraction = 0;
   let firstRejectedFraction = null;
@@ -786,18 +802,24 @@ function solveCinematicMode({
     camX: finalCand.camera.camX,
     camY: finalCand.camera.camY,
     fitError: finalCand.evaluation.visibleRlErrorRatio,
-    fitOk: finalCand.evaluation.visibleRlErrorRatio <= allowedError,
+    // fitOk = strict geometric accuracy (vs maxRlErrorRatio). The camera may
+    // still animate while fitOk is false — that distinguishes camera usability
+    // from geometric accuracy.
+    fitOk: finalCand.evaluation.rlErrorRatio <= maxRlErrorRatio,
+    withinCinematicEnvelope: finalCand.evaluation.rlErrorRatio <= allowedError,
     rlErrorPx: finalCand.evaluation.rlErrorPx,
     rlErrorRatio: finalCand.evaluation.rlErrorRatio,
     visibleRlErrorRatio: finalCand.evaluation.visibleRlErrorRatio,
     allowedRlErrorRatio: allowedError,
+    baselineRlErrorRatio: baselineError,
     acceptedFraction,
     requestedYaw: targetYaw,
     requestedPitch: basePitch,
     mode: CAMERA_MODE_CINEMATIC,
     cameraRelativeYaw: wrapAngle(finalCand.yaw - pathHeading),
     screenCarHeading: finalCand.evaluation.screenCarHeading,
-    cinematicFallback: false
+    cinematicFallback: false,
+    fallbackReason: null
   };
 }
 
@@ -3873,7 +3895,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   if (drawDrive.lastShotSnapshot !== shotSnapshot) {
     drawDrive.lastShotSnapshot = shotSnapshot;
     parkLog(
-      `[SHOT] z=${motion.carZW.toFixed(2)} director=${shotIntent.mode} phase=${shotIntent.phase.toFixed(2)} side=${shotIntent.side} targetYaw=${(shotIntent.sideLookYaw * 180 / Math.PI).toFixed(1)}\xB0 camera=${cameraPose.mode} actualYaw=${(cameraPose.yaw * 180 / Math.PI).toFixed(1)}\xB0 accepted=${cameraPose.acceptedFraction?.toFixed(3)} fit=${cameraPose.fitError}`
+      `[SHOT] z=${motion.carZW.toFixed(2)} director=${shotIntent.mode} phase=${shotIntent.phase.toFixed(2)} side=${shotIntent.side} targetYaw=${(shotIntent.sideLookYaw * 180 / Math.PI).toFixed(1)}\xB0 camera=${cameraPose.mode} actualYaw=${(cameraPose.yaw * 180 / Math.PI).toFixed(1)}\xB0 accepted=${cameraPose.acceptedFraction?.toFixed(3)} fit=${cameraPose.fitError} baseRl=${cameraPose.baselineRlErrorRatio != null ? cameraPose.baselineRlErrorRatio.toFixed(4) : "-"} allowRl=${cameraPose.allowedRlErrorRatio != null ? cameraPose.allowedRlErrorRatio.toFixed(4) : "-"} env=${cameraPose.withinCinematicEnvelope ?? "-"} fb=${cameraPose.fallbackReason || "-"}`
     );
   }
   if (motion.carZW >= 220 && !drawDrive.shot220Logged) {

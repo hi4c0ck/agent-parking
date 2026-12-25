@@ -521,8 +521,6 @@ function solveCinematicMode({
   );
   const targetYaw = wrapAngle(baseYaw + requestedRelativeYaw);
 
-  const allowedError = Math.max(maxRlErrorRatio, 0.002);
-
   // Single anchored pose builder — cameraZ comes from the motion model.
   // Optional pitch override (default: fixed shot basePitch) for rate limiting.
   const buildCinematicPose = (yaw, pitch = basePitch) =>
@@ -546,6 +544,38 @@ function solveCinematicMode({
     return { camera, evaluation, yaw, pitch };
   };
 
+  // ── Baseline pose ────────────────────────────────────────────────
+  const baseline = evaluateCandidateAt(baseYaw);
+  if (!baseline) {
+    // Cannot establish a safe baseline — fail closed to FOLLOW with the
+    // original cameraZ (never an orbit-derived Z).
+    return {
+      ...solveFollowMode({
+        focal, vp, cameraZ,
+        anchor, front, rearFar, anchorScreen, contacts,
+        seed,
+        desiredYawOffset: 0,
+        desiredPitchOffset: 0,
+        maxRlErrorRatio, frame, near,
+        mode: CAMERA_MODE_FOLLOW,
+      }),
+      cinematicFallback: true,
+      fallbackReason: 'baseline_unbuildable',
+      baselineRlErrorRatio: null,
+      allowedRlErrorRatio: maxRlErrorRatio,
+      withinCinematicEnvelope: false,
+    };
+  }
+
+  // Movement envelope (NOT a geometric-quality declaration): allow the camera
+  // to move while increasing the pre-existing baseline RL error by at most
+  // CINEMATIC_RL_HEADROOM. The baseline is accepted when structurally valid
+  // (construction, near plane, finite projections, R in frame) even if its
+  // pre-existing RL error already exceeds maxRlErrorRatio.
+  const baselineError = baseline.evaluation.rlErrorRatio;
+  const CINEMATIC_RL_HEADROOM = 0.05;
+  const allowedError = Math.max(maxRlErrorRatio, baselineError + CINEMATIC_RL_HEADROOM);
+
   const validateCandidate = (candidate) => {
     if (!candidate) return false;
     const ev = candidate.evaluation;
@@ -559,8 +589,9 @@ function solveCinematicMode({
       ev.pF.cameraDepth <= NEAR ||
       ev.pRL.cameraDepth <= NEAR
     ) return false;
-    // RL error constraint is unconditional — even without a frame.
-    if (ev.visibleRlErrorRatio > allowedError) return false;
+    // Candidate acceptance uses the movement envelope and RAW rlErrorRatio
+    // (not the visible/px variant).
+    if (ev.rlErrorRatio > allowedError) return false;
     if (frame) {
       if (
         ev.pR.x < -50 || ev.pR.x > frame.width + 50 ||
@@ -570,39 +601,31 @@ function solveCinematicMode({
     return true;
   };
 
-  // ── Baseline pose ────────────────────────────────────────────────
-  const baseline = evaluateCandidateAt(baseYaw);
-  if (!baseline) {
-    // Cannot establish a safe baseline — fail closed to FOLLOW with the
-    // original cameraZ (never an orbit-derived Z).
-    return solveFollowMode({
-      focal, vp, cameraZ,
-      anchor, front, rearFar, anchorScreen, contacts,
-      seed,
-      desiredYawOffset: 0,
-      desiredPitchOffset: 0,
-      maxRlErrorRatio, frame, near,
-      mode: CAMERA_MODE_FOLLOW,
-    });
+  // Baseline must pass structural validation; do NOT reject it merely
+  // because its pre-existing RL error exceeds maxRlErrorRatio.
+  if (!Number.isFinite(baselineError) || !validateCandidate(baseline)) {
+    return {
+      ...solveFollowMode({
+        focal, vp, cameraZ,
+        anchor, front, rearFar, anchorScreen, contacts,
+        seed,
+        desiredYawOffset: 0,
+        desiredPitchOffset: 0,
+        maxRlErrorRatio, frame, near,
+        mode: CAMERA_MODE_FOLLOW,
+      }),
+      cinematicFallback: true,
+      fallbackReason: Number.isFinite(baselineError) ? 'baseline_rejected' : 'baseline_nonfinite',
+      baselineRlErrorRatio: baselineError,
+      allowedRlErrorRatio: allowedError,
+      withinCinematicEnvelope: false,
+    };
   }
 
   // ── Angular limiter: walk from baseline to target ────────────────
   const deltaYaw = wrapAngle(targetYaw - baseYaw);
   const STEP_RAD = 10 * Math.PI / 180;
   const steps = Math.max(1, Math.ceil(Math.abs(deltaYaw) / STEP_RAD));
-
-  // Baseline must pass validation; otherwise fail closed to FOLLOW.
-  if (!validateCandidate(baseline)) {
-    return solveFollowMode({
-      focal, vp, cameraZ,
-      anchor, front, rearFar, anchorScreen, contacts,
-      seed,
-      desiredYawOffset: 0,
-      desiredPitchOffset: 0,
-      maxRlErrorRatio, frame, near,
-      mode: CAMERA_MODE_FOLLOW,
-    });
-  }
 
   let bestSafe = baseline;
   let acceptedFraction = 0;
@@ -665,11 +688,16 @@ function solveCinematicMode({
     camX: finalCand.camera.camX,
     camY: finalCand.camera.camY,
     fitError: finalCand.evaluation.visibleRlErrorRatio,
-    fitOk: finalCand.evaluation.visibleRlErrorRatio <= allowedError,
+    // fitOk = strict geometric accuracy (vs maxRlErrorRatio). The camera may
+    // still animate while fitOk is false — that distinguishes camera usability
+    // from geometric accuracy.
+    fitOk: finalCand.evaluation.rlErrorRatio <= maxRlErrorRatio,
+    withinCinematicEnvelope: finalCand.evaluation.rlErrorRatio <= allowedError,
     rlErrorPx: finalCand.evaluation.rlErrorPx,
     rlErrorRatio: finalCand.evaluation.rlErrorRatio,
     visibleRlErrorRatio: finalCand.evaluation.visibleRlErrorRatio,
     allowedRlErrorRatio: allowedError,
+    baselineRlErrorRatio: baselineError,
     acceptedFraction,
     requestedYaw: targetYaw,
     requestedPitch: basePitch,
@@ -677,6 +705,7 @@ function solveCinematicMode({
     cameraRelativeYaw: wrapAngle(finalCand.yaw - pathHeading),
     screenCarHeading: finalCand.evaluation.screenCarHeading,
     cinematicFallback: false,
+    fallbackReason: null,
   };
 }
 

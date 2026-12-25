@@ -3440,7 +3440,11 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       ` camera=${cameraPose.mode}` +
       ` actualYaw=${(cameraPose.yaw * 180 / Math.PI).toFixed(1)}°` +
       ` accepted=${cameraPose.acceptedFraction?.toFixed(3)}` +
-      ` fit=${cameraPose.fitError}`
+      ` fit=${cameraPose.fitError}` +
+      ` baseRl=${cameraPose.baselineRlErrorRatio != null ? cameraPose.baselineRlErrorRatio.toFixed(4) : '-'}` +
+      ` allowRl=${cameraPose.allowedRlErrorRatio != null ? cameraPose.allowedRlErrorRatio.toFixed(4) : '-'}` +
+      ` env=${cameraPose.withinCinematicEnvelope ?? '-'}` +
+      ` fb=${cameraPose.fallbackReason || '-'}`
     );
   }
 
