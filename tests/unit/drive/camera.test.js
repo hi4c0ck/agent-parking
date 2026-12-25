@@ -684,7 +684,7 @@ function buildRealDriveFrame(m, opts = {}) {
   };
   const args = {
     focal: FOCAL_REAL, vp: VP_REAL,
-    cameraZ: m.carZW - m.carGap - (m.cameraDolly || 0),
+    cameraZ: m.camZ,
     anchor: cameraRear, front: cameraFront, rearFar: cameraRearFar,
     anchorScreen: ANCHOR_SCREEN_REAL, contacts: DRIVE_SPRITE_CONTACTS, mode,
     pathHeading: m.pathHeadingRad, sideLookYaw,
@@ -849,20 +849,26 @@ function realFollowPose(m, { seedYaw, seedPitch, desiredYawOffset, desiredPitchO
 }
 
 test('TASK4A: FOLLOW rate limit — cap is authoritative (clamped, not silently unrestricted)', () => {
-  const m = advanceMotionTo(300);
+  // With the camera 0.9 m closer (carGap 5.8 -> 4.9), the former z=300 /
+  // 1.5 rad / 1-10000 s case lands in the explicit emergency path (the held
+  // seed is outside the envelope at that distance), so the cap-binding
+  // scenario is moved to z=250 with a 0.5 rad request. The invariant under
+  // test is unchanged: the applied step stays within maxYawStep and is
+  // strictly smaller than the unrestricted step.
+  const m = advanceMotionTo(250);
   // Valid seed (baseline FOLLOW pose) — inside the allowed region.
   const base = realFollowPose(m, { seedYaw: -0.12, seedPitch: 0.18, desiredYawOffset: 0 });
   const seedYaw = base.yaw, seedPitch = base.pitch;
   // A very small dt makes the per-frame cap (maxYawStep ~0.00012) TINY, so the
   // cap actually binds: the walk's max-safe step (~0.0009) exceeds the cap.
   // The solver must return the CLAMPED pose, not the unrestricted one.
-  const clamped = realFollowPose(m, { seedYaw, seedPitch, desiredYawOffset: 1.5, dt: 1 / 10000 });
+  const clamped = realFollowPose(m, { seedYaw, seedPitch, desiredYawOffset: 0.5, dt: 1 / 10000 });
   assert.equal(clamped.rateLimitEmergency, false);
   assert.equal(clamped.rateLimitBlocked, false);
   assert.ok(clamped.appliedYawStep <= clamped.maxYawStep + 1e-9, 'clamped stays within the per-frame cap');
   assert.ok(Math.abs(clamped.appliedYawStep) > 0, 'cap binds (step > 0)');
   // Unrestricted (huge dt): the walk reaches its max-safe step, no cap.
-  const unrestricted = realFollowPose(m, { seedYaw, seedPitch, desiredYawOffset: 1.5, dt: 1.0 });
+  const unrestricted = realFollowPose(m, { seedYaw, seedPitch, desiredYawOffset: 0.5, dt: 1.0 });
   assert.ok(Math.abs(clamped.appliedYawStep) < Math.abs(unrestricted.appliedYawStep) - 1e-9,
     'clamped step is strictly smaller than the unrestricted step (cap authoritative)');
   assert.ok(Math.abs(clamped.yaw - unrestricted.yaw) > 1e-6,
@@ -936,4 +942,38 @@ test('TASK4E: FOLLOW high raw RL reports fitOk=false but stays within movement e
   assert.equal(p.fitOk, false, 'honest fitOk=false when raw rl > maxRlErrorRatio (TASK 3/4E)');
   assert.ok(p.withinMovementEnvelope, 'but still within the movement envelope (movement-valid)');
   assert.ok(Number.isFinite(p.rlErrorRatio));
+});
+
+test('camera: small horizon pitch bias preserves R/F/RL fit on real road geometry', () => {
+  const targets = [70, 120, 250, 430];
+  let appliedBias = false;
+
+  for (const z of targets) {
+    const m = advanceMotionTo(z);
+    const frame = buildRealDriveFrame(m, { mode: CAMERA_MODE_FOLLOW });
+    const base = solveDriveCameraPose(frame.args);
+    assert.ok(base, `z=${z}: FOLLOW baseline should solve`);
+
+    // The production change is only this small desired offset. FOLLOW's
+    // existing allowable-region limiter decides how much can be accepted.
+    const tilted = solveDriveCameraPose({
+      ...frame.args,
+      seed: { yaw: base.yaw, pitch: base.pitch },
+      desiredYawOffset: 0,
+      desiredPitchOffset: -0.02,
+      dt: DT_REAL,
+    });
+
+    assert.ok(tilted, `z=${z}: biased FOLLOW pose should solve`);
+    assertDepthsNearPlane(tilted, frame, `z=${z} horizon bias`);
+    assert.ok(tilted.withinMovementEnvelope, `z=${z}: bias must stay inside the R/F/RL envelope`);
+    assert.ok(Number.isFinite(tilted.pitch), `z=${z}: pitch must remain finite`);
+    assert.ok(
+      Math.abs(tilted.appliedPitchStep) <= tilted.maxPitchStep + 1e-9 || tilted.rateLimitEmergency,
+      `z=${z}: pitch movement must respect the existing angular-rate limiter`,
+    );
+    if (Math.abs(tilted.appliedPitchStep) > 1e-6) appliedBias = true;
+  }
+
+  assert.ok(appliedBias, 'the small horizon bias should be accepted on at least one real-road sample');
 });

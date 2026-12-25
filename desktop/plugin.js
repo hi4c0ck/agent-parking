@@ -187,7 +187,7 @@ function computeDriveMotion(state, input, dt) {
   const previewGradeRad = lookahead[lookahead.length - 1].grade;
   const speedN = speedMps / 6.5;
   state.speedPhase = (state.speedPhase || 0) + speedN * safeDt;
-  const carGap = clamp(5.8 - 0.18 * clamp(gradeN, -1, 1), 4.7, 7.6);
+  const carGap = clamp(4.9 - 0.12 * clamp(gradeN, -1, 1), 4.7, 5.1);
   const carZ = state.carZ;
   const camZ = carZ - carGap;
   const dollyTarget = clamp(
@@ -3455,7 +3455,9 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     contacts: DRIVE_SPRITE_CONTACTS,
     mode: CAMERA_MODE_FOLLOW,
     desiredYawOffset: 0,
-    desiredPitchOffset: 0,
+    // ~1.15° less downward pitch. FOLLOW still clips this against its
+    // existing R/F/RL movement envelope; no contact point is moved.
+    desiredPitchOffset: -0.02,
     maxRlErrorRatio: drawDrive.cameraErrorLimit,
     frame: { width: W, height: H },
     dt: dtDrive,

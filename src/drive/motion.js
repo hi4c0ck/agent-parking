@@ -287,7 +287,9 @@ export function computeDriveMotion(state, input, dt) {
   // carGap is the desired world-space separation between car and camera.
   // camZ is derived from car position minus gap, NOT from speedPhase.
   // This guarantees carZW - cameraWorldZ = carGap + cameraDolly.
-  const carGap = clamp(5.8 - 0.18 * clamp(gradeN, -1, 1), 4.7, 7.6);
+  // Camera-only push-in: ~0.9m closer than the previous 5.8m baseline.
+  // R/F/RL contacts, road geometry and vehicle transform are unchanged.
+  const carGap = clamp(4.9 - 0.12 * clamp(gradeN, -1, 1), 4.7, 5.1);
   const carZ = state.carZ;
   const camZ = carZ - carGap;
 

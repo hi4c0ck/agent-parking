@@ -2985,7 +2985,9 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
 
       mode: CAMERA_MODE_FOLLOW,
       desiredYawOffset: 0,
-      desiredPitchOffset: 0,
+      // ~1.15° less downward pitch. FOLLOW still clips this against its
+      // existing R/F/RL movement envelope; no contact point is moved.
+      desiredPitchOffset: -0.02,
       maxRlErrorRatio: drawDrive.cameraErrorLimit,
 
       frame: { width: W, height: H },
