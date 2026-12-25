@@ -255,7 +255,12 @@ test('motion-spacing: FOLLOW solver finite fitError and depths > near', () => {
   assert.ok(Number.isFinite(cameraPose.fitError), `fitError must be finite, got ${cameraPose.fitError}`);
   assert.ok(Number.isFinite(cameraPose.yaw), `yaw must be finite`);
   assert.ok(Number.isFinite(cameraPose.pitch), `pitch must be finite`);
-  assert.ok(cameraPose.fitOk, `fitOk should be true for baseline, fitError=${cameraPose.fitError}`);
+  // fitOk is honest (TASK 3): this real-geometry baseline has high raw RL (0.347),
+  // so fitOk is correctly false; it is still within the movement envelope with
+  // depths > near and R anchored (asserted below). The old optimistic
+  // (visible <= allowed) fitOk is superseded by the raw-rl definition.
+  assert.equal(cameraPose.fitOk, cameraPose.rlErrorRatio <= cameraPose.maxRlErrorRatio);
+  assert.ok(cameraPose.withinMovementEnvelope, `baseline should be within movement envelope`);
 
   // Depths must exceed near plane
   const pR = cameraPose.project(anchor.x, anchor.y, anchor.z);

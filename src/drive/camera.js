@@ -441,39 +441,81 @@ function solveFollowMode({
     acceptedFraction = lo;
   }
 
-  // ── Angular velocity limit (Phase 2.5) ──
-  // Clamp yaw/pitch change from the previous frame (seed) and rebuild the
-  // anchored pose so projections stay consistent. Fall back to the best
-  // candidate if the clamped pose is not valid.
+  // ── Angular velocity limit (authoritative, Phase 2.5) ──
+  // The rate cap must never be silently bypassed. Preference order:
+  //   1. rate-limited pose (seed -> finalCandidate within maxYaw/PitchStep)
+  //   2. hold the previous seed on the current geometry
+  //   3. nearest structurally-safe pose, flagged rateLimitEmergency
+  // If neither 1 nor 2 is valid we never return the unrestricted best silently.
   const maxYawStep = CAMERA_MAX_YAW_RATE * dt;
   const maxPitchStep = CAMERA_MAX_PITCH_RATE * dt;
-  let finalCand = finalCandidate;
+
+  // evaluate(yaw,pitch) rebuilds the anchored pose from explicit angles, so
+  // project()/cameraDepthAt()/camX/camY always match the returned yaw/pitch.
+  // evaluatePose returns null on near-plane/degenerate; non-null is structurally
+  // safe. rlErrorRatio finite + visible within the envelope = acceptable.
+  const clampOk = (cand) =>
+    cand != null &&
+    Number.isFinite(cand.rlErrorRatio) &&
+    cand.visibleRlErrorRatio <= allowedError;
+
   const clampedYaw = limitAngularStep(seed.yaw, finalCandidate.yaw, maxYawStep);
   const clampedPitch = limitAngularStep(seed.pitch, finalCandidate.pitch, maxPitchStep);
-  if (clampedYaw !== finalCandidate.yaw || clampedPitch !== finalCandidate.pitch) {
-    const rebuilt = buildPose(clampedYaw, clampedPitch);
-    const reeval = rebuilt ? evaluate(clampedYaw, clampedPitch) : null;
-    if (reeval && reeval.visibleRlErrorRatio <= allowedError) {
-      finalCand = reeval;
+  const rateLimited = clampedYaw !== finalCandidate.yaw || clampedPitch !== finalCandidate.pitch;
+
+  let finalCand;
+  let rateLimitBlocked = false;
+  let rateLimitEmergency = false;
+
+  if (!rateLimited) {
+    // The walk accepted a pose within the per-frame step; valid by construction.
+    finalCand = finalCandidate;
+  } else {
+    const clampedCand = evaluate(clampedYaw, clampedPitch);
+    if (clampOk(clampedCand)) {
+      finalCand = clampedCand; // rate-limited pose valid -> authoritative
+    } else {
+      const holdCand = evaluate(seed.yaw, seed.pitch); // hold previous seed on current geometry
+      if (clampOk(holdCand)) {
+        finalCand = holdCand;
+        rateLimitBlocked = true; // rate cap respected; move deferred
+      } else {
+        finalCand = finalCandidate; // nearest structurally-safe pose
+        rateLimitEmergency = true; // cap unavoidable -> explicit, not silent
+      }
     }
   }
+  const appliedYawStep = finalCand.yaw - seed.yaw;
+  const appliedPitchStep = finalCand.pitch - seed.pitch;
 
   return {
     ...finalCand.camera,
     yaw: finalCand.yaw,
     pitch: finalCand.pitch,
     fitError: finalCand.visibleRlErrorRatio,
-    fitOk: finalCand.visibleRlErrorRatio <= allowedError,
+    // fitOk is RAW geometric quality vs the configured limit (not the movement
+    // envelope and not the visibility-discounted variant) — honest in both modes.
+    fitOk: finalCand.rlErrorRatio <= maxRlErrorRatio,
+    // Movement-envelope validity reported separately (matches CINEMATIC split).
+    withinMovementEnvelope: finalCand.rlErrorRatio <= allowedError,
     rlErrorPx: finalCand.rlErrorPx,
     rlErrorRatio: finalCand.rlErrorRatio,
     visibleRlErrorRatio: finalCand.visibleRlErrorRatio,
     allowedRlErrorRatio: allowedError,
+    maxRlErrorRatio,
     acceptedFraction,
     requestedYaw, requestedPitch,
     mode: CAMERA_MODE_FOLLOW,
     screenCarHeading: finalCand.screenCarHeading,
     rlVisible: finalCand.rlVisibility > 0.5,
     rlOccluded: finalCand.rlVisibility <= 0.5 && finalCand.visibleRlErrorRatio > allowedError,
+    // Angular rate-limit diagnostics (TASK 1).
+    rateLimitBlocked,
+    rateLimitEmergency,
+    appliedYawStep,
+    appliedPitchStep,
+    maxYawStep,
+    maxPitchStep,
   };
 }
 
@@ -663,23 +705,40 @@ function solveCinematicMode({
     acceptedFraction = lo;
   }
 
-  // ── Angular velocity limit (Phase 2.5) ──────────────────────────────
-  // Clamp yaw/pitch change from the previous frame (seed) along the shortest
-  // path and rebuild the anchored pose so project()/cameraDepthAt() stay
-  // consistent with the smoothed angles. If the clamped pose is not valid,
-  // keep the best safe candidate (rate limiting best-effort there).
+  // ── Angular velocity limit (authoritative, Phase 2.5) ─────────────────
+  // Same authoritative order as FOLLOW: rate-limited pose -> hold previous
+  // seed on current geometry -> best safe pose flagged rateLimitEmergency.
+  // Never silently return the unrestricted bestSafe.
   const maxYawStep = CAMERA_MAX_YAW_RATE * dt;
   const maxPitchStep = CAMERA_MAX_PITCH_RATE * dt;
-  let finalCand = bestSafe;
+
   const clampedYaw = limitAngularStep(seed.yaw, bestSafe.yaw, maxYawStep);
   const clampedPitch = limitAngularStep(seed.pitch, bestSafe.pitch, maxPitchStep);
-  if (clampedYaw !== bestSafe.yaw || clampedPitch !== bestSafe.pitch) {
+  const rateLimited = clampedYaw !== bestSafe.yaw || clampedPitch !== bestSafe.pitch;
+
+  let finalCand;
+  let rateLimitBlocked = false;
+  let rateLimitEmergency = false;
+
+  if (!rateLimited) {
+    finalCand = bestSafe; // walk accepted, within per-frame step
+  } else {
     const clampedCand = evaluateCandidateAt(clampedYaw, clampedPitch);
     if (clampedCand && validateCandidate(clampedCand)) {
-      finalCand = clampedCand;
-      acceptedFraction = Math.max(acceptedFraction, 0);
+      finalCand = clampedCand; // rate-limited pose valid -> authoritative
+    } else {
+      const holdCand = evaluateCandidateAt(seed.yaw, seed.pitch); // hold previous seed on current geometry
+      if (holdCand && validateCandidate(holdCand)) {
+        finalCand = holdCand;
+        rateLimitBlocked = true; // rate cap respected; move deferred
+      } else {
+        finalCand = bestSafe;
+        rateLimitEmergency = true; // cap unavoidable -> explicit, not silent
+      }
     }
   }
+  const appliedYawStep = finalCand.yaw - seed.yaw;
+  const appliedPitchStep = finalCand.pitch - seed.pitch;
 
   return {
     ...finalCand.camera,
@@ -690,13 +749,14 @@ function solveCinematicMode({
     fitError: finalCand.evaluation.visibleRlErrorRatio,
     // fitOk = strict geometric accuracy (vs maxRlErrorRatio). The camera may
     // still animate while fitOk is false — that distinguishes camera usability
-    // from geometric accuracy.
+    // from geometric accuracy. (Cinematic is already honest: raw rlErrorRatio.)
     fitOk: finalCand.evaluation.rlErrorRatio <= maxRlErrorRatio,
     withinCinematicEnvelope: finalCand.evaluation.rlErrorRatio <= allowedError,
     rlErrorPx: finalCand.evaluation.rlErrorPx,
     rlErrorRatio: finalCand.evaluation.rlErrorRatio,
     visibleRlErrorRatio: finalCand.evaluation.visibleRlErrorRatio,
     allowedRlErrorRatio: allowedError,
+    maxRlErrorRatio,
     baselineRlErrorRatio: baselineError,
     acceptedFraction,
     requestedYaw: targetYaw,
@@ -706,6 +766,13 @@ function solveCinematicMode({
     screenCarHeading: finalCand.evaluation.screenCarHeading,
     cinematicFallback: false,
     fallbackReason: null,
+    // Angular rate-limit diagnostics (TASK 1).
+    rateLimitBlocked,
+    rateLimitEmergency,
+    appliedYawStep,
+    appliedPitchStep,
+    maxYawStep,
+    maxPitchStep,
   };
 }
 

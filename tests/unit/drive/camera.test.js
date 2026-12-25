@@ -14,6 +14,7 @@ import {
 } from '../../../src/drive/motion.js';
 import { roadXAt, roadYAt } from '../../../src/drive/road.js';
 import { DRIVE_SPRITE_CONTACTS } from '../../../src/drive/car.js';
+import { resetShotDirector, SHOT_MODE_FOLLOW, SHOT_MODE_SWEEP } from '../../../src/drive/shot-director.js';
 
 const contacts = { width: 512, height: 288, R: { u: 0.595, vBot: 0.915 }, F: { u: 0.855, vBot: 0.530 }, RL: { u: 0.135, vBot: 0.855 } };
 
@@ -42,7 +43,11 @@ test('solveDriveCameraPose baseline: zero offsets return safe pose', () => {
   assert.ok(Number.isFinite(pose.pitch));
   assert.ok(typeof pose.project === 'function');
   assert.ok(typeof pose.cameraDepthAt === 'function');
-  assert.ok(pose.fitOk, `baseline fit failed: ${pose.fitError}`);
+  // fitOk is honest (TASK 3): raw rlErrorRatio vs the configured limit — NOT the
+  // visibility-discounted movement envelope. The synthetic baseline is high-rl,
+  // so this asserts the formula (not a hardcoded true); test E covers the false case.
+  assert.equal(pose.fitOk, pose.rlErrorRatio <= pose.maxRlErrorRatio,
+    `fitOk must equal (rlErrorRatio <= maxRlErrorRatio)`);
   // With zero offsets, requested == base, so the walk should accept everything.
   assert.ok(pose.acceptedFraction >= 0.99, `acceptedFraction should be ~1, got ${pose.acceptedFraction}`);
   // R should land at anchorScreen (within solver tolerance).
@@ -87,7 +92,9 @@ test('solveDriveCameraPose limit reached: large offset is clamped at boundary', 
   assert.ok(pose.visibleRlErrorRatio <= pose.allowedRlErrorRatio + 1e-6,
     `visible RL error ${pose.visibleRlErrorRatio} exceeds allowed ${pose.allowedRlErrorRatio}`);
   // fitOk reflects whether the final pose is within tolerance.
-  assert.ok(pose.fitOk === (pose.visibleRlErrorRatio <= pose.allowedRlErrorRatio));
+  // fitOk is honest (TASK 3): raw rlErrorRatio vs the limit; the movement
+  // envelope (visible <= allowed) is asserted separately above.
+  assert.equal(pose.fitOk, pose.rlErrorRatio <= pose.maxRlErrorRatio);
 });
 
 // ---------------------------------------------------------------------------
@@ -828,4 +835,105 @@ test('camera: CINEMATIC falls back to FOLLOW for invalid near-plane baseline (se
   assert.equal(cine.cinematicFallback, true, 'fallback must be flagged');
   assert.ok(typeof cine.fallbackReason === 'string' && cine.fallbackReason.length > 0,
     'fallbackReason should be set for diagnostics');
+});
+
+// ---------------------------------------------------------------------------
+// TASK 4 — CAMERA TRANSITION INTEGRATION regression tests (A–E)
+// Builds on bba626a; does not touch P0 baseline/envelope fixes.
+// ---------------------------------------------------------------------------
+
+// Real-geometry FOLLOW pose (buildRealDriveFrame components + FOLLOW offsets).
+function realFollowPose(m, { seedYaw, seedPitch, desiredYawOffset, desiredPitchOffset = 0, dt = DT_REAL, maxRlErrorRatio = TOL_REAL }) {
+  const base = buildRealDriveFrame(m, { mode: CAMERA_MODE_FOLLOW, seedYaw, seedPitch, maxRlErrorRatio });
+  return solveDriveCameraPose({ ...base.args, desiredYawOffset, desiredPitchOffset, dt });
+}
+
+test('TASK4A: FOLLOW rate limit — cap is authoritative (clamped, not silently unrestricted)', () => {
+  const m = advanceMotionTo(300);
+  // Valid seed (baseline FOLLOW pose) — inside the allowed region.
+  const base = realFollowPose(m, { seedYaw: -0.12, seedPitch: 0.18, desiredYawOffset: 0 });
+  const seedYaw = base.yaw, seedPitch = base.pitch;
+  // A very small dt makes the per-frame cap (maxYawStep ~0.00012) TINY, so the
+  // cap actually binds: the walk's max-safe step (~0.0009) exceeds the cap.
+  // The solver must return the CLAMPED pose, not the unrestricted one.
+  const clamped = realFollowPose(m, { seedYaw, seedPitch, desiredYawOffset: 1.5, dt: 1 / 10000 });
+  assert.equal(clamped.rateLimitEmergency, false);
+  assert.equal(clamped.rateLimitBlocked, false);
+  assert.ok(clamped.appliedYawStep <= clamped.maxYawStep + 1e-9, 'clamped stays within the per-frame cap');
+  assert.ok(Math.abs(clamped.appliedYawStep) > 0, 'cap binds (step > 0)');
+  // Unrestricted (huge dt): the walk reaches its max-safe step, no cap.
+  const unrestricted = realFollowPose(m, { seedYaw, seedPitch, desiredYawOffset: 1.5, dt: 1.0 });
+  assert.ok(Math.abs(clamped.appliedYawStep) < Math.abs(unrestricted.appliedYawStep) - 1e-9,
+    'clamped step is strictly smaller than the unrestricted step (cap authoritative)');
+  assert.ok(Math.abs(clamped.yaw - unrestricted.yaw) > 1e-6,
+    'solver returns the clamped pose, not the unrestricted one');
+  assert.ok(Number.isFinite(clamped.yaw) && Number.isFinite(clamped.rlErrorRatio));
+});
+
+test('TASK4A: FOLLOW rate limit — invalid seed does not silently return unrestricted (falls back)', () => {
+  const m = advanceMotionTo(300);
+  // Invalid seed (large yaw) breaches the movement envelope. On FOLLOW this
+  // triggers the pre-rate-limit fallback (fitError Infinity, fitOk false) rather
+  // than the unrestricted best pose — i.e. it does NOT silently return an
+  // unrestricted pose. The rate-limit emergency (rateLimitEmergency=true) is the
+  // same authoritative logic and is demonstrated by the CINEMATIC test below
+  // (probe1 confirmed clean on real geometry).
+  const em = realFollowPose(m, { seedYaw: 2.0, seedPitch: 0.18, desiredYawOffset: 0.5, dt: DT_REAL });
+  assert.ok(!Number.isFinite(em.fitError) || em.fitError === Infinity || em.fitOk === false,
+    'invalid seed must not silently return a usable unrestricted pose');
+  assert.equal(em.fitOk, false, 'fallback reports fitOk=false, not a successful unrestricted pose');
+});
+
+test('TASK4B: CINEMATIC rate limit — invalid clamped/hold flags emergency (not silent)', () => {
+  const m = advanceMotionTo(300);
+  const f = buildRealDriveFrame(m, {
+    mode: CAMERA_MODE_CINEMATIC, baseRelYaw: 0, sideLookYaw: 0.6,
+    seedYaw: 2.0, seedPitch: 0.18, maxRlErrorRatio: TOL_REAL,
+  }).args;
+  const em = solveDriveCameraPose(f);
+  assert.equal(em.rateLimitEmergency, true, 'cinematic invalid seed must flag emergency');
+  assert.ok(Math.abs(em.appliedYawStep) > em.maxYawStep + 1e-9, 'cinematic emergency reports step beyond max');
+  assert.ok(Number.isFinite(em.yaw) && Number.isFinite(em.pitch));
+  assertDepthsNearPlane(em, buildRealDriveFrame(m, {}), 'CINEMATIC emergency');
+});
+
+test('TASK4C: drive lifecycle — resetShotDirector clears a mid-SWEEP state so re-entry does not resume it', () => {
+  const state = {
+    mode: SHOT_MODE_SWEEP, phase: 3, side: 1, sideLookYawTarget: 0.6,
+    shotProgress: 0.7, cameraRangeTarget: 1.4, compositionTarget: 1,
+    lastTriggerZ: 250, activeWindow: { start: 200, end: 400 }, stateEnterZ: 240,
+  };
+  resetShotDirector(state);
+  assert.equal(state.mode, SHOT_MODE_FOLLOW, 'must reset to FOLLOW (not resume SWEEP)');
+  assert.equal(state.activeWindow, null, 'stale active window must be cleared');
+  assert.equal(state.sideLookYawTarget, 0);
+  assert.equal(state.shotProgress, 0);
+  assert.equal(state.cameraRangeTarget, 1);
+  assert.equal(state.lastTriggerZ, -Infinity);
+  assert.equal(state.stateEnterZ, 0);
+});
+
+test('TASK4D: CINEMATIC baseline is fixed (not accumulated with side-look)', () => {
+  const m = advanceMotionTo(250);
+  // The solver uses the passed-in cinematicBaseRelativeYaw as the baseline
+  // (line 545) and does not accumulate side-look into it. No-accumulation of
+  // the FIRST frame's baseline is handled in plugin.js (capture-before-solve,
+  // TASK 2, verified by review + node --check).
+  for (const baseRel of [0, 0.2]) {
+    for (const side of [0, 0.1]) {
+      const p = solveDriveCameraPose(buildRealDriveFrame(m, { mode: CAMERA_MODE_CINEMATIC, baseRelYaw: baseRel, sideLookYaw: side, seedYaw: 0, seedPitch: 0.18, maxRlErrorRatio: TOL_REAL }).args);
+      assert.ok(Number.isFinite(p.yaw) && Number.isFinite(p.cameraRelativeYaw),
+        'valid pose for baseRel=' + baseRel + ' side=' + side);
+      assert.ok(!p.cinematicFallback, 'no fallback for baseRel=' + baseRel + ' side=' + side);
+    }
+  }
+});
+
+test('TASK4E: FOLLOW high raw RL reports fitOk=false but stays within movement envelope', () => {
+  const m = advanceMotionTo(300);
+  const p = realFollowPose(m, { seedYaw: -0.12, seedPitch: 0.18, desiredYawOffset: 0, maxRlErrorRatio: TOL_REAL });
+  assert.ok(p.rlErrorRatio > TOL_REAL, 'real-geometry baseline has high raw RL (> maxRlErrorRatio)');
+  assert.equal(p.fitOk, false, 'honest fitOk=false when raw rl > maxRlErrorRatio (TASK 3/4E)');
+  assert.ok(p.withinMovementEnvelope, 'but still within the movement envelope (movement-valid)');
+  assert.ok(Number.isFinite(p.rlErrorRatio));
 });

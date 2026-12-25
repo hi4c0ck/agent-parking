@@ -3315,8 +3315,30 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     acceptedFraction: null,
     diag: null,
   }
+
+  // FOLLOW→CINEMATIC entry: capture the PREVIOUS FOLLOW camera yaw/pitch as the
+  // fixed shot baseline BEFORE solving. The seed for this frame's solve is the
+  // previous FOLLOW pose (drawDrive.cameraYaw/Pitch still hold the previous
+  // frame's values here, before the solve below overwrites them), so the baseline
+  // must be that pose — not this frame's cinematic output (computed below), which
+  // would corrupt the baseline. Wrapped relative yaw against the current path.
+  if (isCinematic && previousShotMode === SHOT_MODE_FOLLOW) {
+    const seedYaw = Number.isFinite(drawDrive.cameraYaw) ? drawDrive.cameraYaw : -0.12;
+    const seedPitch = Number.isFinite(drawDrive.cameraPitch) ? drawDrive.cameraPitch : 0.18;
+    const relativeYaw = seedYaw - motion.pathHeadingRad;
+    drawDrive.cinematicBaseRelativeYaw = Math.atan2(
+      Math.sin(relativeYaw),
+      Math.cos(relativeYaw)
+    );
+    drawDrive.cinematicBasePitch = seedPitch;
+  } else if (!isCinematic) {
+    // Not cinematic: drop any stale baseline so the next entry recaptures cleanly.
+    drawDrive.cinematicBaseRelativeYaw = null;
+    drawDrive.cinematicBasePitch = null;
+  }
+
   // Zoom via effective focal length: R stays anchored (buildPoseAnchored
-    // re-anchors for the new focal) and the camera world position is preserved.
+  // re-anchors for the new focal) and the camera world position is preserved.
     const effectiveFocal = FOCAL / (shotIntent.cameraRangeTarget || 1);
     const cameraPose = solveDriveCameraPose({
       focal: effectiveFocal,
@@ -3334,8 +3356,8 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       cameraRange: shotIntent.cameraRangeTarget * 7.0, // kept for API compat (unused)
       cameraHeight: 1.6,
       motionYawOffset,
-          cinematicBaseRelativeYaw: drawDrive.cinematicBaseRelativeYaw,
-              cinematicBasePitch: drawDrive.cinematicBasePitch,
+      cinematicBaseRelativeYaw: drawDrive.cinematicBaseRelativeYaw,
+      cinematicBasePitch: drawDrive.cinematicBasePitch,
 
       // FOLLOW-mode desired offsets (only used in FOLLOW mode).
       desiredYawOffset: drawDrive.cameraIntentYaw,
@@ -3444,7 +3466,11 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       ` baseRl=${cameraPose.baselineRlErrorRatio != null ? cameraPose.baselineRlErrorRatio.toFixed(4) : '-'}` +
       ` allowRl=${cameraPose.allowedRlErrorRatio != null ? cameraPose.allowedRlErrorRatio.toFixed(4) : '-'}` +
       ` env=${cameraPose.withinCinematicEnvelope ?? '-'}` +
-      ` fb=${cameraPose.fallbackReason || '-'}`
+      ` fb=${cameraPose.fallbackReason || '-'}` +
+      ` rlb=${cameraPose.rateLimitBlocked ? 'B' : '-'}` +
+      ` rle=${cameraPose.rateLimitEmergency ? 'E' : '-'}` +
+      ` ay=${((cameraPose.appliedYawStep ?? 0) * 180 / Math.PI).toFixed(1)}°` +
+      ` ap=${((cameraPose.appliedPitchStep ?? 0) * 180 / Math.PI).toFixed(1)}°`
     );
   }
 
@@ -3465,23 +3491,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   drawDrive.cameraAcceptedFraction = cameraPose.acceptedFraction
   drawDrive.cameraMode = cameraPose.mode
 
-  // Capture shot baseline exactly once on FOLLOW→CINEMATIC entry.
-    if (isCinematic && previousShotMode === SHOT_MODE_FOLLOW) {
-      const previousCameraYaw = Number.isFinite(drawDrive.cameraYaw)
-        ? drawDrive.cameraYaw
-        : -0.12
-      const previousCameraPitch = Number.isFinite(drawDrive.cameraPitch)
-        ? drawDrive.cameraPitch
-        : 0.18
-      drawDrive.cinematicBaseRelativeYaw = previousCameraYaw - motion.pathHeadingRad
-      drawDrive.cinematicBasePitch = previousCameraPitch
-    }
-
-    // Reset baseline when outside cinematic mode.
-    if (!isCinematic) {
-      drawDrive.cinematicBaseRelativeYaw = null
-      drawDrive.cinematicBasePitch = null
-    }
+  
 
   drawDrive.shotMode = shotIntent.mode
   drawDrive.shotPhase = shotIntent.phase
@@ -4935,11 +4945,12 @@ function ParkingPane() {
           drawDrive.cameraYaw = -0.12
           drawDrive.cameraPitch = 0.18
           drawDrive.cinematicBaseRelativeYaw = null
-                    drawDrive.cinematicBasePitch = null
-                    drawDrive.shotMode = SHOT_MODE_FOLLOW
-                    drawDrive.lastShotSnapshot = null
-                    drawDrive.shot220Logged = false
-                    drawDrive.cameraFitError = NaN
+          if (drawDrive.shotState) resetShotDirector(drawDrive.shotState)
+          drawDrive.cinematicBasePitch = null
+          drawDrive.shotMode = SHOT_MODE_FOLLOW
+          drawDrive.lastShotSnapshot = null
+          drawDrive.shot220Logged = false
+          drawDrive.cameraFitError = NaN
           drawDrive.cameraFocused = false
           driveRef.current.active = true
           driveRef.current.enteredAt = performance.now()
