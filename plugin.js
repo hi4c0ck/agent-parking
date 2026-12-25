@@ -26,25 +26,8 @@
   * toggles refuse honestly instead of animating a fake park.
   */
 
- // ---- debug: surfaced to browser console so the user can see where a click dies ----
- const PARK_LOG = true
- function parkLog(...args) { if (PARK_LOG && typeof console !== 'undefined') console.log('[agent-parking]', ...args) }
- function parkErr(...args) { if (typeof console !== 'undefined') console.error('[agent-parking]', ...args) }
-
- parkLog('plugin loaded with camera diagnostic v2')
-
- // global catcher: any unhandled exception in the plugin lands here
- if (typeof window !== 'undefined' && !window.__parkErrorLogged) {
-   window.__parkErrorLogged = true
-   window.addEventListener('error', (ev) => {
-     parkErr('UNHANDLED ERROR:', ev.message, 'at', ev.filename, ':', ev.lineno, ':', ev.colno)
-   })
-   window.addEventListener('unhandledrejection', (ev) => {
-     parkErr('UNHANDLED REJECTION:', ev.reason && ev.reason ? String(ev.reason) : ev.reason)
-   })
- }
-
- // --- Drive-mode input state (persistent across frames) ---
+ // ---- Drive-mode input state (persistent across frames) ----
+function parkErr(...args) { if (typeof console !== 'undefined') console.error('[agent-parking]', ...args) }
  const driveKeys = {
    left: false,
    right: false,
@@ -57,14 +40,6 @@
    driveKeys.right = false
    driveKeys.accel = false
    driveKeys.brake = false
- }
-
- // Global blur/visibility resets so stuck keys don't survive tab switches.
- if (typeof window !== 'undefined') {
-   window.addEventListener('blur', clearDriveKeys)
-   document.addEventListener('visibilitychange', () => {
-     if (document.hidden) clearDriveKeys()
-   })
  }
 
 import { useEffect, useRef, useState, useCallback } from 'react'
@@ -1441,6 +1416,9 @@ function avatarImage(id, appAv) {
     e.pending = img
     img.onload = () => {
       try {
+        // Stale load (key evicted or re-resolved by RLD): drop the image
+        // instead of mutating a cache entry this call no longer owns.
+        if (avatarCache.get(key) !== e) { img.onload = null; img.onerror = null; img.removeAttribute('src'); return }
         const iw = img.naturalWidth || img.width || 1
         const ih = img.naturalHeight || img.height || 1
         const scale = Math.min(1, 128 / Math.max(iw, ih))
@@ -1459,6 +1437,7 @@ function avatarImage(id, appAv) {
       e.pending = null
     }
     img.onerror = () => {
+      if (avatarCache.get(key) !== e) { img.onload = null; img.onerror = null; img.removeAttribute('src'); return }
       e.failed = true
       e.retryAt = Date.now() + 4000
       if (!e.logged) { e.logged = true; parkErr('avatar load failed:', base) }
@@ -1804,13 +1783,12 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
   ctx.fillText('DRIVE', driveBtnX + 46, 12.5)
   ctx.restore()
   if (hitOut) {
-    // radio rect first: handleClick takes the first hit, so the palette
-    // toggle wins inside its sub-rect, the rest of the button drives.
-    hitOut.buttons.push({ id: 'drivePalette', rect: radioRect }, { id: 'drive', rect: btnDrive }, { id: 'reload', rect: btnReload }, { id: 'zoo', rect: btnZoo }, { id: 'fx', rect: btnFx }, { id: 'parkIdle', rect: btnIdle }, { id: 'addCur', rect: btnAdd }, { id: 'compact', rect: btnCompact })
-    parkLog('drawParking: buttons registered=', hitOut.buttons.map((b) => b.id + '=' + JSON.stringify(b.rect)))
-  }
-  ctx.restore()
-  if (compactOn) return 0
+      // radio rect first: handleClick takes the first hit, so the palette
+      // toggle wins inside its sub-rect, the rest of the button drives.
+      hitOut.buttons.push({ id: 'drivePalette', rect: radioRect }, { id: 'drive', rect: btnDrive }, { id: 'reload', rect: btnReload }, { id: 'zoo', rect: btnZoo }, { id: 'fx', rect: btnFx }, { id: 'parkIdle', rect: btnIdle }, { id: 'addCur', rect: btnAdd }, { id: 'compact', rect: btnCompact })
+    }
+    ctx.restore()
+    if (compactOn) return 0
 
   // ---- lot geometry (cars scale with the row height; no per-bay UI text)
   const lotY = HEADER_H + 2
@@ -2456,7 +2434,6 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
   }
 function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx, speedN, tiltDeg, groundAtX, el, frontEdgeSeek, rearEdgeSeek, gRear, gFront, narrowFactor = 1.0, gRearPx = 0, gFrontPx = 0, curveX = 0, roadGradeAngle = 0, gRearFarPx = 0, gRearFarPy = 0, cameraYaw = 0, cameraPitch = 0, cameraFitError = NaN) {
   const spr = buildDriveCarSprite(pal, variant, tiltDeg)
-  drawDriveCar.lastRenderStats = null
   const carWn = carW * narrowFactor  // narrowed width
   const scale = carWn / spr.width
   const carH = carW * (spr.height / spr.width)  // height unchanged (not narrowed)
@@ -2505,8 +2482,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   // (frontEdgeSeek / rearEdgeSeek consumed below: rear anchors car center,
   // front slides body strips toward edge — no whole-car double counting.)
   // Store last pivot telemetry on the sprite for the road painter to read.
-  spr.__pivot = { rearX: pivotRearX, frontX: pivotFrontX, rearY: gRear, frontY: gFront,
-                  rearEdgeDist, frontEdgeDist, pitch, driftLat }
+  // (Removed: __pivot was dead telemetry consumed only by the old debug overlay.)
   // --- Springs live at the wheels: hubs barely move, bodywork between/above compresses.
   const wheelMask = (u) => clamp(Math.min(Math.abs(u - rearW.u), Math.abs(u - frontW.u)) / 0.14, 0, 1)
   // Vertical stretch/collapse of the rear overhang + spoiler, aligned to physics:
@@ -2526,15 +2502,11 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   // Debug points (RL/R/F) are computed THROUGH the same transform.
   if (spr.__smooth) {
     // Use shared DRIVE_SPRITE_CONTACTS for consistent calibration.
-    const { RL, R, F } = DRIVE_SPRITE_CONTACTS
-
-    let debugOn = false
-    try { debugOn = localStorage.getItem('ap_drive_debug') === '1' } catch (e) {}
+    const { R, F } = DRIVE_SPRITE_CONTACTS
 
     // Rigid transform using shared DRIVE_SPRITE_CONTACTS.
     const srcR = { x: R.u * spr.width, y: R.vBot * spr.height }
     const srcF = { x: F.u * spr.width, y: F.vBot * spr.height }
-    const srcRL = { x: RL.u * spr.width, y: RL.vBot * spr.height }
 
     const srcDx = srcF.x - srcR.x
     const srcDy = srcF.y - srcR.y
@@ -2564,103 +2536,6 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     ctx.drawImage(spr, -srcR.x, -srcR.y)
     ctx.restore()
 
-    const cA = Math.cos(rot)
-    const sA = Math.sin(rot)
-    const mapContact = (pt) => {
-      const dx = (pt.x - srcR.x) * spriteScale
-      const dy = (pt.y - srcR.y) * spriteScale
-      return {
-        x: px + dx * cA - dy * sA,
-        y: py + dx * sA + dy * cA,
-      }
-    }
-    const pRL = mapContact(srcRL)
-    const pF = mapContact(srcF)
-    const hasRearFarTarget =
-      Number.isFinite(gRearFarPx) && Number.isFinite(gRearFarPy) &&
-      (gRearFarPx !== 0 || gRearFarPy !== 0)
-    const rlError = hasRearFarTarget
-      ? {
-          dx: gRearFarPx - pRL.x,
-          dy: gRearFarPy - pRL.y,
-          distance: Math.hypot(gRearFarPx - pRL.x, gRearFarPy - pRL.y),
-        }
-      : null
-    const axleError = validAxis
-      ? Math.hypot(pF.x - gFrontPx, pF.y - gFront)
-      : NaN
-
-    drawDriveCar.lastRenderStats = {
-      rotationRad: rot,
-      scale: spriteScale,
-      scaleX: spriteScale,
-      scaleY: spriteScale,
-      drawW,
-      drawH,
-      axleError,
-      rlError: rlError ? rlError.distance : NaN,
-      rlErrorX: rlError ? rlError.dx : NaN,
-      rlErrorY: rlError ? rlError.dy : NaN,
-      transformMode: 'rigid',
-      cameraYaw,
-      cameraPitch,
-      cameraFitError,
-      roadGradeAngle,
-    }
-
-    if (debugOn) {
-      const label = (x, y, text, col) => {
-        ctx.font = '10px monospace'
-        const w = ctx.measureText(text).width
-        ctx.fillStyle = 'rgba(0,0,0,0.75)'
-        ctx.fillRect(x - 2, y - 10, w + 4, 12)
-        ctx.fillStyle = col
-        ctx.fillText(text, x, y)
-      }
-
-      ctx.fillStyle = '#00a2ff'; ctx.beginPath(); ctx.arc(pRL.x, pRL.y, 4, 0, 6.2832); ctx.fill()
-      ctx.fillStyle = '#00ff00'; ctx.beginPath(); ctx.arc(px, py, 4, 0, 6.2832); ctx.fill()
-      ctx.fillStyle = '#ff0000'; ctx.beginPath(); ctx.arc(pF.x, pF.y, 4, 0, 6.2832); ctx.fill()
-
-      if (validAxis) {
-        ctx.strokeStyle = '#ffff00'
-        ctx.lineWidth = 1
-        ctx.beginPath()
-        ctx.arc(gFrontPx, gFront, 7, 0, 6.2832)
-        ctx.stroke()
-      }
-
-      if (hasRearFarTarget) {
-        ctx.strokeStyle = '#ffff00'
-        ctx.lineWidth = 1
-        ctx.beginPath()
-        ctx.arc(gRearFarPx, gRearFarPy, 7, 0, 6.2832)
-        ctx.stroke()
-        ctx.fillStyle = '#ffff00'
-        ctx.font = '10px monospace'
-        ctx.fillText('RL tgt', gRearFarPx + 10, gRearFarPy - 4)
-      }
-
-      if (rlError) {
-        ctx.save()
-        ctx.strokeStyle = '#ff00ff'
-        ctx.lineWidth = 1.5
-        ctx.setLineDash([4, 3])
-        ctx.beginPath()
-        ctx.moveTo(pRL.x, pRL.y)
-        ctx.lineTo(gRearFarPx, gRearFarPy)
-        ctx.stroke()
-        ctx.setLineDash([])
-        ctx.restore()
-      }
-
-      label(pRL.x - 24, pRL.y + 4, 'RL', '#00a2ff')
-      label(px + 8, py - 14, 'R', '#00ff00')
-      label(pF.x + 8, pF.y - 4, 'F', '#ff0000')
-      label(12, ctx.canvas.height - 10,
-        `mode=RIGID rot=${(rot * 57.3).toFixed(2)}° scale=${spriteScale.toFixed(3)} drawW=${drawW.toFixed(0)} axleErr=${Number.isFinite(axleError) ? axleError.toFixed(3) : 'n/a'}px rlErr=${Number.isFinite(rlError?.distance) ? rlError.distance.toFixed(3) : 'n/a'}px`,
-        '#ffffff')
-    }
     // Balance drawDriveCar()'s outer save(); this branch returns before the
     // strip renderer, which has its own cleanup at the end of the function.
     ctx.restore()
@@ -2932,10 +2807,6 @@ const ROAD_OBJECT_EVENT_SPACING = 128
 const ROAD_OBJECT_SPAWN_CHANCE = 0.45
 
 function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
-  if (!drawDrive.__diagLogged) {
-    drawDrive.__diagLogged = true
-    parkLog('[agent-parking] drawDrive active, camera diagnostic v2 enabled')
-  }
   const o = opts || {}
   const pal = drivePaletteFor(o.palette || 'gold', o.profileId || 'default')
   const tSec = tNow / 1000
@@ -2950,155 +2821,16 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const motionState = drawDrive.motionState
   const shotState = drawDrive.shotState
   const suspensionState = drawDrive.suspensionState
+  // --- hit-test target collections: reset in place (no per-frame allocations)
   if (hitOut) {
-    hitOut.cols = new Map()
-    hitOut.buttons = []
-    hitOut.cars = new Map()
+    hitOut.cols ??= new Map()
+    hitOut.buttons ??= []
+    hitOut.cars ??= new Map()
+    hitOut.cols.clear()
+    hitOut.cars.clear()
+    hitOut.buttons.length = 0
     hitOut.popup = null
     hitOut.driveExit = driveExitRect(W)
-  }
-
-  // --- Diagnostic: FOLLOW fitError=Infinity capture (one-time, 21-frame ring) ---
-  // Captures solver inputs/outputs when FOLLOW returns fitError=Infinity.
-  // Ring buffer: 10 frames before trigger + trigger frame + 10 frames after.
-  // No per-frame console.log; output only when capture completes.
-  const DIAG_RING_SIZE = 21
-  const DIAG_FRAMES_AFTER_TRIGGER = 10
-  let diagRing = []
-  let diagRingIdx = 0
-  let diagTriggered = false
-  let diagFramesAfterTrigger = 0
-  let diagTriggerFrameIdx = -1
-
-  // Diagnostic buildPoseAnchored mirror: returns failure reason instead of null.
-  // Does NOT modify production solver logic.
-  function diagBuildPoseAnchored(yaw, pitch, cameraZ, anchor, anchorScreen, focal, vp, near) {
-    const sy = Math.sin(yaw)
-    const cy = Math.cos(yaw)
-    const sp = Math.sin(pitch)
-    const cp = Math.cos(pitch)
-    const qx = (anchorScreen.x - vp.x) / focal
-    const qy = (vp.y - anchorScreen.y) / focal
-    const dzWorld = anchor.z - cameraZ
-    const a11 = cy - qx * sy * cp
-    const a12 = qx * sp
-    const a21 = sy * sp - qy * sy * cp
-    const a22 = cp + qy * sp
-    const b1 = dzWorld * (sy + qx * cy * cp)
-    const b2 = dzWorld * (qy * cy * cp - cy * sp)
-    const det = a11 * a22 - a12 * a21
-    if (!Number.isFinite(det) || Math.abs(det) < 1e-8) {
-      return { ok: false, reason: 'INVALID_DETERMINANT', det }
-    }
-    const relCameraX = (b1 * a22 - a12 * b2) / det
-    const relCameraY = (a11 * b2 - b1 * a21) / det
-    const cameraX = anchor.x - relCameraX
-    const cameraY = anchor.y - relCameraY
-    const cameraDepthAt = (X, Y, Z) => {
-      const dx = X - cameraX
-      const dy = Y - cameraY
-      const dz = Z - cameraZ
-      return sy * cp * dx - sp * dy + cy * cp * dz
-    }
-    const project = (X, Y, Z) => {
-      const dx = X - cameraX
-      const dy = Y - cameraY
-      const dz = Z - cameraZ
-      const cameraXCoord = cy * dx - sy * dz
-      const cameraYCoord = sy * sp * dx + cp * dy + cy * sp * dz
-      const cameraZCoord = cameraDepthAt(X, Y, Z)
-      const safeDepth = Math.max(cameraZCoord, near)
-      const scale = focal / safeDepth
-      return { x: vp.x + cameraXCoord * scale, y: vp.y - cameraYCoord * scale, s: scale, z: Z, cameraDepth: cameraZCoord }
-    }
-    return { ok: true, reason: null, yaw, pitch, camX: cameraX, camY: cameraY, cameraDepthAt, project }
-  }
-
-  function diagWrapAngle(a) { return Math.atan2(Math.sin(a), Math.cos(a)) }
-
-  function diagEvaluatePose(camera, anchor, front, rearFar, contacts, frame, near) {
-    const pR = camera.project(anchor.x, anchor.y, anchor.z)
-    const pF = camera.project(front.x, front.y, front.z)
-    const pRL = camera.project(rearFar.x, rearFar.y, rearFar.z)
-    if (pR.cameraDepth <= near) return { ok: false, reason: 'R_BEHIND_NEAR', pR, pF, pRL }
-    if (pF.cameraDepth <= near) return { ok: false, reason: 'F_BEHIND_NEAR', pR, pF, pRL }
-    if (pRL.cameraDepth <= near) return { ok: false, reason: 'RL_BEHIND_NEAR', pR, pF, pRL }
-    const vRF = { x: pF.x - pR.x, y: pF.y - pR.y }
-    const vRRL = { x: pRL.x - pR.x, y: pRL.y - pR.y }
-    const lenRF = Math.hypot(vRF.x, vRF.y)
-    const lenRRL = Math.hypot(vRRL.x, vRRL.y)
-    if (!Number.isFinite(lenRF) || !Number.isFinite(lenRRL) || lenRF < 1e-6 || lenRRL < 1e-6) {
-      return { ok: false, reason: 'DEGENERATE_RF', pR, pF, pRL, lenRF, lenRRL }
-    }
-    const sourceAngle = Math.atan2(
-      contacts.F.vBot * contacts.height - contacts.R.vBot * contacts.height,
-      contacts.F.u * contacts.width - contacts.R.u * contacts.width
-    )
-    const projectedAngle = Math.atan2(vRF.y, vRF.x)
-    const rotation = diagWrapAngle(projectedAngle - sourceAngle)
-    const scale = lenRF / Math.hypot(
-      (contacts.F.u - contacts.R.u) * contacts.width,
-      (contacts.F.vBot - contacts.R.vBot) * contacts.height
-    )
-    if (!Number.isFinite(scale) || scale <= 0) {
-      return { ok: false, reason: 'INVALID_SCALE', pR, pF, pRL, scale }
-    }
-    const c = Math.cos(rotation)
-    const s = Math.sin(rotation)
-    const srcRRLx = (contacts.RL.u - contacts.R.u) * contacts.width
-    const srcRRLy = (contacts.RL.vBot - contacts.R.vBot) * contacts.height
-    const farDx = srcRRLx * scale
-    const farDy = srcRRLy * scale
-    const predictedRL = { x: pR.x + farDx * c - farDy * s, y: pR.y + farDx * s + farDy * c }
-    const rlErrorPx = Math.hypot(pRL.x - predictedRL.x, pRL.y - predictedRL.y)
-    const rlErrorRatio = rlErrorPx / Math.max(1, lenRF)
-    const pointVisibility = (p) => {
-      if (!frame) return 1
-      const mx = Math.max(1, frame.width * 0.045)
-      const my = Math.max(1, frame.height * 0.045)
-      const vx = clamp(Math.min(p.x, frame.width - p.x) / mx, 0, 1)
-      const vy = clamp(Math.min(p.y, frame.height - p.y) / my, 0, 1)
-      return vx * vy
-    }
-    const rlVisibility = Math.max(pointVisibility(predictedRL), pointVisibility(pRL))
-    const visibleRlErrorRatio = rlErrorRatio * rlVisibility
-    const screenCarHeading = Math.atan2(pF.y - pR.y, pF.x - pR.x)
-    return {
-      ok: true, reason: null, pR, pF, pRL, rlErrorPx, rlErrorRatio, visibleRlErrorRatio,
-      screenCarHeading, rlVisibility, projectedAngle, sourceAngle, rotation, scale,
-    }
-  }
-
-  function diagRecord(entry) {
-    if (diagTriggered && diagFramesAfterTrigger >= DIAG_FRAMES_AFTER_TRIGGER) return
-    diagRing[diagRingIdx] = entry
-    diagRingIdx = (diagRingIdx + 1) % DIAG_RING_SIZE
-    if (!diagTriggered && entry.fitError === Infinity) {
-      diagTriggered = true
-      diagTriggerFrameIdx = (diagRingIdx - 1 + DIAG_RING_SIZE) % DIAG_RING_SIZE
-      diagFramesAfterTrigger = 0
-    } else if (diagTriggered) {
-      diagFramesAfterTrigger++
-      if (diagFramesAfterTrigger >= DIAG_FRAMES_AFTER_TRIGGER) diagDump()
-    }
-  }
-
-  function diagDump() {
-    parkErr('[DRIVE DIAG] ============ FOLLOW fitError=Infinity SNAPSHOT ============')
-    const startIdx = (diagTriggerFrameIdx - 10 + DIAG_RING_SIZE) % DIAG_RING_SIZE
-    for (let i = 0; i < DIAG_RING_SIZE; i++) {
-      const idx = (startIdx + i) % DIAG_RING_SIZE
-      const e = diagRing[idx]
-      if (!e) continue
-      const m = idx === diagTriggerFrameIdx ? ' >>> TRIGGER <<<' : ''
-      parkErr(`[DRIVE DIAG] frame ${i}${m}: carZ=${e.carZ.toFixed(2)} camZ=${e.camZ.toFixed(2)} cameraWorldZ=${e.cameraWorldZ.toFixed(2)} dzWorld=${e.dzWorld.toFixed(3)} carGap=${e.carGap.toFixed(3)} cameraDolly=${e.cameraDolly.toFixed(3)} fitError=${e.fitError} mode=${e.mode} seedYaw=${e.seedYaw.toFixed(3)} seedPitch=${e.seedPitch.toFixed(3)}`)
-    }
-    const te = diagRing[diagTriggerFrameIdx]
-    if (te) {
-      parkErr('[DRIVE DIAG] ============ TRIGGER FRAME DETAIL ============')
-      parkErr(JSON.stringify(te, null, 2))
-    }
-    parkErr('[DRIVE DIAG] =========================================================')
   }
 
   // Responsive composition: target range is 3:1 .. 1:1.
@@ -3321,60 +3053,9 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const previousShotMode = drawDrive.shotMode || SHOT_MODE_FOLLOW;
     // Capture previous shot mode BEFORE updating, to detect FOLLOW→CINEMATIC entry.
 
-    // --- Diagnostic snapshot: capture solver inputs ---
-      const diagSnapshot = {
-        carZ: motion.carZW,
-    camZ,
-    cameraWorldZ,
-    cameraDolly: motion.cameraDolly,
-    carGap: motion.carGap,
-    dzWorld: motion.carZW - cameraWorldZ,
-    speedMps: motion.speedMps,
-    dtDrive,
-    latCurrent: motionState.latCurrent,
-    latTarget: motionState.latTarget,
-    focal: FOCAL,
-    vp: { x: VP.x, y: VP.y },
-    anchorScreen: { x: anchorScreen.x, y: anchorScreen.y },
-    near: 2.2,
-    seedYaw: Number.isFinite(drawDrive.cameraYaw) ? drawDrive.cameraYaw : -0.12,
-    seedPitch: Number.isFinite(drawDrive.cameraPitch) ? drawDrive.cameraPitch : 0.18,
-    R: { x: cameraRear.x, y: cameraRear.y, z: cameraRear.z },
-    F: { x: cameraFront.x, y: cameraFront.y, z: cameraFront.z },
-    RL: { x: cameraRearFar.x, y: cameraRearFar.y, z: cameraRearFar.z },
-    fitError: null,
-    mode: null,
-    yaw: null,
-    pitch: null,
-    visibleRlErrorRatio: null,
-    acceptedFraction: null,
-    diag: null,
-  }
-
-  // FOLLOW→CINEMATIC entry: capture the PREVIOUS FOLLOW camera yaw/pitch as the
-  // fixed shot baseline BEFORE solving. The seed for this frame's solve is the
-  // previous FOLLOW pose (drawDrive.cameraYaw/Pitch still hold the previous
-  // frame's values here, before the solve below overwrites them), so the baseline
-  // must be that pose — not this frame's cinematic output (computed below), which
-  // would corrupt the baseline. Wrapped relative yaw against the current path.
-  if (isCinematic && previousShotMode === SHOT_MODE_FOLLOW) {
-    const seedYaw = Number.isFinite(drawDrive.cameraYaw) ? drawDrive.cameraYaw : -0.12;
-    const seedPitch = Number.isFinite(drawDrive.cameraPitch) ? drawDrive.cameraPitch : 0.18;
-    const relativeYaw = seedYaw - motion.pathHeadingRad;
-    drawDrive.cinematicBaseRelativeYaw = Math.atan2(
-      Math.sin(relativeYaw),
-      Math.cos(relativeYaw)
-    );
-    drawDrive.cinematicBasePitch = seedPitch;
-  } else if (!isCinematic) {
-    // Not cinematic: drop any stale baseline so the next entry recaptures cleanly.
-    drawDrive.cinematicBaseRelativeYaw = null;
-    drawDrive.cinematicBasePitch = null;
-  }
-
-  // Zoom via effective focal length: R stays anchored (buildPoseAnchored
-  // re-anchors for the new focal) and the camera world position is preserved.
-    const effectiveFocal = FOCAL / (shotIntent.cameraRangeTarget || 1);
+    // --- Zoom via effective focal length: R stays anchored (buildPoseAnchored
+    // re-anchors for the new focal) and the camera world position is preserved.
+    const effectiveFocal = FOCAL / (shotIntent.cameraRangeTarget || 1)
     const cameraPose = solveDriveCameraPose({
       focal: effectiveFocal,
       vp: VP,
@@ -3412,121 +3093,10 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       },
     })
 
-  // --- Diagnostic snapshot: fill outputs, record, detect Infinity ---
-  diagSnapshot.fitError = cameraPose.fitError
-  diagSnapshot.mode = cameraPose.mode
-  diagSnapshot.yaw = cameraPose.yaw
-  diagSnapshot.pitch = cameraPose.pitch
-  diagSnapshot.visibleRlErrorRatio = cameraPose.visibleRlErrorRatio
-  diagSnapshot.acceptedFraction = cameraPose.acceptedFraction
-
-  if (cameraPose.fitError === Infinity && !diagTriggered) {
-    // Run diagnostic evaluatePose on the initial seed to get the specific failure reason.
-    const diagCam = diagBuildPoseAnchored(
-      diagSnapshot.seedYaw, diagSnapshot.seedPitch, diagSnapshot.cameraWorldZ,
-      diagSnapshot.R, diagSnapshot.F, diagSnapshot.RL,
-      diagSnapshot.focal, diagSnapshot.vp, diagSnapshot.near
-    )
-    if (diagCam.ok) {
-      const diagEv = diagEvaluatePose(
-        diagCam, diagSnapshot.R, diagSnapshot.F, diagSnapshot.RL,
-        DRIVE_SPRITE_CONTACTS, { width: W, height: H }, diagSnapshot.near
-      )
-      diagSnapshot.diag = {
-        buildPoseOk: true,
-        evaluateReason: diagEv.ok ? null : diagEv.reason,
-        camX: diagCam.camX,
-        camY: diagCam.camY,
-        depthR: diagEv.ok ? diagEv.pR.cameraDepth : null,
-        depthF: diagEv.ok ? diagEv.pF.cameraDepth : null,
-        depthRL: diagEv.ok ? diagEv.pRL.cameraDepth : null,
-        projR: diagEv.ok ? { x: diagEv.pR.x, y: diagEv.pR.y } : null,
-        projF: diagEv.ok ? { x: diagEv.pF.x, y: diagEv.pF.y } : null,
-        projRL: diagEv.ok ? { x: diagEv.pRL.x, y: diagEv.pRL.y } : null,
-        ...(diagEv.ok ? {} : { reason: diagEv.reason }),
-      }
-    } else {
-      diagSnapshot.diag = {
-        buildPoseOk: false,
-        evaluateReason: diagCam.reason,
-        det: diagCam.det,
-      }
-    }
-    // Also probe yaw and pitch neighbors
-    const yawProbeCam = diagBuildPoseAnchored(
-      diagSnapshot.seedYaw + 1e-4, diagSnapshot.seedPitch, diagSnapshot.cameraWorldZ,
-      diagSnapshot.R, diagSnapshot.F, diagSnapshot.RL,
-      diagSnapshot.focal, diagSnapshot.vp, diagSnapshot.near
-    )
-    const pitchProbeCam = diagBuildPoseAnchored(
-      diagSnapshot.seedYaw, diagSnapshot.seedPitch + 1e-4, diagSnapshot.cameraWorldZ,
-      diagSnapshot.R, diagSnapshot.F, diagSnapshot.RL,
-      diagSnapshot.focal, diagSnapshot.vp, diagSnapshot.near
-    )
-    diagSnapshot.diag.yawProbeOk = yawProbeCam.ok
-    diagSnapshot.diag.pitchProbeOk = pitchProbeCam.ok
-    if (yawProbeCam.ok) {
-      const yp = diagEvaluatePose(yawProbeCam, diagSnapshot.R, diagSnapshot.F, diagSnapshot.RL, DRIVE_SPRITE_CONTACTS, { width: W, height: H }, diagSnapshot.near)
-      diagSnapshot.diag.yawProbeReason = yp.ok ? null : yp.reason
-      diagSnapshot.diag.yawProbeDepthR = yp.ok ? yp.pR.cameraDepth : null
-    }
-    if (pitchProbeCam.ok) {
-      const pp = diagEvaluatePose(pitchProbeCam, diagSnapshot.R, diagSnapshot.F, diagSnapshot.RL, DRIVE_SPRITE_CONTACTS, { width: W, height: H }, diagSnapshot.near)
-      diagSnapshot.diag.pitchProbeReason = pp.ok ? null : pp.reason
-      diagSnapshot.diag.pitchProbeDepthR = pp.ok ? pp.pR.cameraDepth : null
-    }
-  }
-
-  diagRecord(diagSnapshot)
-
-  // --- Diagnostic: log actual director/camera state transitions (throttled) ---
-  const shotSnapshot = [
-    shotIntent.mode,
-    cameraPose.mode,
-    shotIntent.side,
-  ].join(':');
-
-  if (drawDrive.lastShotSnapshot !== shotSnapshot) {
-    drawDrive.lastShotSnapshot = shotSnapshot;
-    parkLog(
-      `[SHOT] z=${motion.carZW.toFixed(2)}` +
-      ` director=${shotIntent.mode}` +
-      ` phase=${shotIntent.phase.toFixed(2)}` +
-      ` side=${shotIntent.side}` +
-      ` targetYaw=${(shotIntent.sideLookYaw * 180 / Math.PI).toFixed(1)}°` +
-      ` camera=${cameraPose.mode}` +
-      ` actualYaw=${(cameraPose.yaw * 180 / Math.PI).toFixed(1)}°` +
-      ` accepted=${cameraPose.acceptedFraction?.toFixed(3)}` +
-      ` fit=${cameraPose.fitError}` +
-      ` baseRl=${cameraPose.baselineRlErrorRatio != null ? cameraPose.baselineRlErrorRatio.toFixed(4) : '-'}` +
-      ` allowRl=${cameraPose.allowedRlErrorRatio != null ? cameraPose.allowedRlErrorRatio.toFixed(4) : '-'}` +
-      ` env=${cameraPose.withinCinematicEnvelope ?? '-'}` +
-      ` fb=${cameraPose.fallbackReason || '-'}` +
-      ` rlb=${cameraPose.rateLimitBlocked ? 'B' : '-'}` +
-      ` rle=${cameraPose.rateLimitEmergency ? 'E' : '-'}` +
-      ` ay=${((cameraPose.appliedYawStep ?? 0) * 180 / Math.PI).toFixed(1)}°` +
-      ` ap=${((cameraPose.appliedPitchStep ?? 0) * 180 / Math.PI).toFixed(1)}°`
-    );
-  }
-
-  // --- Diagnostic: mark the second-scene control point ---
-  if (motion.carZW >= 220 && !drawDrive.shot220Logged) {
-    drawDrive.shot220Logged = true;
-    parkLog(
-      `[SHOT PROBE 220] z=${motion.carZW.toFixed(2)}` +
-      ` director=${shotIntent.mode}` +
-      ` camera=${cameraPose.mode}`
-    );
-  }
-
-  drawDrive.cameraYaw = cameraPose.yaw
-  drawDrive.cameraPitch = cameraPose.pitch
-  drawDrive.cameraFitError = cameraPose.fitError
-  drawDrive.cameraRlError = cameraPose.rlErrorRatio
-  drawDrive.cameraAcceptedFraction = cameraPose.acceptedFraction
-  drawDrive.cameraMode = cameraPose.mode
-
-  
+    drawDrive.cameraYaw = cameraPose.yaw
+    drawDrive.cameraPitch = cameraPose.pitch
+    drawDrive.cameraFitError = cameraPose.fitError
+    drawDrive.cameraMode = cameraPose.mode
 
   drawDrive.shotMode = shotIntent.mode
   drawDrive.shotPhase = shotIntent.phase
@@ -4361,121 +3931,9 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     gRearFarPx, gRearFarPy, cameraYaw, cameraPitch, cameraFitError
   )
 
-  // --- Debug overlay: anchor points + force arrows (toggle with D key) ---
-  const debug = (() => { try { return localStorage.getItem('ap_drive_debug') === '1' } catch (e) { return false } })()
-  if (debug) {
-    const drawDot = (x, y, col, r = 5, label) => {
-      ctx.fillStyle = col
-      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill()
-      if (label) { ctx.fillStyle = '#fff'; ctx.font = '12px monospace'; ctx.fillText(label, x + r + 2, y + 4) }
-    }
-    // Road edges (vertical screen lines)
-    ctx.strokeStyle = '#00ffff'; ctx.lineWidth = 1; ctx.setLineDash([6, 4])
-    ctx.beginPath(); ctx.moveTo(roadRightEdgeX, carBaseY - carH); ctx.lineTo(roadRightEdgeX, carBaseY + carH * 0.6); ctx.stroke()
-    ctx.setLineDash([])
-    // Car center reference (the tire pivots are drawn by drawDriveCar through
-    // the actual sprite transform — not here — so they stay in sync).
-    // clean carCx (before edge seek adjustment) - screen center of car on road
-    drawDot(carCx, carBaseY, '#ffff00', 5, 'carCx (raw)')
-    // adjusted position after rear*1.0 + front*0.6 edge seek + 12
-    drawDot(carCxAdj, carBaseY, '#ffffff', 6, 'carCxAdj')
-    // Delta text top-left
-    ctx.fillStyle = '#fff'; ctx.font = '12px monospace'
-    ctx.fillText(`carZ=${carZ.toFixed(1)} camY=${camY.toFixed(2)}`, 10, 24)
-    ctx.fillText(`rearEdgeSeek=${rearEdgeSeek.toFixed(1)} frontEdgeSeek=${frontEdgeSeek.toFixed(1)}`, 10, 40)
-    ctx.fillText(`lat=${carLatOff.toFixed(2)} target=${drawDrive.latTarget.toFixed(2)} carW=${carW.toFixed(0)}`, 10, 56)
-    const renderStats = drawDriveCar.lastRenderStats
-    const renderRot = renderStats && Number.isFinite(renderStats.rotationRad)
-      ? `${(renderStats.rotationRad * 57.2958).toFixed(2)}°`
-      : '--'
-    const renderWidth = renderStats && Number.isFinite(renderStats.drawW)
-      ? renderStats.drawW.toFixed(0)
-      : '--'
-    const renderRlErr = renderStats && Number.isFinite(renderStats.rlError)
-      ? renderStats.rlError.toFixed(1)
-      : '--'
-    const renderRlDx = renderStats && Number.isFinite(renderStats.rlErrorX)
-      ? renderStats.rlErrorX.toFixed(1)
-      : '--'
-    const renderRlDy = renderStats && Number.isFinite(renderStats.rlErrorY)
-      ? renderStats.rlErrorY.toFixed(1)
-      : '--'
-    ctx.fillText(
-      `grade=${(roadGradeAngle * 57.2958).toFixed(2)}° pose=${renderRot} drawW=${renderWidth}px`,
-      10, 72
-    )
-    ctx.fillText(
-      `RL rigid dx=${renderRlDx} dy=${renderRlDy} err=${renderRlErr}px fit=${renderStats?.transformMode ?? '--'}`,
-      10, 104
-    )
-    ctx.fillText(`camY=${camY.toFixed(2)} clearance=${(camY - roadYAt(carZ - 6)).toFixed(2)}`, 10, 88)
-    ctx.fillText(`visual cache: cars=${carSpriteCache.size} shades=${carShadeCache.size} avatars=${avatarCache.size} gates=${gateTints.size}`, 10, 136)
-    ctx.fillText(
-      `yaw=${(cameraYaw * 57.2958).toFixed(2)}° pitch=${(cameraPitch * 57.2958).toFixed(2)}° camFit=${cameraFitError.toExponential(2)}`,
-      10,
-      120
-    )
-    ctx.fillText(
-      `RL ${(cameraPose.rlErrorRatio * 100).toFixed(1)}% / ${(cameraPose.allowedRlErrorRatio * 100).toFixed(1)}% envelope ${(cameraPose.acceptedFraction * 100).toFixed(0)}%`,
-      10,
-      152
-    )
-    // --- Motion + camera telemetry (new architecture) ---
-    const focusOk = drawDrive.cameraFocused !== false
-    const keyChars =
-      (driveKeys.left ? 'L' : '-') +
-      (driveKeys.right ? 'R' : '-') +
-      (driveKeys.accel ? 'G' : '-') +
-      (driveKeys.brake ? 'B' : '-')
-
-    const relYawDeg = (drawDrive.cameraRelativeYaw || 0) * 180 / Math.PI
-    const sideLookDeg = (shotIntent?.sideLookYawTarget || 0) * 180 / Math.PI
-
-    ctx.fillText(
-      `keys=${keyChars} speedN=${drawDrive.speedN ? drawDrive.speedN.toFixed(2) : '--'} dolly=${(drawDrive.cameraDolly || 0).toFixed(2)} lat=${drawDrive.latCurrent ? drawDrive.latCurrent.toFixed(2) : '--'}/${drawDrive.latTarget ? drawDrive.latTarget.toFixed(2) : '--'}`,
-      10,
-      168
-    )
-
-    ctx.fillText(
-      `MOTION: speedMps=${(motion.speedMps || 0).toFixed(1)} lonAcc=${(motion.longitudinalAccelMps2 || 0).toFixed(1)} latAcc=${(motion.lateralAccelMps2 || 0).toFixed(1)} vertAcc=${(motion.verticalAccelMps2 || 0).toFixed(1)} yawRate=${(motion.yawRateRadS || 0).toFixed(2)}`,
-      10,
-      184
-    )
-    ctx.fillText(
-      `MOTION: roadCurv=${(motion.roadCurvatureInvM || 0).toFixed(3)} roadGrade=${(motion.roadGradeRad * 57.2958).toFixed(1)}° previewHdg=${(motion.previewHeadingDelta * 57.2958).toFixed(1)}° previewCurv=${(motion.previewCurvatureInvM || 0).toFixed(3)}`,
-      10,
-      200
-    )
-    ctx.fillText(
-      `CAMERA: mode=${drawDrive.cameraMode} shot=${drawDrive.shotMode || 'FOLLOW'} phase=${drawDrive.shotPhase || '---'} side=${drawDrive.shotSide || '---'}`,
-      10,
-      216
-    )
-    ctx.fillText(
-      `CAMERA: targetRelYaw=${sideLookDeg.toFixed(0)}° actualRelYaw=${relYawDeg.toFixed(0)}° camRange=${(shotIntent?.cameraRangeTarget || 0).toFixed(2)} accFrac=${(cameraPose.acceptedFraction || 0).toFixed(2)}`,
-      10,
-      232
-    )
-    ctx.fillText(
-      `PROJ: screenHeading=${(screenCarHeadingDeg || 0).toFixed(0)}° RLerr=${(cameraPose.rlErrorRatio || 0).toFixed(3)} RLvis=${(cameraPose.rlVisible ? 'VIS' : cameraPose.rlOccluded ? 'OCC' : 'OFF')} fitErr=${cameraFitError.toExponential(2)}`,
-      10,
-      248
-    )
-    if (!focusOk) {
-      ctx.fillStyle = '#ffff00'
-      ctx.fillText('CLICK SCENE TO CONTROL', 10, 264)
-      ctx.fillStyle = '#ffffff'
-      ctx.fillText('← → STEER · ↑ ACCELERATE · ↓ BRAKE', 10, 280)
-    } else {
-      ctx.fillStyle = '#00ff00'
-      ctx.fillText('SCENE FOCUSED ← → STEER · ↑ ACCELERATE · ↓ BRAKE', 10, 264)
-      ctx.fillStyle = '#ffffff'
-    }
-    const centerP = project(roadXAt(carZ), roadYAt(carZ), carZ)
-    drawDot(centerP.x, centerP.y, '#ffffff', 4, 'ROAD CENTER')
-  }
-  for (const t of tufts) if (t.afterCar) t.draw(true, tuftCarGuard)
+  // (Debug overlay removed: ap_drive_debug/localStorage-gated graphics and
+  //  lastRenderStats telemetry were dead production code — no debug rendering
+  //  path remains in drawDrive.)
   // Road objects that passed the camera — draw after the car so they occlude correctly
   for (const obj of roadObjs) {
     if (!obj.afterCar) continue
@@ -4666,9 +4124,18 @@ function ParkingPane() {
     if (typeof window === 'undefined') return undefined
     window.addEventListener('keydown', driveKeyDown, true)
     window.addEventListener('keyup', driveKeyUp, true)
+    // Drop stuck key state on window/pane hide: a held key that never fires
+    // keyup would otherwise keep driving after focus loss. Registered and
+    // removed together with the key handlers (no module-level listeners).
+    const onBlur = () => clearDriveKeys()
+    const onVisibility = () => { if (document.hidden) clearDriveKeys() }
+    window.addEventListener('blur', onBlur)
+    document.addEventListener('visibilitychange', onVisibility)
     return () => {
       window.removeEventListener('keydown', driveKeyDown, true)
       window.removeEventListener('keyup', driveKeyUp, true)
+      window.removeEventListener('blur', onBlur)
+      document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [driveKeyDown, driveKeyUp])
 
@@ -4690,6 +4157,44 @@ function ParkingPane() {
   // React state only reconciles slots on the 15s poll cadence).
   const gwRef = useRef(null)
   const pendingRef = useRef(new Set())
+  const aliveRef = useRef(true)
+  const timersRef = useRef(new Set()) // delayed timers: retry backoff, post-toggle refresh
+  const sleeperResolversRef = useRef(new Set()) // sleeps aborted on unmount
+  // Delayed timers must not outlive the pane: `later` schedules a refresh
+  // that cleanup cancels, `sleep` resolves immediately so an in-flight
+  // refreshStatus/runToggle cannot continue after unmount.
+  const later = (fn, ms) => {
+    const id = setTimeout(() => { timersRef.current.delete(id); fn() }, ms)
+    timersRef.current.add(id)
+    return id
+  }
+  const sleep = (ms) => new Promise((resolve) => {
+    if (!aliveRef.current) { resolve(); return }
+    const id = setTimeout(() => {
+      timersRef.current.delete(id)
+      sleeperResolversRef.current.delete(resolve)
+      resolve()
+    }, ms)
+    timersRef.current.add(id)
+    sleeperResolversRef.current.add(resolve)
+  })
+  // Single lifecycle cleanup for deferred work: cancel every pending
+  // timer/retry, drop the toggle queue, settle animation waiters and stop
+  // the queue worker so nothing calls setState/notify on an unmounted pane.
+  useEffect(() => {
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
+      for (const id of timersRef.current) clearTimeout(id)
+      timersRef.current.clear()
+      for (const resolve of sleeperResolversRef.current) resolve()
+      sleeperResolversRef.current.clear()
+      toggleQueueRef.current = []
+      queueWorkerRef.current = false
+      for (const [, resolve] of animWaitersRef.current) resolve()
+      animWaitersRef.current.clear()
+    }
+  }, [])
   // Toggle queue: FIFO of profile ids awaiting park/wake. ONE worker
   // processes items sequentially (REST call -> drive animation ->
   // finalize) so clicks are never dropped mid-flight and bulk parks
@@ -4708,10 +4213,12 @@ function ParkingPane() {
     let st = null
     const path = freshAppAvatars ? '/status?freshAppAvatars=1' : '/status'
     for (let attempt = 0; attempt < 3; attempt++) {
+      if (!aliveRef.current) return null
       st = await park_rest(path)
       if (st && st.profiles) break
-      await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)))
+      await sleep(1200 * (attempt + 1))
     }
+    if (!aliveRef.current) return null
     if (!st || !st.profiles) {
       // Keep the LAST GOOD payload but mark it stale — the chip shows
       // "≈" so the operator knows this figure is aging, never silently
@@ -4779,6 +4286,7 @@ function ParkingPane() {
     // and this pane legitimately acts on OTHER profiles. Our route's
     // parameter is a parking target, not a scope selector.
     const res = leaving ? await park_rest('/park', { target: id }) : await park_rest('/wake', { target: id })
+    if (!aliveRef.current) return
     if (!res || !res.ok) {
       const why = (res && (res.error || res.refused)) || 'backend unreachable'
       host.notify({ kind: 'warning', message: `parking: ${leaving ? 'park' : 'wake'} ${id} failed — ${why}` })
@@ -4792,17 +4300,19 @@ function ParkingPane() {
     // Settle when the rAF loop's finalize lands this car. The safety
     // timeout covers a paused rAF (hidden pane): the queue must never
     // stall forever — a stale anim entry finalizes on the next frame.
-    await Promise.race([landed, new Promise((r) => setTimeout(r, dur + 2500))])
+    await Promise.race([landed, sleep(dur + 2500)])
     animWaitersRef.current.delete(id)
+    if (!aliveRef.current) return
     // re-sync slot truth from the backend right after the animation lands
-    setTimeout(refreshStatus, 500)
+    later(refreshStatus, 500)
   }
 
   const pumpQueue = async () => {
+    if (!aliveRef.current) return
     if (queueWorkerRef.current) return
     queueWorkerRef.current = true
     try {
-      while (toggleQueueRef.current.length) {
+      while (aliveRef.current && toggleQueueRef.current.length) {
         const id = toggleQueueRef.current.shift()
         try {
           await runToggle(id)
@@ -4817,6 +4327,7 @@ function ParkingPane() {
   }
 
   const startToggle = (id) => {
+    if (!aliveRef.current) return
     const slot = slotsRef.current.find((s) => s.id === id)
     if (!slot || slot.placeholder) return
     if (gwDown || slot.health === 'down') {
@@ -4920,15 +4431,13 @@ function ParkingPane() {
   }
 
   const handleClick = (x, y) => {
-    parkLog('CLICK x=', x, 'y=', y)
-    try {
-    const hits = hitRef.current
-    if (!hits) { parkLog('CLICK: no hits') ; return }
+      try {
+      const hits = hitRef.current
+      if (!hits) return
     const inRect = (r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h
     // drive mode: the only live chrome is the exit arrow (top-right)
     if (driveRef.current.active) {
-      parkLog('CLICK: drive mode active')
-      if (hits.driveExit && inRect(hits.driveExit)) {
+          if (hits.driveExit && inRect(hits.driveExit)) {
       haptic('tap')
       driveRef.current.active = false
       drawDrive.cameraFocused = false
@@ -4938,8 +4447,7 @@ function ParkingPane() {
     }
     // popup open: panel clicks act (or swallow), outside click closes it
     if (popupRef.current) {
-      parkLog('CLICK: popup open')
-      const popup = popupRef.current
+          const popup = popupRef.current
       const insidePopup = hits.popup && inRect(hits.popup)
 
       popupRef.current = null
@@ -4977,102 +4485,86 @@ function ParkingPane() {
       }
     }
     let buttonHit = false
-    for (const b of hits.buttons) {
-      if (inRect(b.rect)) {
-        buttonHit = true
-        parkLog('CLICK: button id=', b.id, 'rect=', JSON.stringify(b.rect))
-        haptic('tap')
-        if (b.id === 'drivePalette') {
-          setDrivePalette((prev) => (prev === 'gold' ? 'profile' : 'gold'))
-          host.notify({
-            kind: 'info',
-            message: driveRef.current.palette === 'gold' ? 'parking: drive palette = profile paint' : 'parking: drive palette = art-deco gold',
-          })
-        } else if (b.id === 'drive') {
-          parkLog('CLICK: drive -> active=true')
-          clearDriveKeys()
-          drawDrive.latTarget = 3.55
-          drawDrive.latCurrent = 3.55
-          drawDrive.lastTs = performance.now()
-          drawDrive.speedPhase = 0
-          drawDrive.speedN = 1.15
-          drawDrive.cameraDolly = 0
-          drawDrive.cameraIntentYaw = 0
-          drawDrive.cameraIntentPitch = 0
-          drawDrive.cameraErrorLimit = 0.035
-          drawDrive.cameraYaw = -0.12
-          drawDrive.cameraPitch = 0.18
-          drawDrive.cinematicBaseRelativeYaw = null
-          if (drawDrive.shotState) resetShotDirector(drawDrive.shotState)
-          drawDrive.cinematicBasePitch = null
-          drawDrive.shotMode = SHOT_MODE_FOLLOW
-          drawDrive.lastShotSnapshot = null
-          drawDrive.shot220Logged = false
-          drawDrive.cameraFitError = NaN
-          drawDrive.cameraFocused = false
-          driveRef.current.active = true
-          driveRef.current.enteredAt = performance.now()
-          popupRef.current = null
-          // Give the scene focus so keyboard commands reach the drive controls.
-          const cv = canvasRef.current
-          if (cv) { cv.focus({ preventScroll: true }); drawDrive.cameraFocused = true }
-        } else if (b.id === 'zoo') {
-          parkLog('CLICK: zoo -> toggleZoo() ENTER')
-          try {
-            const z = crittersRef.current
-            const was = z.on
-            z.on = !z.on
-            if (!z.on) z.active = null
-            else z.spawnIn = 0.5
-            try { ctx_storage_set_key(ZOO_STORAGE_KEY, z.on) } catch (e) { parkErr('zoo storage set threw:', e && e.stack ? e.stack : String(e)) }
-            parkLog('ZOO toggle was=', was, 'now=', z.on)
-            host.notify({ kind: 'info', message: `parking: zoo ${z.on ? 'on — critters strolling' : 'off — lot cleared'}` })
-          } catch (e) { parkErr('toggleZoo THREW:', e && e.stack ? e.stack : String(e)) }
-          parkLog('CLICK: zoo -> toggleZoo() EXIT zoo.on=', crittersRef.current && crittersRef.current.on)
-        } else if (b.id === 'fx') {
-          parkLog('CLICK: fx -> toggleEffects() ENTER')
-          try {
-            const was = effectsRef.current.on
-            effectsRef.current.on = !effectsRef.current.on
-            try { ctx_storage_set_key(EFFECTS_STORAGE_KEY, effectsRef.current.on) } catch (e) { parkErr('fx storage set threw:', e && e.stack ? e.stack : String(e)) }
-            parkLog('FX toggle was=', was, 'now=', effectsRef.current.on)
-            host.notify({ kind: 'info', message: `parking: effects ${effectsRef.current.on ? 'on' : 'off'}` })
-          } catch (e) { parkErr('toggleEffects THREW:', e && e.stack ? e.stack : String(e)) }
-          parkLog('CLICK: fx -> toggleEffects() EXIT effects.on=', effectsRef.current && effectsRef.current.on)
-        } else if (b.id === 'reload') {
-          parkLog('CLICK: reload visual caches (avatars/sprites/tints re-read, render loop untouched) + re-resolve app avatars from the app DB')
-          try {
-            invalidateVisualCaches()
-            refreshStatus(true)
-            host.notify({ kind: 'info', message: 'parking: visual caches + app avatar sources reloaded — icons re-read from disk, render kept' })
-          } catch (e) { parkErr('reload visual caches THREW:', e && e.stack ? e.stack : String(e)) }
-        } else if (b.id === 'parkIdle') {
-          parkLog('CLICK: parkIdle')
-          parkIdle()
-        } else if (b.id === 'addCur') {
-          parkLog('CLICK: addCur')
-          addCurrent()
-        } else if (b.id === 'compact') {
-          parkLog('CLICK: compact -> toggle compact mode')
-          compactRef.current.on = !compactRef.current.on
-          try {
-            ctx_storage_set_key(COMPACT_STORAGE_KEY, compactRef.current.on)
-          } catch (e) {
-            parkErr('compact storage failed:', e)
+        for (const b of hits.buttons) {
+          if (inRect(b.rect)) {
+            buttonHit = true
+            haptic('tap')
+            if (b.id === 'drivePalette') {
+              setDrivePalette((prev) => (prev === 'gold' ? 'profile' : 'gold'))
+              host.notify({
+                kind: 'info',
+                message: driveRef.current.palette === 'gold' ? 'parking: drive palette = profile paint' : 'parking: drive palette = art-deco gold',
+              })
+            } else if (b.id === 'drive') {
+              clearDriveKeys()
+              drawDrive.latTarget = 3.55
+              drawDrive.latCurrent = 3.55
+              drawDrive.lastTs = performance.now()
+              drawDrive.speedPhase = 0
+              drawDrive.speedN = 1.15
+              drawDrive.cameraDolly = 0
+              drawDrive.cameraIntentYaw = 0
+              drawDrive.cameraIntentPitch = 0
+              drawDrive.cameraErrorLimit = 0.035
+              drawDrive.cameraYaw = -0.12
+              drawDrive.cameraPitch = 0.18
+              drawDrive.cinematicBaseRelativeYaw = null
+              if (drawDrive.shotState) resetShotDirector(drawDrive.shotState)
+              drawDrive.cinematicBasePitch = null
+              drawDrive.shotMode = SHOT_MODE_FOLLOW
+              drawDrive.cameraFocused = false
+              driveRef.current.active = true
+              driveRef.current.enteredAt = performance.now()
+              popupRef.current = null
+              // Give the scene focus so keyboard commands reach the drive controls.
+              const cv = canvasRef.current
+              if (cv) { cv.focus({ preventScroll: true }); drawDrive.cameraFocused = true }
+            } else if (b.id === 'zoo') {
+              try {
+                const z = crittersRef.current
+                const was = z.on
+                z.on = !z.on
+                if (!z.on) z.active = null
+                else z.spawnIn = 0.5
+                try { ctx_storage_set_key(ZOO_STORAGE_KEY, z.on) } catch (e) { parkErr('zoo storage set threw:', e && e.stack ? e.stack : String(e)) }
+                host.notify({ kind: 'info', message: `parking: zoo ${z.on ? 'on — critters strolling' : 'off — lot cleared'}` })
+              } catch (e) { parkErr('toggleZoo THREW:', e && e.stack ? e.stack : String(e)) }
+            } else if (b.id === 'fx') {
+              try {
+                const was = effectsRef.current.on
+                effectsRef.current.on = !effectsRef.current.on
+                try { ctx_storage_set_key(EFFECTS_STORAGE_KEY, effectsRef.current.on) } catch (e) { parkErr('fx storage set threw:', e && e.stack ? e.stack : String(e)) }
+                host.notify({ kind: 'info', message: `parking: effects ${effectsRef.current.on ? 'on' : 'off'}` })
+              } catch (e) { parkErr('toggleEffects THREW:', e && e.stack ? e.stack : String(e)) }
+            } else if (b.id === 'reload') {
+              try {
+                invalidateVisualCaches()
+                refreshStatus(true)
+                host.notify({ kind: 'info', message: 'parking: visual caches + app avatar sources reloaded — icons re-read from disk, render kept' })
+              } catch (e) { parkErr('reload visual caches THREW:', e && e.stack ? e.stack : String(e)) }
+            } else if (b.id === 'parkIdle') {
+              parkIdle()
+            } else if (b.id === 'addCur') {
+              addCurrent()
+            } else if (b.id === 'compact') {
+              compactRef.current.on = !compactRef.current.on
+              try {
+                ctx_storage_set_key(COMPACT_STORAGE_KEY, compactRef.current.on)
+              } catch (e) {
+                parkErr('compact storage failed:', e)
+              }
+              if (compactRef.current.on) {
+                popupRef.current = null
+              }
+              host.notify({ kind: 'info', message: `parking: compact mode ${compactRef.current.on ? 'on (lot hidden)' : 'off (full lot)'}` })
+            }
+            return
           }
-          if (compactRef.current.on) {
-            popupRef.current = null
-          }
-          host.notify({ kind: 'info', message: `parking: compact mode ${compactRef.current.on ? 'on (lot hidden)' : 'off (full lot)'}` })
         }
-        return
+        } catch (e) {
+          parkErr('CLICK THREW:', e && e.stack ? e.stack : String(e))
+        }
       }
-    }
-    if (!buttonHit) parkLog('CLICK: no button/car/col/popup hit at', x, y, '| buttons=', hits.buttons.map((b) => b.id + '@' + b.rect.x + ',' + b.rect.y + '+' + b.rect.w + 'x' + b.rect.h).join(' '))
-    } catch (e) {
-      parkErr('CLICK THREW:', e && e.stack ? e.stack : String(e))
-    }
-  }
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -5217,22 +4709,18 @@ function ParkingPane() {
     }
 
     const toggleZoo = () => {
-      const z = crittersRef.current
-      const was = z.on
-      z.on = !z.on
+          const z = crittersRef.current
+          z.on = !z.on
       if (!z.on) z.active = null
       else z.spawnIn = 0.5
       try { ctx_storage_set_key(ZOO_STORAGE_KEY, z.on) } catch (e) { parkErr('zoo storage set threw:', e && e.stack ? e.stack : String(e)) }
-      parkLog('ZOO toggle was=', was, 'now=', z.on)
-      host.notify({ kind: 'info', message: `parking: zoo ${z.on ? 'on — critters strolling' : 'off — lot cleared'}` })
+            host.notify({ kind: 'info', message: `parking: zoo ${z.on ? 'on — critters strolling' : 'off — lot cleared'}` })
     }
 
     const toggleEffects = () => {
-      const was = effectsRef.current.on
-      effectsRef.current.on = !effectsRef.current.on
+          effectsRef.current.on = !effectsRef.current.on
       try { ctx_storage_set_key(EFFECTS_STORAGE_KEY, effectsRef.current.on) } catch (e) { parkErr('fx storage set threw:', e && e.stack ? e.stack : String(e)) }
-      parkLog('FX toggle was=', was, 'now=', effectsRef.current.on)
-      host.notify({ kind: 'info', message: `parking: effects ${effectsRef.current.on ? 'on' : 'off'}` })
+            host.notify({ kind: 'info', message: `parking: effects ${effectsRef.current.on ? 'on' : 'off'}` })
     }
 
     const updateCritters = (dt) => {
@@ -5354,11 +4842,10 @@ function ParkingPane() {
       // native title tooltip is managed per-frame in the rAF loop
       // (shown over empty space only — see LOT_TITLE there)
       onClick: (e) => {
-        const ox = e.nativeEvent.offsetX
-        const oy = e.nativeEvent.offsetY
-        parkLog('JSX onClick ox=', ox, 'oy=', oy)
-        handleClick(ox, oy)
-      },
+              const ox = e.nativeEvent.offsetX
+              const oy = e.nativeEvent.offsetY
+              handleClick(ox, oy)
+            },
       onPointerDown: (e) => {
         const cv = canvasRef.current
         if (cv) { cv.focus({ preventScroll: true }); drawDrive.cameraFocused = true }
