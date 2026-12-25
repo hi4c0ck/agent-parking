@@ -22,6 +22,35 @@ test('computeRigidTransform returns valid result', () => {
   assert.ok(Number.isFinite(result.drawH));
 });
 
+test('rigid transform accepts a left-pointing projected axle without changing body scale', () => {
+  const srcR = { x: 0.595 * 512, y: 0.915 * 288 };
+  const srcF = { x: 0.855 * 512, y: 0.530 * 288 };
+  const srcRL = { x: 0.135 * 512, y: 0.855 * 288 };
+
+  const rightFacing = computeRigidTransform(srcR, srcF, srcRL, 220, 180, 280, 170, 190, 512, 288);
+  const leftFacing = computeRigidTransform(srcR, srcF, srcRL, 220, 180, 160, 190, 190, 512, 288);
+
+  assert.equal(rightFacing.validAxis, true);
+  assert.equal(leftFacing.validAxis, true);
+  assert.equal(leftFacing.px, 220);
+  assert.equal(leftFacing.py, 180);
+  assert.equal(leftFacing.spriteScale, rightFacing.spriteScale);
+  assert.equal(leftFacing.drawW, rightFacing.drawW);
+  assert.equal(leftFacing.drawH, rightFacing.drawH);
+  assert.ok(Math.abs(Math.abs(leftFacing.rot - rightFacing.rot) - Math.PI) < 0.15);
+});
+
+test('degenerate projected axle keeps the rear pivot and intended body scale', () => {
+  const result = computeRigidTransform(
+    { x: 300, y: 260 }, { x: 430, y: 150 }, {},
+    120, 210, 120, 210, 180, 512, 288
+  );
+  assert.equal(result.validAxis, false);
+  assert.equal(result.px, 120);
+  assert.equal(result.py, 210);
+  assert.equal(result.spriteScale, 180 / 512);
+});
+
 test('mapContact returns finite coordinates', () => {
   const srcR = { x: 0.595 * 512, y: 0.915 * 288 };
   const result = mapContact({ x: srcR.x + 10, y: srcR.y + 5 }, srcR, 1.0, 0.1, 100, 200);

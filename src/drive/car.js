@@ -9,34 +9,49 @@ export const DRIVE_SPRITE_CONTACTS = {
 };
 
 /**
- * Compute rigid transform parameters for the car sprite.
- * Returns { spriteScale, rot, px, py, drawW, drawH } or null if degenerate.
+ * Stable rigid transform for the fixed 3/4-view sprite.
+ *
+ * Body scale is derived from the intended screen width, not the projected
+ * R-F wheelbase. A camera yaw shortens the projected axle but must not shrink
+ * the body. The signed projected axle determines orientation; negative X is
+ * valid. R remains the pivot, including the degenerate-axis fallback.
  */
-export function computeRigidTransform(srcR, srcF, srcRL, gRearPx, gRear, gFrontPx, gFront, carW, sprWidth, sprHeight) {
+export function computeRigidTransform(srcR, srcF, _srcRL, gRearPx, gRear, gFrontPx, gFront, carW, sprWidth, sprHeight) {
   const srcDx = srcF.x - srcR.x;
   const srcDy = srcF.y - srcR.y;
   const srcLen = Math.hypot(srcDx, srcDy);
 
   const dstDx = gFrontPx - gRearPx;
   const dstDy = gFront - gRear;
-  const dstLen = Math.hypot(dstDx, dstDy);
+  const dstLen = Number.isFinite(dstDx) && Number.isFinite(dstDy)
+    ? Math.hypot(dstDx, dstDy)
+    : 0;
 
-  const validAxis =
-    Number.isFinite(dstDx) && Number.isFinite(dstDy) &&
-    dstDx > 1 && dstLen > 1 && srcLen > 1;
-
-  const spriteScale = validAxis ? dstLen / srcLen : carW / sprWidth;
+  const validSource = Number.isFinite(srcLen) && srcLen > 1;
+  const validAxis = validSource && Number.isFinite(dstLen) && dstLen > 1;
+  const safeWidth = Number.isFinite(carW) && carW > 0 ? carW : sprWidth;
+  const spriteScale = safeWidth / Math.max(1, sprWidth);
   const drawW = sprWidth * spriteScale;
   const drawH = sprHeight * spriteScale;
 
-  const sourceAngle = Math.atan2(srcDy, srcDx);
+  const sourceAngle = validSource ? Math.atan2(srcDy, srcDx) : 0;
   const targetAngle = validAxis ? Math.atan2(dstDy, dstDx) : sourceAngle;
-  const rot = Math.atan2(Math.sin(targetAngle - sourceAngle), Math.cos(targetAngle - sourceAngle));
+  const rot = Math.atan2(
+    Math.sin(targetAngle - sourceAngle),
+    Math.cos(targetAngle - sourceAngle)
+  );
 
-  const px = validAxis ? gRearPx : 0;
-  const py = gRear;
-
-  return { spriteScale, rot, px, py, drawW, drawH, validAxis, srcLen, dstLen };
+  return {
+    spriteScale,
+    rot,
+    px: Number.isFinite(gRearPx) ? gRearPx : 0,
+    py: Number.isFinite(gRear) ? gRear : 0,
+    drawW,
+    drawH,
+    validAxis,
+    srcLen,
+    dstLen,
+  };
 }
 
 export function mapContact(pt, srcR, spriteScale, rot, px, py) {

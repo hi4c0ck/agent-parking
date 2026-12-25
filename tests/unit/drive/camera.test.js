@@ -897,20 +897,20 @@ test('TASK4B: CINEMATIC rate limit — invalid clamped/hold flags emergency (not
   assertDepthsNearPlane(em, buildRealDriveFrame(m, {}), 'CINEMATIC emergency');
 });
 
-test('TASK4C: drive lifecycle — resetShotDirector clears a mid-SWEEP state so re-entry does not resume it', () => {
+test('TASK4C: drive lifecycle — resetShotDirector clears a mid-maneuver state so re-entry does not resume it', () => {
   const state = {
-    mode: SHOT_MODE_SWEEP, phase: 3, side: 1, sideLookYawTarget: 0.6,
-    shotProgress: 0.7, cameraRangeTarget: 1.4, compositionTarget: 1,
-    lastTriggerZ: 250, activeWindow: { start: 200, end: 400 }, stateEnterZ: 240,
+    mode: SHOT_MODE_SWEEP, phase: 0.8, side: 1, sideLookYaw: 0.2,
+    sideLookYawTarget: 0.6, shotProgress: 0.7, cameraRangeTarget: 1.4,
+    pitchOffset: 0.03, compositionTarget: 1,
   };
   resetShotDirector(state);
   assert.equal(state.mode, SHOT_MODE_FOLLOW, 'must reset to FOLLOW (not resume SWEEP)');
-  assert.equal(state.activeWindow, null, 'stale active window must be cleared');
+  assert.equal(state.sideLookYaw, 0);
   assert.equal(state.sideLookYawTarget, 0);
   assert.equal(state.shotProgress, 0);
   assert.equal(state.cameraRangeTarget, 1);
-  assert.equal(state.lastTriggerZ, -Infinity);
-  assert.equal(state.stateEnterZ, 0);
+  assert.equal(state.pitchOffset, 0);
+  assert.equal(state.compositionTarget, 0);
 });
 
 test('TASK4D: CINEMATIC baseline is fixed (not accumulated with side-look)', () => {

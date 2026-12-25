@@ -61,19 +61,15 @@ import {
 import {
   solveDriveCameraPose,
   CAMERA_MODE_FOLLOW,
-  CAMERA_MODE_CINEMATIC,
 } from './src/drive/camera.js'
 import {
   updateShotDirector,
   createShotDirectorState,
   resetShotDirector,
   SHOT_MODE_FOLLOW,
-  SHOT_MODE_APPROACH,
-  SHOT_MODE_SWEEP,
-  SHOT_MODE_HOLD,
-  SHOT_MODE_RECOVER,
 } from './src/drive/shot-director.js'
 import { updateSuspension, createSuspensionState } from './src/drive/suspension.js'
+import { computeRigidTransform } from './src/drive/car.js'
 
 const ID = 'agent-parking'
 const STORAGE_KEY = 'slots.v1'
@@ -2508,25 +2504,12 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     const srcR = { x: R.u * spr.width, y: R.vBot * spr.height }
     const srcF = { x: F.u * spr.width, y: F.vBot * spr.height }
 
-    const srcDx = srcF.x - srcR.x
-    const srcDy = srcF.y - srcR.y
-    const srcLen = Math.hypot(srcDx, srcDy)
-    const dstDx = gFrontPx - gRearPx
-    const dstDy = gFront - gRear
-    const dstLen = Math.hypot(dstDx, dstDy)
-    const validAxis =
-      Number.isFinite(dstDx) && Number.isFinite(dstDy) &&
-      dstDx > 1 && dstLen > 1 && srcLen > 1
-
-    const spriteScale = validAxis ? dstLen / srcLen : carW / spr.width
-    const drawW = spr.width * spriteScale
-    const drawH = spr.height * spriteScale
-    const sourceAngle = Math.atan2(srcDy, srcDx)
-    const targetAngle = validAxis ? Math.atan2(dstDy, dstDx) : sourceAngle
-    const rot = Math.atan2(Math.sin(targetAngle - sourceAngle), Math.cos(targetAngle - sourceAngle))
-
-    const px = validAxis ? gRearPx : cx - drawW / 2 + R.u * drawW
-    const py = gRear
+    const transform = computeRigidTransform(
+      srcR, srcF, null,
+      gRearPx, gRear, gFrontPx, gFront,
+      carW, spr.width, spr.height
+    )
+    const { spriteScale, drawH, rot, px, py } = transform
 
     // One uniform scale and one rotation. No affine/shear transform.
     ctx.save()
@@ -3002,59 +2985,17 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     y: H * (0.80 + 0.015 * wideT),
   }
 
-  // --- Shot Director: cinematic intent from world position ---
-  const shotIntent = updateShotDirector(shotState, motion.carZW, motion.lookahead)
-
-  // Determine camera mode: CINEMATIC during side-look shots (incl. APPROACH), FOLLOW otherwise.
-  const isCinematic =
-    shotIntent.mode === SHOT_MODE_APPROACH ||
-    shotIntent.mode === SHOT_MODE_SWEEP ||
-    shotIntent.mode === SHOT_MODE_HOLD ||
-    shotIntent.mode === SHOT_MODE_RECOVER
-
-  const cameraMode = isCinematic ? CAMERA_MODE_CINEMATIC : CAMERA_MODE_FOLLOW
-
-  // Motion-driven yaw offset: small physics-based tweak on top of shot intent.
-  const motionYawOffset = clamp(
-    motion.yawRateRadS * 0.3,
-    -0.15,
-    0.15
-  )
-
-  // FOLLOW-mode camera intent offsets (small, from input dynamics).
-  const yawOffsetTarget = clamp(
-    lookHeading * 0.88,
-    -0.18,
-    0.18
-  )
-  const pitchOffsetTarget = clamp(
+  // Vehicle and road metrics feed one bounded FOLLOW camera. No cinematic solver hand-off.
+  const shotIntent = updateShotDirector(shotState, motion)
+  const yawTarget = clamp(lookHeading * 0.88 + shotIntent.sideLookYaw, -0.24, 0.24)
+  const pitchTarget = clamp(
     (driveKeys.brake ? 1 : 0) * 0.055 -
     (driveKeys.accel && !driveKeys.brake ? 1 : 0) * 0.035 -
-    lookGrade * 0.04,
-    -0.075,
-    0.085
+    lookGrade * 0.04 + shotIntent.pitchOffset,
+    -0.12,
+    0.12
   )
-  const intentAlpha = dtDrive > 0
-    ? 1 - Math.exp(-dtDrive / 0.45)
-    : 0
-  drawDrive.cameraIntentYaw =
-    (drawDrive.cameraIntentYaw || 0) +
-    (yawOffsetTarget - (drawDrive.cameraIntentYaw || 0)) * intentAlpha
-  drawDrive.cameraIntentPitch =
-    (drawDrive.cameraIntentPitch || 0) +
-    (pitchOffsetTarget - (drawDrive.cameraIntentPitch || 0)) * intentAlpha
 
-  // --- Camera solver (src/drive/camera.js) ---
-  // FOLLOW mode: safe baseline with small motion offsets, R anchors to anchorScreen.
-  // CINEMATIC mode: anchored rotation around a fixed shot baseline (no orbit).
-  // Zoom is applied via effective focal length (focal / cameraRangeTarget) so the
-  // camera world position is preserved and R stays anchored; range is continuous
-  // per shot-director (1.00 → 0.90 → 0.90 → 1.00).
-  const previousShotMode = drawDrive.shotMode || SHOT_MODE_FOLLOW;
-    // Capture previous shot mode BEFORE updating, to detect FOLLOW→CINEMATIC entry.
-
-    // --- Zoom via effective focal length: R stays anchored (buildPoseAnchored
-    // re-anchors for the new focal) and the camera world position is preserved.
     const effectiveFocal = FOCAL / (shotIntent.cameraRangeTarget || 1)
     const cameraPose = solveDriveCameraPose({
       focal: effectiveFocal,
@@ -3066,18 +3007,9 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       anchorScreen: anchorScreen,
       contacts: DRIVE_SPRITE_CONTACTS,
 
-      mode: cameraMode,
-      pathHeading: motion.pathHeadingRad,
-      sideLookYaw: shotIntent.sideLookYaw,
-      cameraRange: shotIntent.cameraRangeTarget * 7.0, // kept for API compat (unused)
-      cameraHeight: 1.6,
-      motionYawOffset,
-      cinematicBaseRelativeYaw: drawDrive.cinematicBaseRelativeYaw,
-      cinematicBasePitch: drawDrive.cinematicBasePitch,
-
-      // FOLLOW-mode desired offsets (only used in FOLLOW mode).
-      desiredYawOffset: drawDrive.cameraIntentYaw,
-      desiredPitchOffset: drawDrive.cameraIntentPitch,
+      mode: CAMERA_MODE_FOLLOW,
+      desiredYawOffset: yawTarget,
+      desiredPitchOffset: pitchTarget,
       maxRlErrorRatio: drawDrive.cameraErrorLimit,
 
       frame: { width: W, height: H },
@@ -4268,6 +4200,25 @@ function ParkingPane() {
   // finalize -> next. A second click on a still-QUEUED id cancels it
   // (park+unpark pair nets to zero); a click on the RUNNING id queues
   // its inverse, resolved from fresh state when dequeued.
+  const waitForParkOperation = async (operationId) => {
+    const deadline = Date.now() + 70000
+    while (aliveRef.current && Date.now() < deadline) {
+      const snapshot = await park_rest(`/operations/${encodeURIComponent(operationId)}`)
+      if (!aliveRef.current) return null
+      if (!snapshot || !snapshot.ok || !snapshot.operation) {
+        return { ok: false, error: snapshot && snapshot.error ? snapshot.error : 'operation status unavailable' }
+      }
+      const operation = snapshot.operation
+      if (operation.status === 'completed' || operation.status === 'failed') {
+        return operation.result || { ok: false, error: 'operation finished without a result' }
+      }
+      await sleep(650)
+    }
+    return aliveRef.current
+      ? { ok: false, error: 'park/wake is still running; refresh status before retrying' }
+      : null
+  }
+
   const runToggle = async (id) => {
     const slot = slotsRef.current.find((s) => s.id === id)
     if (!slot || slot.placeholder) return
@@ -4285,7 +4236,10 @@ function ParkingPane() {
     // differs from the ticket's own profile (403 profile_scope_mismatch),
     // and this pane legitimately acts on OTHER profiles. Our route's
     // parameter is a parking target, not a scope selector.
-    const res = leaving ? await park_rest('/park', { target: id }) : await park_rest('/wake', { target: id })
+    const submitted = leaving ? await park_rest('/park', { target: id }) : await park_rest('/wake', { target: id })
+    const res = submitted && submitted.accepted && submitted.operationId
+      ? await waitForParkOperation(submitted.operationId)
+      : submitted
     if (!aliveRef.current) return
     if (!res || !res.ok) {
       const why = (res && (res.error || res.refused)) || 'backend unreachable'
@@ -4503,14 +4457,10 @@ function ParkingPane() {
               drawDrive.speedPhase = 0
               drawDrive.speedN = 1.15
               drawDrive.cameraDolly = 0
-              drawDrive.cameraIntentYaw = 0
-              drawDrive.cameraIntentPitch = 0
               drawDrive.cameraErrorLimit = 0.035
               drawDrive.cameraYaw = -0.12
               drawDrive.cameraPitch = 0.18
-              drawDrive.cinematicBaseRelativeYaw = null
               if (drawDrive.shotState) resetShotDirector(drawDrive.shotState)
-              drawDrive.cinematicBasePitch = null
               drawDrive.shotMode = SHOT_MODE_FOLLOW
               drawDrive.cameraFocused = false
               driveRef.current.active = true
@@ -4884,10 +4834,11 @@ function ctx_storage_set_key(k, v) {
 let REST = null
 async function park_rest(path, body) {
   if (!REST) return null
-  // park/wake spawn the real CLI in the backend (its own timeout is
-  // 45s) — the transport default is 30s, which can kill a slow but
-  // healthy park/wake client-side. Give POSTs 55s, status polls 30s.
-  const opts = body ? { method: 'POST', body, timeoutMs: 55000 } : { timeoutMs: 30000 }
+  // Park/wake now return an operation ID immediately. Keep submission and
+  // operation polls short; only ordinary status reads use the longer budget.
+  const opts = body
+    ? { method: 'POST', body, timeoutMs: 10000 }
+    : path.startsWith('/operations/') ? { timeoutMs: 10000 } : { timeoutMs: 30000 }
   try {
     const res = await REST(path, opts)
     const data = res && typeof res.json === 'function' ? await res.json() : res

@@ -30,9 +30,11 @@ import shutil
 import sqlite3
 import subprocess
 import time
+import threading
+import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, BackgroundTasks, Body
 
 import sys as _sys
 _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -48,6 +50,12 @@ _RECENT_ACTIVITY_SEC = 120
 # teardown still counts as parked — state, not the child's exit, is
 # the ground truth (the host rescans and unserves within ~30s anyway).
 _CLI_TIMEOUT_SEC = 45
+
+# Park/wake work runs after the 202 response, outside the proxy request.
+_OPERATION_TTL_SEC = 300
+_OPERATION_LOCK = threading.RLock()
+_OPERATIONS: dict[str, dict] = {}
+_ACTIVE_OPERATIONS: dict[str, str] = {}
 
 
 # ---------------------------------------------------------------- home / profiles
@@ -922,24 +930,115 @@ def audit(limit: int = 50):
     return {"ok": True, "total": len(rows), "rows": rows[-max(1, int(limit)):]}
 
 
-@router.post("/park")
-def park(payload: dict = Body(...)):
-    resp = _park_impl(payload)
-    try:
-        _audit_write("park", payload, resp)
-    except Exception:
-        pass
-    return resp
+def _prune_operations_locked(now: float) -> None:
+    expired = [
+        operation_id
+        for operation_id, operation in _OPERATIONS.items()
+        if operation.get("status") in ("completed", "failed")
+        and now - float(operation.get("completedAt") or now) > _OPERATION_TTL_SEC
+    ]
+    for operation_id in expired:
+        _OPERATIONS.pop(operation_id, None)
 
 
-@router.post("/wake")
-def wake(payload: dict = Body(...)):
-    resp = _wake_impl(payload)
+def _run_park_operation(operation_id: str, verb: str, payload: dict) -> None:
+    with _OPERATION_LOCK:
+        operation = _OPERATIONS.get(operation_id)
+        if operation is None:
+            return
+        operation["status"] = "running"
+        operation["startedAt"] = time.time()
+
     try:
-        _audit_write("wake", payload, resp)
+        result = _park_impl(payload) if verb == "park" else _wake_impl(payload)
+        status = "completed"
+    except Exception as exc:  # noqa: BLE001 - surfaced through the operation resource
+        result = {"ok": False, "error": str(exc)[:240]}
+        status = "failed"
+
+    try:
+        _audit_write(verb, payload, result)
     except Exception:
         pass
-    return resp
+
+    with _OPERATION_LOCK:
+        operation = _OPERATIONS.get(operation_id)
+        if operation is not None:
+            operation.update({
+                "status": status,
+                "result": result,
+                "completedAt": time.time(),
+            })
+        profile = (operation or {}).get("profile")
+        if profile and _ACTIVE_OPERATIONS.get(profile) == operation_id:
+            _ACTIVE_OPERATIONS.pop(profile, None)
+
+
+def _submit_park_operation(verb: str, payload: dict, background_tasks: BackgroundTasks):
+    profile, error = _validate(payload)
+    if error:
+        return error
+
+    now = time.time()
+    with _OPERATION_LOCK:
+        _prune_operations_locked(now)
+        active_id = _ACTIVE_OPERATIONS.get(profile)
+        if active_id:
+            active = _OPERATIONS.get(active_id)
+            if active and active.get("verb") == verb:
+                return {
+                    "ok": True,
+                    "accepted": True,
+                    "alreadyRunning": True,
+                    "operationId": active_id,
+                    "status": active.get("status", "queued"),
+                }
+            active_verb = (active or {}).get("verb", "park/wake")
+            return {
+                "ok": False,
+                "error": f"{profile} already has a {active_verb} operation in progress",
+                "operationId": active_id,
+            }
+
+        operation_id = uuid.uuid4().hex
+        _OPERATIONS[operation_id] = {
+            "id": operation_id,
+            "profile": profile,
+            "verb": verb,
+            "status": "queued",
+            "createdAt": now,
+            "result": None,
+        }
+        _ACTIVE_OPERATIONS[profile] = operation_id
+
+    background_tasks.add_task(_run_park_operation, operation_id, verb, payload)
+    return {
+        "ok": True,
+        "accepted": True,
+        "operationId": operation_id,
+        "status": "queued",
+    }
+
+
+@router.get("/operations/{operation_id}")
+def operation_status(operation_id: str):
+    with _OPERATION_LOCK:
+        _prune_operations_locked(time.time())
+        operation = _OPERATIONS.get(operation_id)
+        if operation is None:
+            return {"ok": False, "error": "operation not found or expired"}
+        snapshot = dict(operation)
+    return {"ok": True, "operation": snapshot}
+
+
+@router.post("/park", status_code=202)
+def park(background_tasks: BackgroundTasks, payload: dict = Body(...)):
+    return _submit_park_operation("park", payload, background_tasks)
+
+
+@router.post("/wake", status_code=202)
+def wake(background_tasks: BackgroundTasks, payload: dict = Body(...)):
+    return _submit_park_operation("wake", payload, background_tasks)
 
 
 def _park_impl(payload: dict = Body(...)):
