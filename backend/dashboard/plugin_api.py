@@ -425,6 +425,10 @@ def _status():
         "served": [n for n, p in profiles.items() if p["served"]],
         "parked": [n for n, p in profiles.items() if p["parked"]],
         "profiles": profiles,
+        # app-chosen agent avatars (sheet tile / custom upload) materialized
+        # to profiles/<id>/assets/app-avatar.png — pane prefers it over the
+        # classic avatar.png when the profile is listed here
+        "appAvatars": _resolve_app_avatars(home, force=fresh_app_avatars),
         # control-center analytics: what parking actually buys
         "fleet": {
             "served": sum(1 for p in profiles.values() if p.get("served")),
@@ -477,14 +481,18 @@ _spec_cache = {"ts": 0.0, "mtimes": None, "specs": {}}
 
 
 def _snappy_decompress(chunk: bytes):
-    for mod_name, attr in (("cramjam", ("snappy", "decompress_raw")), ("snappy", "decompress")):
-        try:
-            mod = __import__(mod_name)
-            fn = getattr(getattr(mod, attr[0]) if len(attr) > 1 else mod, attr[0])
-            return fn(chunk) if len(attr) > 1 else fn(chunk)
-        except Exception:
-            continue
-    return None
+    try:
+        import cramjam  # type: ignore
+
+        return cramjam.snappy.decompress_raw(chunk)
+    except Exception:
+        pass
+    try:
+        import snappy  # type: ignore
+
+        return snappy.decompress(chunk)
+    except Exception:
+        return None
 
 
 def _lv_stream_bytes():
