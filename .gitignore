@@ -16,6 +16,7 @@ media/snappy.cc
 media/snappy_raw.py
 media/vm_entry.py
 tools/mock-live.json
+tools/build-harness.py
 desktop/plugin.js.map
 *.drive-visual.bak
 *.cinematic-sparse.bak
