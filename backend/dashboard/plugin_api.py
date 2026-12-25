@@ -380,7 +380,7 @@ def _profile_entry(name, profile_dir: Path, host_pid, served_list, parked_keys, 
     }
 
 
-def _status():
+def _status(fresh_app_avatars: bool = False):
     home = _home()
     host = _gateway_state(home / "gateway_state.json")
     host_pid = host.get("pid")
@@ -445,8 +445,8 @@ def _status():
 
 
 @router.get("/status")
-def status():
-    return _status()
+def status(freshAppAvatars: bool = False):
+    return _status(fresh_app_avatars=freshAppAvatars)
 
 
 # ---------------------------------------------------------------- app avatars
