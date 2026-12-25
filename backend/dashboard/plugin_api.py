@@ -32,9 +32,10 @@ import subprocess
 import time
 import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from fastapi import APIRouter, BackgroundTasks, Body
+from fastapi import APIRouter, Body
 
 import sys as _sys
 _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -56,6 +57,17 @@ _OPERATION_TTL_SEC = 300
 _OPERATION_LOCK = threading.RLock()
 _OPERATIONS: dict[str, dict] = {}
 _ACTIVE_OPERATIONS: dict[str, str] = {}
+
+# Do NOT use FastAPI's response-attached background queue here. Hermes
+# serves hosted plugin APIs through httpx.ASGITransport and awaits the
+# complete ASGI app call; Starlette runs attached jobs before it returns.
+# A slow gateway CLI would
+# therefore keep the hosted request open and hit Hermes' 60s proxy deadline.
+# This executor is outside the request/response lifecycle: /park and /wake
+# return their operationId immediately while the CLI runs on a worker thread.
+_OPERATION_EXECUTOR = ThreadPoolExecutor(
+    max_workers=2, thread_name_prefix="agent-parking-operations"
+)
 
 
 # ---------------------------------------------------------------- home / profiles
@@ -975,7 +987,7 @@ def _run_park_operation(operation_id: str, verb: str, payload: dict) -> None:
             _ACTIVE_OPERATIONS.pop(profile, None)
 
 
-def _submit_park_operation(verb: str, payload: dict, background_tasks: BackgroundTasks):
+def _submit_park_operation(verb: str, payload: dict):
     profile, error = _validate(payload)
     if error:
         return error
@@ -1012,7 +1024,17 @@ def _submit_park_operation(verb: str, payload: dict, background_tasks: Backgroun
         }
         _ACTIVE_OPERATIONS[profile] = operation_id
 
-    background_tasks.add_task(_run_park_operation, operation_id, verb, payload)
+    # Submit to a real worker thread, not Starlette's response-attached
+    # response-attached queue. The request can now finish as soon as the
+    # accepted operationId is serialized, independently of CLI duration.
+    try:
+        _OPERATION_EXECUTOR.submit(_run_park_operation, operation_id, verb, payload)
+    except Exception as exc:
+        with _OPERATION_LOCK:
+            _OPERATIONS.pop(operation_id, None)
+            if _ACTIVE_OPERATIONS.get(profile) == operation_id:
+                _ACTIVE_OPERATIONS.pop(profile, None)
+        return {"ok": False, "error": f"could not queue {verb} operation: {str(exc)[:180]}"}
     return {
         "ok": True,
         "accepted": True,
@@ -1033,13 +1055,13 @@ def operation_status(operation_id: str):
 
 
 @router.post("/park", status_code=202)
-def park(background_tasks: BackgroundTasks, payload: dict = Body(...)):
-    return _submit_park_operation("park", payload, background_tasks)
+def park(payload: dict = Body(...)):
+    return _submit_park_operation("park", payload)
 
 
 @router.post("/wake", status_code=202)
-def wake(background_tasks: BackgroundTasks, payload: dict = Body(...)):
-    return _submit_park_operation("wake", payload, background_tasks)
+def wake(payload: dict = Body(...)):
+    return _submit_park_operation("wake", payload)
 
 
 def _park_impl(payload: dict = Body(...)):
