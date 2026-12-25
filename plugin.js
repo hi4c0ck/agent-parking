@@ -3424,17 +3424,27 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     (drawDrive.cameraDolly || 0) +
     (dollyTarget - (drawDrive.cameraDolly || 0)) * dollyAlpha
 
+  // Clamp dolly to physical range: camera moves, car does not.
+  drawDrive.cameraDolly = clamp(drawDrive.cameraDolly, -0.9, 0.9)
+
   const roadGradeN = clamp(
     roadGradeRad / 0.14,
     -1,
     1
   )
 
+  // carGap is independent of cameraDolly — the car stays at a fixed world distance.
   const carGap = clamp(
-    baseCarGap + drawDrive.cameraDolly - 0.18 * roadGradeN,
+    baseCarGap - 0.18 * roadGradeN,
     4.7,
     7.6
   )
+
+  const carZ = camZ + carGap
+
+  // cameraWorldZ is the actual Z coordinate of the camera in world space.
+  // Positive dolly pulls the camera back (smaller Z), negative dolly moves it closer.
+  const cameraWorldZ = camZ - drawDrive.cameraDolly
 
   const turnLead = clamp(
     lookHeading * 0.12,
@@ -3455,8 +3465,6 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
 
   // Keep the focal length fixed. Perspective changes through dolly.
   FOCAL = H * 1.5
-
-  const carZ = camZ + carGap
 
   const lane = (Math.sin(el * 0.13) + 0.6 * Math.sin(el * 0.047 + 2)) / 1.6
   // Suspension as a damped spring: each ground bump fires an analytic
@@ -3586,7 +3594,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const cameraPose = solveDriveCameraPose({
     focal: FOCAL,
     vp: VP,
-    cameraZ: camZ,
+    cameraZ: cameraWorldZ,
     anchor: cameraRear,
     front: cameraFront,
     rearFar: cameraRearFar,

@@ -94,6 +94,13 @@ function solveDriveCameraPose({
   contacts,
   // { width, height, R, F, RL }, normalized UV contacts
   seed = { yaw: -0.12, pitch: 0.18 },
+  // Desired camera movement relative to the safe fitted pose.
+  desiredYawOffset = 0,
+  desiredPitchOffset = 0,
+  // Maximum visible rear-far contact mismatch, normalized by projected wheelbase.
+  maxRlErrorRatio = 0.055,
+  // Canvas bounds allow us to discount errors hidden by framing.
+  frame = null,
   near = 2.2
 }) {
   const toSource = (p) => ({
@@ -115,6 +122,7 @@ function solveDriveCameraPose({
     Math.atan2(vSourceRRL.y, vSourceRRL.x) - Math.atan2(vSourceRF.y, vSourceRF.x)
   );
   const sourceLengthRatio = sourceRRLLength / sourceRFLength;
+  const clamp2 = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   const buildPose = (yaw2, pitch2) => {
     const sy = Math.sin(yaw2);
     const cy = Math.cos(yaw2);
@@ -167,6 +175,22 @@ function solveDriveCameraPose({
       project
     };
   };
+  const pointVisibility = (p) => {
+    if (!frame) return 1;
+    const mx = Math.max(1, frame.width * 0.045);
+    const my = Math.max(1, frame.height * 0.045);
+    const vx = clamp2(
+      Math.min(p.x, frame.width - p.x) / mx,
+      0,
+      1
+    );
+    const vy = clamp2(
+      Math.min(p.y, frame.height - p.y) / my,
+      0,
+      1
+    );
+    return vx * vy;
+  };
   const evaluate = (yaw2, pitch2) => {
     const camera = buildPose(yaw2, pitch2);
     if (!camera) return null;
@@ -188,13 +212,39 @@ function solveDriveCameraPose({
     const ratioResidual = Math.log(
       lenRRL / lenRF / sourceLengthRatio
     );
+    const sourceAngle = Math.atan2(vSourceRF.y, vSourceRF.x);
+    const projectedAngle = Math.atan2(vRF.y, vRF.x);
+    const rotation = wrapAngle(projectedAngle - sourceAngle);
+    const scale = lenRF / sourceRFLength;
+    const c = Math.cos(rotation);
+    const s = Math.sin(rotation);
+    const farDx = vSourceRRL.x * scale;
+    const farDy = vSourceRRL.y * scale;
+    const predictedRL = {
+      x: pR.x + farDx * c - farDy * s,
+      y: pR.y + farDx * s + farDy * c
+    };
+    const rlErrorPx = Math.hypot(
+      pRL.x - predictedRL.x,
+      pRL.y - predictedRL.y
+    );
+    const rlErrorRatio = rlErrorPx / Math.max(1, lenRF);
+    const rlVisibility = Math.max(
+      pointVisibility(predictedRL),
+      pointVisibility(pRL)
+    );
+    const visibleRlErrorRatio = rlErrorRatio * rlVisibility;
     return {
       camera,
+      yaw: yaw2,
+      pitch: pitch2,
       residual: [angleResidual, ratioResidual],
-      error: Math.hypot(angleResidual, ratioResidual)
+      error: Math.hypot(angleResidual, ratioResidual),
+      rlErrorPx,
+      rlErrorRatio,
+      visibleRlErrorRatio
     };
   };
-  const clamp2 = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   let yaw = Number.isFinite(seed.yaw) ? seed.yaw : -0.12;
   let pitch = Number.isFinite(seed.pitch) ? seed.pitch : 0.18;
   let best = null;
@@ -252,12 +302,68 @@ function solveDriveCameraPose({
     if (!fallback) throw new Error("Drive camera: no valid camera pose");
     return { ...fallback, fitError: Infinity, fitOk: false };
   }
+  const baseYaw = best.yaw;
+  const basePitch = best.pitch;
+  const requestedYaw = clamp2(
+    baseYaw + desiredYawOffset,
+    -MAX_YAW,
+    MAX_YAW
+  );
+  const requestedPitch = clamp2(
+    basePitch + desiredPitchOffset,
+    -MAX_PITCH,
+    MAX_PITCH
+  );
+  const allowedError = Math.max(
+    maxRlErrorRatio,
+    best.visibleRlErrorRatio + 2e-3
+  );
+  let finalCandidate = best;
+  let acceptedFraction = 0;
+  let rejectedFraction = null;
+  const STEPS = 12;
+  for (let i = 1; i <= STEPS; i++) {
+    const t = i / STEPS;
+    const candidateYaw = baseYaw + (requestedYaw - baseYaw) * t;
+    const candidatePitch = basePitch + (requestedPitch - basePitch) * t;
+    const candidate = evaluate(candidateYaw, candidatePitch);
+    if (!candidate || candidate.visibleRlErrorRatio > allowedError) {
+      rejectedFraction = t;
+      break;
+    }
+    finalCandidate = candidate;
+    acceptedFraction = t;
+  }
+  if (rejectedFraction !== null) {
+    let lo = acceptedFraction;
+    let hi = rejectedFraction;
+    for (let i = 0; i < 7; i++) {
+      const t = (lo + hi) * 0.5;
+      const candidateYaw = baseYaw + (requestedYaw - baseYaw) * t;
+      const candidatePitch = basePitch + (requestedPitch - basePitch) * t;
+      const candidate = evaluate(candidateYaw, candidatePitch);
+      if (candidate && candidate.visibleRlErrorRatio <= allowedError) {
+        lo = t;
+        finalCandidate = candidate;
+      } else {
+        hi = t;
+      }
+    }
+    acceptedFraction = lo;
+  }
   return {
-    ...best.camera,
-    yaw: best.yaw,
-    pitch: best.pitch,
-    fitError: best.error,
-    fitOk: best.error < 1e-4
+    ...finalCandidate.camera,
+    yaw: finalCandidate.yaw,
+    pitch: finalCandidate.pitch,
+    fitError: finalCandidate.error,
+    fitOk: finalCandidate.visibleRlErrorRatio <= allowedError,
+    rlErrorPx: finalCandidate.rlErrorPx,
+    rlErrorRatio: finalCandidate.rlErrorRatio,
+    visibleRlErrorRatio: finalCandidate.visibleRlErrorRatio,
+    allowedRlErrorRatio: allowedError,
+    acceptedFraction,
+    requestedYaw,
+    requestedPitch
   };
 }
 

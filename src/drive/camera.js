@@ -1,4 +1,9 @@
-// src/drive/camera.js — oriented perspective camera solver
+// src/drive/camera.js — oriented perspective camera solver with allowable-region limiter
+//
+// The solver first finds a safe (exact-fit) camera pose that rigidly matches the
+// sprite's R–F–RL contact triangle. It then walks from that safe pose toward a
+// desired pose (yaw/pitch offsets) and stops at the first texture/road/frame
+// incompatibility. RL is a soft constraint weighted by frame visibility.
 
 export function solveDriveCameraPose({
   focal,
@@ -10,6 +15,17 @@ export function solveDriveCameraPose({
   anchorScreen,    // legacy screen coordinate of R, preserves composition
   contacts,        // { width, height, R, F, RL }, normalized UV contacts
   seed = { yaw: -0.12, pitch: 0.18 },
+
+  // Desired camera movement relative to the safe fitted pose.
+  desiredYawOffset = 0,
+  desiredPitchOffset = 0,
+
+  // Maximum visible rear-far contact mismatch, normalized by projected wheelbase.
+  maxRlErrorRatio = 0.055,
+
+  // Canvas bounds allow us to discount errors hidden by framing.
+  frame = null,
+
   near = 2.2,
 }) {
   const toSource = (p) => ({
@@ -37,6 +53,8 @@ export function solveDriveCameraPose({
     Math.atan2(vSourceRF.y, vSourceRF.x)
   )
   const sourceLengthRatio = sourceRRLLength / sourceRFLength
+
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
 
   const buildPose = (yaw, pitch) => {
     const sy = Math.sin(yaw)
@@ -101,6 +119,27 @@ export function solveDriveCameraPose({
     }
   }
 
+  const pointVisibility = (p) => {
+    if (!frame) return 1
+
+    const mx = Math.max(1, frame.width * 0.045)
+    const my = Math.max(1, frame.height * 0.045)
+
+    const vx = clamp(
+      Math.min(p.x, frame.width - p.x) / mx,
+      0,
+      1
+    )
+
+    const vy = clamp(
+      Math.min(p.y, frame.height - p.y) / my,
+      0,
+      1
+    )
+
+    return vx * vy
+  }
+
   const evaluate = (yaw, pitch) => {
     const camera = buildPose(yaw, pitch)
     if (!camera) return null
@@ -139,14 +178,51 @@ export function solveDriveCameraPose({
       (lenRRL / lenRF) / sourceLengthRatio
     )
 
+    // Reconstruct where the sprite's RL contact would land after the exact same
+    // rigid R->F transform used by drawDriveCar (rotation + uniform scale).
+    const sourceAngle = Math.atan2(vSourceRF.y, vSourceRF.x)
+    const projectedAngle = Math.atan2(vRF.y, vRF.x)
+    const rotation = wrapAngle(projectedAngle - sourceAngle)
+    const scale = lenRF / sourceRFLength
+
+    const c = Math.cos(rotation)
+    const s = Math.sin(rotation)
+
+    const farDx = vSourceRRL.x * scale
+    const farDy = vSourceRRL.y * scale
+
+    const predictedRL = {
+      x: pR.x + farDx * c - farDy * s,
+      y: pR.y + farDx * s + farDy * c,
+    }
+
+    const rlErrorPx = Math.hypot(
+      pRL.x - predictedRL.x,
+      pRL.y - predictedRL.y
+    )
+
+    const rlErrorRatio = rlErrorPx / Math.max(1, lenRF)
+
+    // A mismatch is less important when both versions of RL are outside the
+    // visible frame. If only one is clipped, the mismatch remains fully visible.
+    const rlVisibility = Math.max(
+      pointVisibility(predictedRL),
+      pointVisibility(pRL)
+    )
+
+    const visibleRlErrorRatio = rlErrorRatio * rlVisibility
+
     return {
       camera,
+      yaw,
+      pitch,
       residual: [angleResidual, ratioResidual],
       error: Math.hypot(angleResidual, ratioResidual),
+      rlErrorPx,
+      rlErrorRatio,
+      visibleRlErrorRatio,
     }
   }
-
-  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
 
   let yaw = Number.isFinite(seed.yaw) ? seed.yaw : -0.12
   let pitch = Number.isFinite(seed.pitch) ? seed.pitch : 0.18
@@ -157,6 +233,7 @@ export function solveDriveCameraPose({
   const EPS = 1e-4
   const MAX_ITERATIONS = 12
 
+  // Phase 1: Newton solver — find the exact-fit safe pose.
   for (let iteration = 0; iteration < MAX_ITERATIONS; iteration++) {
     const current = evaluate(yaw, pitch)
     if (!current) break
@@ -216,11 +293,98 @@ export function solveDriveCameraPose({
     return { ...fallback, fitError: Infinity, fitOk: false }
   }
 
+  // Phase 2: Allowable-region limiter — walk from safe pose toward desired pose.
+  const baseYaw = best.yaw
+  const basePitch = best.pitch
+
+  const requestedYaw = clamp(
+    baseYaw + desiredYawOffset,
+    -MAX_YAW,
+    MAX_YAW
+  )
+
+  const requestedPitch = clamp(
+    basePitch + desiredPitchOffset,
+    -MAX_PITCH,
+    MAX_PITCH
+  )
+
+  // Never make the accepted region smaller than the baseline fit.
+  const allowedError = Math.max(
+    maxRlErrorRatio,
+    best.visibleRlErrorRatio + 0.002
+  )
+
+  let finalCandidate = best
+  let acceptedFraction = 0
+  let rejectedFraction = null
+
+  const STEPS = 12
+
+  for (let i = 1; i <= STEPS; i++) {
+    const t = i / STEPS
+
+    const candidateYaw = baseYaw + (requestedYaw - baseYaw) * t
+    const candidatePitch = basePitch + (requestedPitch - basePitch) * t
+
+    const candidate = evaluate(candidateYaw, candidatePitch)
+
+    if (
+      !candidate ||
+      candidate.visibleRlErrorRatio > allowedError
+    ) {
+      rejectedFraction = t
+      break
+    }
+
+    finalCandidate = candidate
+    acceptedFraction = t
+  }
+
+  // Refine the boundary without a heavy optimizer.
+  if (rejectedFraction !== null) {
+    let lo = acceptedFraction
+    let hi = rejectedFraction
+
+    for (let i = 0; i < 7; i++) {
+      const t = (lo + hi) * 0.5
+
+      const candidateYaw = baseYaw + (requestedYaw - baseYaw) * t
+      const candidatePitch = basePitch + (requestedPitch - basePitch) * t
+
+      const candidate = evaluate(candidateYaw, candidatePitch)
+
+      if (
+        candidate &&
+        candidate.visibleRlErrorRatio <= allowedError
+      ) {
+        lo = t
+        finalCandidate = candidate
+      } else {
+        hi = t
+      }
+    }
+
+    acceptedFraction = lo
+  }
+
   return {
-    ...best.camera,
-    yaw: best.yaw,
-    pitch: best.pitch,
-    fitError: best.error,
-    fitOk: best.error < 1e-4,
+    ...finalCandidate.camera,
+
+    yaw: finalCandidate.yaw,
+    pitch: finalCandidate.pitch,
+
+    fitError: finalCandidate.error,
+    fitOk: finalCandidate.visibleRlErrorRatio <= allowedError,
+
+    rlErrorPx: finalCandidate.rlErrorPx,
+    rlErrorRatio: finalCandidate.rlErrorRatio,
+    visibleRlErrorRatio: finalCandidate.visibleRlErrorRatio,
+
+    allowedRlErrorRatio: allowedError,
+    acceptedFraction,
+
+    requestedYaw,
+    requestedPitch,
   }
 }
