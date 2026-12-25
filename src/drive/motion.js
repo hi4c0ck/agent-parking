@@ -242,9 +242,12 @@ export function computeDriveMotion(state, input, dt) {
 
   // Vehicle heading: tangent to trajectory. Use velocity direction when moving,
   // otherwise fall back to path heading.
+  // Consistent with roadHeadingAt() = atan2(dX, dZ) (+Z forward, +X right):
+  // on a straight road this yields ~0, not ~90 degrees.
+  const planarSpeed = Math.hypot(velocityX, velocityZ);
   let vehicleHeading = pathHeading;
-  if (speedFromVelocity > 0.5) {
-    vehicleHeading = Math.atan2(velocityZ, velocityX);
+  if (planarSpeed > 0.5) {
+    vehicleHeading = Math.atan2(velocityX, velocityZ);
   }
 
   // Yaw rate from heading change.

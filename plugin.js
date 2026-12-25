@@ -91,6 +91,7 @@ import {
 import {
   updateShotDirector,
   createShotDirectorState,
+  resetShotDirector,
   SHOT_MODE_FOLLOW,
   SHOT_MODE_APPROACH,
   SHOT_MODE_SWEEP,
@@ -3278,10 +3279,16 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
 
   // --- Camera solver (src/drive/camera.js) ---
   // FOLLOW mode: safe baseline with small motion offsets, R anchors to anchorScreen.
-  // CINEMATIC mode: true camera orbit from pathHeading + sideLookYaw + cameraRange.
-  // --- Diagnostic snapshot: capture solver inputs ---
-  const diagSnapshot = {
-    carZ: motion.carZW,
+  // CINEMATIC mode: anchored rotation around a fixed shot baseline (no orbit).
+  // Zoom is applied via effective focal length (focal / cameraRangeTarget) so the
+  // camera world position is preserved and R stays anchored; range is continuous
+  // per shot-director (1.00 → 0.90 → 0.90 → 1.00).
+  const previousShotMode = drawDrive.shotMode || SHOT_MODE_FOLLOW;
+    // Capture previous shot mode BEFORE updating, to detect FOLLOW→CINEMATIC entry.
+
+    // --- Diagnostic snapshot: capture solver inputs ---
+      const diagSnapshot = {
+        carZ: motion.carZW,
     camZ,
     cameraWorldZ,
     cameraDolly: motion.cameraDolly,
@@ -3308,39 +3315,45 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     acceptedFraction: null,
     diag: null,
   }
-  const cameraPose = solveDriveCameraPose({
-    focal: FOCAL,
-    vp: VP,
-    cameraZ: cameraWorldZ,
-    anchor: cameraRear,
-    front: cameraFront,
-    rearFar: cameraRearFar,
-    anchorScreen: anchorScreen,
-    contacts: DRIVE_SPRITE_CONTACTS,
+  // Zoom via effective focal length: R stays anchored (buildPoseAnchored
+    // re-anchors for the new focal) and the camera world position is preserved.
+    const effectiveFocal = FOCAL / (shotIntent.cameraRangeTarget || 1);
+    const cameraPose = solveDriveCameraPose({
+      focal: effectiveFocal,
+      vp: VP,
+      cameraZ: cameraWorldZ,
+      anchor: cameraRear,
+      front: cameraFront,
+      rearFar: cameraRearFar,
+      anchorScreen: anchorScreen,
+      contacts: DRIVE_SPRITE_CONTACTS,
 
-    mode: cameraMode,
-    pathHeading: motion.pathHeadingRad,
-    sideLookYaw: shotIntent.sideLookYawTarget,
-    cameraRange: shotIntent.cameraRangeTarget * 7.0, // cameraRangeTarget is 0..1 multiplier → metres (base 7 m)
-    cameraHeight: 1.6,
-    motionYawOffset,
+      mode: cameraMode,
+      pathHeading: motion.pathHeadingRad,
+      sideLookYaw: shotIntent.sideLookYaw,
+      cameraRange: shotIntent.cameraRangeTarget * 7.0, // kept for API compat (unused)
+      cameraHeight: 1.6,
+      motionYawOffset,
+          cinematicBaseRelativeYaw: drawDrive.cinematicBaseRelativeYaw,
+              cinematicBasePitch: drawDrive.cinematicBasePitch,
 
-    // FOLLOW-mode desired offsets (only used in FOLLOW mode).
-    desiredYawOffset: drawDrive.cameraIntentYaw,
-    desiredPitchOffset: drawDrive.cameraIntentPitch,
-    maxRlErrorRatio: drawDrive.cameraErrorLimit,
+      // FOLLOW-mode desired offsets (only used in FOLLOW mode).
+      desiredYawOffset: drawDrive.cameraIntentYaw,
+      desiredPitchOffset: drawDrive.cameraIntentPitch,
+      maxRlErrorRatio: drawDrive.cameraErrorLimit,
 
-    frame: { width: W, height: H },
+      frame: { width: W, height: H },
+      dt: dtDrive,
 
-    seed: {
-      yaw: Number.isFinite(drawDrive.cameraYaw)
-        ? drawDrive.cameraYaw
-        : -0.12,
-      pitch: Number.isFinite(drawDrive.cameraPitch)
-        ? drawDrive.cameraPitch
-        : 0.18,
-    },
-  })
+      seed: {
+        yaw: Number.isFinite(drawDrive.cameraYaw)
+          ? drawDrive.cameraYaw
+          : -0.12,
+        pitch: Number.isFinite(drawDrive.cameraPitch)
+          ? drawDrive.cameraPitch
+          : 0.18,
+      },
+    })
 
   // --- Diagnostic snapshot: fill outputs, record, detect Infinity ---
   diagSnapshot.fitError = cameraPose.fitError
@@ -3409,12 +3422,63 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
 
   diagRecord(diagSnapshot)
 
+  // --- Diagnostic: log actual director/camera state transitions (throttled) ---
+  const shotSnapshot = [
+    shotIntent.mode,
+    cameraPose.mode,
+    shotIntent.side,
+  ].join(':');
+
+  if (drawDrive.lastShotSnapshot !== shotSnapshot) {
+    drawDrive.lastShotSnapshot = shotSnapshot;
+    parkLog(
+      `[SHOT] z=${motion.carZW.toFixed(2)}` +
+      ` director=${shotIntent.mode}` +
+      ` phase=${shotIntent.phase.toFixed(2)}` +
+      ` side=${shotIntent.side}` +
+      ` targetYaw=${(shotIntent.sideLookYaw * 180 / Math.PI).toFixed(1)}°` +
+      ` camera=${cameraPose.mode}` +
+      ` actualYaw=${(cameraPose.yaw * 180 / Math.PI).toFixed(1)}°` +
+      ` accepted=${cameraPose.acceptedFraction?.toFixed(3)}` +
+      ` fit=${cameraPose.fitError}`
+    );
+  }
+
+  // --- Diagnostic: mark the second-scene control point ---
+  if (motion.carZW >= 220 && !drawDrive.shot220Logged) {
+    drawDrive.shot220Logged = true;
+    parkLog(
+      `[SHOT PROBE 220] z=${motion.carZW.toFixed(2)}` +
+      ` director=${shotIntent.mode}` +
+      ` camera=${cameraPose.mode}`
+    );
+  }
+
   drawDrive.cameraYaw = cameraPose.yaw
   drawDrive.cameraPitch = cameraPose.pitch
   drawDrive.cameraFitError = cameraPose.fitError
   drawDrive.cameraRlError = cameraPose.rlErrorRatio
   drawDrive.cameraAcceptedFraction = cameraPose.acceptedFraction
   drawDrive.cameraMode = cameraPose.mode
+
+  // Capture shot baseline exactly once on FOLLOW→CINEMATIC entry.
+    if (isCinematic && previousShotMode === SHOT_MODE_FOLLOW) {
+      const previousCameraYaw = Number.isFinite(drawDrive.cameraYaw)
+        ? drawDrive.cameraYaw
+        : -0.12
+      const previousCameraPitch = Number.isFinite(drawDrive.cameraPitch)
+        ? drawDrive.cameraPitch
+        : 0.18
+      drawDrive.cinematicBaseRelativeYaw = previousCameraYaw - motion.pathHeadingRad
+      drawDrive.cinematicBasePitch = previousCameraPitch
+    }
+
+    // Reset baseline when outside cinematic mode.
+    if (!isCinematic) {
+      drawDrive.cinematicBaseRelativeYaw = null
+      drawDrive.cinematicBasePitch = null
+    }
+
   drawDrive.shotMode = shotIntent.mode
   drawDrive.shotPhase = shotIntent.phase
   drawDrive.shotSide = shotIntent.side
@@ -4866,7 +4930,12 @@ function ParkingPane() {
           drawDrive.cameraErrorLimit = 0.035
           drawDrive.cameraYaw = -0.12
           drawDrive.cameraPitch = 0.18
-          drawDrive.cameraFitError = NaN
+          drawDrive.cinematicBaseRelativeYaw = null
+                    drawDrive.cinematicBasePitch = null
+                    drawDrive.shotMode = SHOT_MODE_FOLLOW
+                    drawDrive.lastShotSnapshot = null
+                    drawDrive.shot220Logged = false
+                    drawDrive.cameraFitError = NaN
           drawDrive.cameraFocused = false
           driveRef.current.active = true
           driveRef.current.enteredAt = performance.now()

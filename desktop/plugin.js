@@ -157,9 +157,10 @@ function computeDriveMotion(state, input, dt) {
   const lateralAccelMps2 = speedMps * speedMps * kappa;
   const verticalAccelMps2 = accelY;
   const pathHeading = roadHeadingAt(state.carZ);
+  const planarSpeed = Math.hypot(velocityX, velocityZ);
   let vehicleHeading = pathHeading;
-  if (speedFromVelocity > 0.5) {
-    vehicleHeading = Math.atan2(velocityZ, velocityX);
+  if (planarSpeed > 0.5) {
+    vehicleHeading = Math.atan2(velocityX, velocityZ);
   }
   let yawRateRadS = 0;
   if (state.lastVehicleHeading !== void 0 && safeDt > 0) {
@@ -246,52 +247,19 @@ function wrapAngle2(a) {
 // src/drive/camera.js
 var CAMERA_MODE_FOLLOW = "FOLLOW";
 var CAMERA_MODE_CINEMATIC = "CINEMATIC";
-var MAX_YAW_ABS = 1.05;
+var MAX_PITCH_ABS = 0.55;
 var NEAR_PLANE = 2.2;
-var CINEMATIC_YAW_MIN = -1.05;
-var CINEMATIC_YAW_MAX = 1.05;
 var MAX_RELATIVE_YAW = 1.05;
-var CINEMATIC_RANGE_MIN = 5;
-var CINEMATIC_RANGE_MAX = 12;
 var CINEMATIC_RANGE_DEFAULT = 7;
 var CINEMATIC_HEIGHT_DEFAULT = 1.6;
-function buildPoseFromPosition(yaw, pitch, cameraX, cameraY, cameraZ, focal, vp, near) {
-  const sy = Math.sin(yaw);
-  const cy = Math.cos(yaw);
-  const sp = Math.sin(pitch);
-  const cp = Math.cos(pitch);
-  const cameraDepthAt = (X, Y, Z) => {
-    const dx = X - cameraX;
-    const dy = Y - cameraY;
-    const dz = Z - cameraZ;
-    return sy * cp * dx - sp * dy + cy * cp * dz;
-  };
-  const project = (X, Y, Z) => {
-    const dx = X - cameraX;
-    const dy = Y - cameraY;
-    const dz = Z - cameraZ;
-    const cameraXCoord = cy * dx - sy * dz;
-    const cameraYCoord = sy * sp * dx + cp * dy + cy * sp * dz;
-    const cameraZCoord = cameraDepthAt(X, Y, Z);
-    const safeDepth = Math.max(cameraZCoord, near);
-    const scale = focal / safeDepth;
-    return {
-      x: vp.x + cameraXCoord * scale,
-      y: vp.y - cameraYCoord * scale,
-      s: scale,
-      z: Z,
-      cameraDepth: cameraZCoord
-    };
-  };
-  return {
-    yaw,
-    pitch,
-    camX: cameraX,
-    camY: cameraY,
-    cameraDepthAt,
-    project
-  };
-}
+var CAMERA_MAX_YAW_RATE = 1.2;
+var CAMERA_MAX_PITCH_RATE = 1.6;
+var CAMERA_DT_DEFAULT = 1 / 60;
+var limitAngularStep = (prev, desired, maxStep) => {
+  const delta = wrapAngle(desired - prev);
+  const clamped = clamp(delta, -maxStep, maxStep);
+  return wrapAngle(prev + clamped);
+};
 function buildPoseAnchored(yaw, pitch, cameraZ, anchor, anchorScreen, focal, vp, near) {
   const sy = Math.sin(yaw);
   const cy = Math.cos(yaw);
@@ -439,13 +407,19 @@ function solveDriveCameraPose({
   sideLookYaw = 0,
   // desired cameraRelativeYaw from shot director
   cameraRange = CINEMATIC_RANGE_DEFAULT,
-  // distance from focus point
+  // distance from focus point (unused — kept for API compat)
   cameraHeight = CINEMATIC_HEIGHT_DEFAULT,
-  // height above road
+  // height above road (unused — kept for API compat)
   motionYawOffset = 0,
-  // small physics-driven yaw tweak
-  focusPoint = null
-  // {x, y, z} focus point; defaults to anchor
+  // small physics-driven yaw tweak (unused in CINEMATIC — baseline already carries orientation)
+  focusPoint = null,
+  // {x, y, z} focus point; defaults to anchor (unused — kept for API compat)
+  cinematicBaseRelativeYaw = null,
+  // fixed relative yaw at shot start; preserved throughout the shot
+  cinematicBasePitch = null,
+  // fixed relative pitch at shot start (Phase 2.2); defaults to seed pitch
+  dt = CAMERA_DT_DEFAULT
+  // frame delta (s) for angular-velocity limiting (Phase 2.5)
 }) {
   if (mode === CAMERA_MODE_FOLLOW) {
     return solveFollowMode({
@@ -462,7 +436,8 @@ function solveDriveCameraPose({
       desiredPitchOffset,
       maxRlErrorRatio,
       frame,
-      near
+      near,
+      dt
     });
   }
   return solveCinematicMode({
@@ -480,11 +455,9 @@ function solveDriveCameraPose({
     near,
     pathHeading,
     sideLookYaw,
-    cameraRange,
-    cameraHeight,
-    motionYawOffset,
-    focusPoint,
-    desiredPitchOffset
+    cinematicBaseRelativeYaw,
+    cinematicBasePitch,
+    dt
   });
 }
 function solveFollowMode({
@@ -501,7 +474,8 @@ function solveFollowMode({
   desiredPitchOffset,
   maxRlErrorRatio,
   frame,
-  near
+  near,
+  dt
 }) {
   const sR = toSource(contacts.R, contacts);
   const sF = toSource(contacts.F, contacts);
@@ -630,23 +604,35 @@ function solveFollowMode({
     }
     acceptedFraction = lo;
   }
+  const maxYawStep = CAMERA_MAX_YAW_RATE * dt;
+  const maxPitchStep = CAMERA_MAX_PITCH_RATE * dt;
+  let finalCand = finalCandidate;
+  const clampedYaw = limitAngularStep(seed.yaw, finalCandidate.yaw, maxYawStep);
+  const clampedPitch = limitAngularStep(seed.pitch, finalCandidate.pitch, maxPitchStep);
+  if (clampedYaw !== finalCandidate.yaw || clampedPitch !== finalCandidate.pitch) {
+    const rebuilt = buildPose(clampedYaw, clampedPitch);
+    const reeval = rebuilt ? evaluate(clampedYaw, clampedPitch) : null;
+    if (reeval && reeval.visibleRlErrorRatio <= allowedError) {
+      finalCand = reeval;
+    }
+  }
   return {
-    ...finalCandidate.camera,
-    yaw: finalCandidate.yaw,
-    pitch: finalCandidate.pitch,
-    fitError: finalCandidate.visibleRlErrorRatio,
-    fitOk: finalCandidate.visibleRlErrorRatio <= allowedError,
-    rlErrorPx: finalCandidate.rlErrorPx,
-    rlErrorRatio: finalCandidate.rlErrorRatio,
-    visibleRlErrorRatio: finalCandidate.visibleRlErrorRatio,
+    ...finalCand.camera,
+    yaw: finalCand.yaw,
+    pitch: finalCand.pitch,
+    fitError: finalCand.visibleRlErrorRatio,
+    fitOk: finalCand.visibleRlErrorRatio <= allowedError,
+    rlErrorPx: finalCand.rlErrorPx,
+    rlErrorRatio: finalCand.rlErrorRatio,
+    visibleRlErrorRatio: finalCand.visibleRlErrorRatio,
     allowedRlErrorRatio: allowedError,
     acceptedFraction,
     requestedYaw,
     requestedPitch,
     mode: CAMERA_MODE_FOLLOW,
-    screenCarHeading: finalCandidate.screenCarHeading,
-    rlVisible: finalCandidate.rlVisibility > 0.5,
-    rlOccluded: finalCandidate.rlVisibility <= 0.5 && finalCandidate.visibleRlErrorRatio > allowedError
+    screenCarHeading: finalCand.screenCarHeading,
+    rlVisible: finalCand.rlVisibility > 0.5,
+    rlOccluded: finalCand.rlVisibility <= 0.5 && finalCand.visibleRlErrorRatio > allowedError
   };
 }
 function solveCinematicMode({
@@ -664,58 +650,63 @@ function solveCinematicMode({
   near,
   pathHeading,
   sideLookYaw,
-  cameraRange,
-  cameraHeight,
-  motionYawOffset,
-  focusPoint,
-  desiredPitchOffset = 0
+  cinematicBaseRelativeYaw,
+  cinematicBasePitch,
+  dt
 }) {
-  const focus = focusPoint || { x: anchor.x, y: anchor.y + cameraHeight, z: anchor.z };
-  const safeRange = clamp(cameraRange, CINEMATIC_RANGE_MIN, CINEMATIC_RANGE_MAX);
-  const safeSideLookYaw = clamp(sideLookYaw, CINEMATIC_YAW_MIN, CINEMATIC_YAW_MAX);
-  const relativeYawTarget = clamp(
-    wrapAngle(safeSideLookYaw + motionYawOffset),
+  const NEAR = near;
+  const fallbackSeedYaw = Number.isFinite(seed?.yaw) ? seed.yaw : -0.12;
+  const fallbackSeedPitch = Number.isFinite(seed?.pitch) ? seed.pitch : 0.18;
+  const baseRelativeYaw = Number.isFinite(cinematicBaseRelativeYaw) ? wrapAngle(cinematicBaseRelativeYaw) : wrapAngle(fallbackSeedYaw - pathHeading);
+  const baseYaw = wrapAngle(pathHeading + baseRelativeYaw);
+  const basePitchSource = Number.isFinite(cinematicBasePitch) ? cinematicBasePitch : fallbackSeedPitch;
+  const basePitch = clamp(basePitchSource, -MAX_PITCH_ABS, MAX_PITCH_ABS);
+  const requestedRelativeYaw = clamp(
+    wrapAngle(sideLookYaw),
     -MAX_RELATIVE_YAW,
     MAX_RELATIVE_YAW
   );
-  const cameraYawTarget = wrapAngle(pathHeading + relativeYawTarget);
-  const clampedCameraYaw = clamp(cameraYawTarget, -MAX_YAW_ABS, MAX_YAW_ABS);
-  const sy = Math.sin(clampedCameraYaw);
-  const cy = Math.cos(clampedCameraYaw);
-  const effectiveRange = safeRange;
-  const cameraX = focus.x - effectiveRange * sy;
-  const cameraZOrbit = focus.z - effectiveRange * cy;
-  const cameraY = focus.y - 0.5;
-  const cameraPitch = clamp(desiredPitchOffset ?? 0, -0.2, 0.2);
-  const camera = buildPoseFromPosition(
-    clampedCameraYaw,
-    cameraPitch,
-    cameraX,
-    cameraY,
-    cameraZOrbit,
-    focal,
-    vp,
-    near
-  );
-  const evalRes = evaluatePose(camera, anchor, front, rearFar, contacts, frame, near);
-  const baseYawAbs = clamp(pathHeading + motionYawOffset, -MAX_YAW_ABS, MAX_YAW_ABS);
-  const syb = Math.sin(baseYawAbs);
-  const cyb = Math.cos(baseYawAbs);
-  const cbx = focus.x - effectiveRange * syb;
-  const cbz = focus.z - effectiveRange * cyb;
-  const cbm = buildPoseFromPosition(baseYawAbs, cameraPitch, cbx, cameraY, cbz, focal, vp, near);
-  const bmv = evaluatePose(cbm, anchor, front, rearFar, contacts, frame, near);
-  if (!bmv || !Number.isFinite(bmv.visibleRlErrorRatio)) {
+  const targetYaw = wrapAngle(baseYaw + requestedRelativeYaw);
+  const allowedError = Math.max(maxRlErrorRatio, 2e-3);
+  const buildCinematicPose = (yaw, pitch = basePitch) => buildPoseAnchored(yaw, pitch, cameraZ, anchor, anchorScreen, focal, vp, NEAR);
+  const evaluateCandidateAt = (yaw, pitch = basePitch) => {
+    const camera = buildCinematicPose(yaw, pitch);
+    if (!camera) return null;
+    const evaluation = evaluatePose(
+      camera,
+      anchor,
+      front,
+      rearFar,
+      contacts,
+      frame,
+      NEAR
+    );
+    if (!evaluation) return null;
+    return { camera, evaluation, yaw, pitch };
+  };
+  const validateCandidate = (candidate) => {
+    if (!candidate) return false;
+    const ev = candidate.evaluation;
+    if (!Number.isFinite(ev.pR.x) || !Number.isFinite(ev.pR.y) || !Number.isFinite(ev.pF.x) || !Number.isFinite(ev.pF.y) || !Number.isFinite(ev.pRL.x) || !Number.isFinite(ev.pRL.y)) return false;
+    if (ev.pR.cameraDepth <= NEAR || ev.pF.cameraDepth <= NEAR || ev.pRL.cameraDepth <= NEAR) return false;
+    if (ev.visibleRlErrorRatio > allowedError) return false;
+    if (frame) {
+      if (ev.pR.x < -50 || ev.pR.x > frame.width + 50 || ev.pR.y < -50 || ev.pR.y > frame.height + 50) return false;
+    }
+    return true;
+  };
+  const baseline = evaluateCandidateAt(baseYaw);
+  if (!baseline) {
     return solveFollowMode({
       focal,
       vp,
-      cameraZ: cameraZOrbit,
+      cameraZ,
       anchor,
       front,
       rearFar,
       anchorScreen,
       contacts,
-      seed: { yaw: pathHeading, pitch: cameraPitch },
+      seed,
       desiredYawOffset: 0,
       desiredPitchOffset: 0,
       maxRlErrorRatio,
@@ -724,109 +715,89 @@ function solveCinematicMode({
       mode: CAMERA_MODE_FOLLOW
     });
   }
-  const baseError = bmv.visibleRlErrorRatio;
-  const allowedError = Math.max(maxRlErrorRatio, baseError + 0.05);
-  const validateCandidate = (cam, ev) => {
-    if (!ev) return false;
-    if (!Number.isFinite(ev.pR.x) || !Number.isFinite(ev.pR.y) || !Number.isFinite(ev.pF.x) || !Number.isFinite(ev.pF.y) || !Number.isFinite(ev.pRL.x) || !Number.isFinite(ev.pRL.y)) return false;
-    if (ev.pR.cameraDepth <= near || ev.pF.cameraDepth <= near || ev.pRL.cameraDepth <= near) return false;
-    if (!frame) return true;
-    if (ev.pR.x < -50 || ev.pR.x > frame.width + 50 || ev.pR.y < -50 || ev.pR.y > frame.height + 50) return false;
-    if (ev.visibleRlErrorRatio > allowedError) return false;
-    return true;
-  };
-  let finalCamera = camera;
-  let finalEval = evalRes;
-  let acceptedFraction = 1;
-  let fallbackUsed = false;
-  if (!validateCandidate(camera, evalRes)) {
-    const STEP_DEG = 10;
-    const stepRad = STEP_DEG * Math.PI / 180;
-    const targetRel = relativeYawTarget;
-    const absTargetRel = Math.abs(targetRel);
-    const sign = targetRel >= 0 ? 1 : -1;
-    let bestSafe = null;
-    let t = 0;
-    while (t <= absTargetRel) {
-      const relYaw = sign * t;
-      const yawAbs = clamp(wrapAngle(pathHeading + relYaw + motionYawOffset), -MAX_YAW_ABS, MAX_YAW_ABS);
-      const sy2 = Math.sin(yawAbs);
-      const cy2 = Math.cos(yawAbs);
-      const cx2 = focus.x - effectiveRange * sy2;
-      const cz2 = focus.z - effectiveRange * cy2;
-      const cam2 = buildPoseFromPosition(yawAbs, cameraPitch, cx2, cameraY, cz2, focal, vp, near);
-      const ev2 = evaluatePose(cam2, anchor, front, rearFar, contacts, frame, near);
-      if (validateCandidate(cam2, ev2)) {
-        bestSafe = { camera: cam2, eval: ev2, yaw: yawAbs, fraction: t / absTargetRel };
+  const deltaYaw = wrapAngle(targetYaw - baseYaw);
+  const STEP_RAD = 10 * Math.PI / 180;
+  const steps = Math.max(1, Math.ceil(Math.abs(deltaYaw) / STEP_RAD));
+  if (!validateCandidate(baseline)) {
+    return solveFollowMode({
+      focal,
+      vp,
+      cameraZ,
+      anchor,
+      front,
+      rearFar,
+      anchorScreen,
+      contacts,
+      seed,
+      desiredYawOffset: 0,
+      desiredPitchOffset: 0,
+      maxRlErrorRatio,
+      frame,
+      near,
+      mode: CAMERA_MODE_FOLLOW
+    });
+  }
+  let bestSafe = baseline;
+  let acceptedFraction = 0;
+  let firstRejectedFraction = null;
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const yaw = wrapAngle(baseYaw + deltaYaw * t);
+    const candidate = evaluateCandidateAt(yaw);
+    if (!validateCandidate(candidate)) {
+      firstRejectedFraction = t;
+      break;
+    }
+    bestSafe = candidate;
+    acceptedFraction = t;
+  }
+  if (firstRejectedFraction !== null) {
+    let lo = acceptedFraction;
+    let hi = firstRejectedFraction;
+    for (let i = 0; i < 8; i++) {
+      const t = (lo + hi) * 0.5;
+      const yaw = wrapAngle(baseYaw + deltaYaw * t);
+      const candidate = evaluateCandidateAt(yaw);
+      if (validateCandidate(candidate)) {
+        lo = t;
+        bestSafe = candidate;
       } else {
-        break;
+        hi = t;
       }
-      t += stepRad;
     }
-    if (bestSafe) {
-      const loRelStart = Math.abs(bestSafe.yaw - pathHeading - motionYawOffset);
-      const hiRelStart = Math.min(absTargetRel, loRelStart + stepRad);
-      let loRel = loRelStart;
-      let hiRel = hiRelStart;
-      for (let i = 0; i < 7; i++) {
-        const midRel = (loRel + hiRel) * 0.5;
-        const yawMid = clamp(wrapAngle(pathHeading + sign * midRel + motionYawOffset), -MAX_YAW_ABS, MAX_YAW_ABS);
-        const sym = Math.sin(yawMid);
-        const cym = Math.cos(yawMid);
-        const cxm = focus.x - effectiveRange * sym;
-        const czm = focus.z - effectiveRange * cym;
-        const camM = buildPoseFromPosition(yawMid, cameraPitch, cxm, cameraY, czm, focal, vp, near);
-        const evM = evaluatePose(camM, anchor, front, rearFar, contacts, frame, near);
-        if (validateCandidate(camM, evM)) {
-          loRel = midRel;
-          bestSafe = { camera: camM, eval: evM, yaw: yawMid, fraction: Math.abs(midRel) / absTargetRel };
-        } else {
-          hiRel = midRel;
-        }
-      }
-      finalCamera = bestSafe.camera;
-      finalEval = bestSafe.eval;
-      acceptedFraction = bestSafe.fraction;
-    } else {
-      return solveFollowMode({
-        focal,
-        vp,
-        cameraZ: cameraZOrbit,
-        anchor,
-        front,
-        rearFar,
-        anchorScreen,
-        contacts,
-        seed: { yaw: pathHeading, pitch: cameraPitch },
-        desiredYawOffset: 0,
-        desiredPitchOffset: 0,
-        maxRlErrorRatio,
-        frame,
-        near,
-        mode: CAMERA_MODE_FOLLOW
-      });
+    acceptedFraction = lo;
+  }
+  const maxYawStep = CAMERA_MAX_YAW_RATE * dt;
+  const maxPitchStep = CAMERA_MAX_PITCH_RATE * dt;
+  let finalCand = bestSafe;
+  const clampedYaw = limitAngularStep(seed.yaw, bestSafe.yaw, maxYawStep);
+  const clampedPitch = limitAngularStep(seed.pitch, bestSafe.pitch, maxPitchStep);
+  if (clampedYaw !== bestSafe.yaw || clampedPitch !== bestSafe.pitch) {
+    const clampedCand = evaluateCandidateAt(clampedYaw, clampedPitch);
+    if (clampedCand && validateCandidate(clampedCand)) {
+      finalCand = clampedCand;
+      acceptedFraction = Math.max(acceptedFraction, 0);
     }
-    fallbackUsed = true;
   }
   return {
-    ...finalCamera,
-    yaw: finalCamera.yaw,
-    pitch: finalCamera.pitch,
-    camX: finalCamera.camX,
-    camY: finalCamera.camY,
-    fitError: finalEval.visibleRlErrorRatio,
-    fitOk: finalEval.visibleRlErrorRatio <= allowedError,
-    rlErrorPx: finalEval.rlErrorPx,
-    rlErrorRatio: finalEval.rlErrorRatio,
-    visibleRlErrorRatio: finalEval.visibleRlErrorRatio,
+    ...finalCand.camera,
+    yaw: finalCand.yaw,
+    pitch: finalCand.pitch,
+    camX: finalCand.camera.camX,
+    camY: finalCand.camera.camY,
+    fitError: finalCand.evaluation.visibleRlErrorRatio,
+    fitOk: finalCand.evaluation.visibleRlErrorRatio <= allowedError,
+    rlErrorPx: finalCand.evaluation.rlErrorPx,
+    rlErrorRatio: finalCand.evaluation.rlErrorRatio,
+    visibleRlErrorRatio: finalCand.evaluation.visibleRlErrorRatio,
     allowedRlErrorRatio: allowedError,
     acceptedFraction,
-    requestedYaw: clampedCameraYaw,
-    requestedPitch: cameraPitch,
+    requestedYaw: targetYaw,
+    requestedPitch: basePitch,
     mode: CAMERA_MODE_CINEMATIC,
-    cameraRelativeYaw: wrapAngle(finalCamera.yaw - pathHeading),
-    screenCarHeading: finalEval.screenCarHeading,
-    cinematicFallback: fallbackUsed
+    cameraRelativeYaw: wrapAngle(finalCand.yaw - pathHeading),
+    screenCarHeading: finalCand.evaluation.screenCarHeading,
+    cinematicFallback: false
   };
 }
 
@@ -836,6 +807,10 @@ var SHOT_MODE_APPROACH = "APPROACH";
 var SHOT_MODE_SWEEP = "SWEEP";
 var SHOT_MODE_HOLD = "HOLD";
 var SHOT_MODE_RECOVER = "RECOVER";
+function smoothstep01(value) {
+  const t = clamp(value, 0, 1);
+  return t * t * (3 - 2 * t);
+}
 var SIDE_LOOK_YAW_DEG_MIN = 50;
 var SIDE_LOOK_YAW_DEG_MAX = 60;
 var SIDE_LOOK_YAW_RAD_MIN = SIDE_LOOK_YAW_DEG_MIN * Math.PI / 180;
@@ -857,6 +832,7 @@ var SHOT_WINDOWS = [
   // Third right side-look.
   { zStart: 1060, zEnd: 1110, side: 1, lookYawDeg: 56 }
 ];
+var SHOT_CYCLE_LENGTH = 1200;
 function createShotDirectorState() {
   return {
     mode: SHOT_MODE_FOLLOW,
@@ -878,10 +854,19 @@ function createShotDirectorState() {
   };
 }
 function updateShotDirector(state, carZ, lookahead) {
+  const cycleIndex = Math.floor(carZ / SHOT_CYCLE_LENGTH);
+  const cycleZ = carZ - cycleIndex * SHOT_CYCLE_LENGTH;
+  const cycleOffset = cycleIndex * SHOT_CYCLE_LENGTH;
+  const sideSign = cycleIndex % 2 === 0 ? 1 : -1;
   let activeWindow = null;
   for (const w of SHOT_WINDOWS) {
-    if (carZ >= w.zStart && carZ <= w.zEnd) {
-      activeWindow = w;
+    if (cycleZ >= w.zStart && cycleZ <= w.zEnd) {
+      activeWindow = {
+        ...w,
+        side: w.side * sideSign,
+        zStart: w.zStart + cycleOffset,
+        zEnd: w.zEnd + cycleOffset
+      };
       break;
     }
   }
@@ -936,14 +921,26 @@ function updateShotDirector(state, carZ, lookahead) {
       }
     }
   }
+  let sideLookYaw = 0;
+  if (state.mode === SHOT_MODE_APPROACH) {
+    sideLookYaw = state.sideLookYawTarget * smoothstep01(state.phase);
+  } else if (state.mode === SHOT_MODE_SWEEP || state.mode === SHOT_MODE_HOLD) {
+    sideLookYaw = state.sideLookYawTarget;
+  } else if (state.mode === SHOT_MODE_RECOVER) {
+    sideLookYaw = state.sideLookYawTarget * (1 - smoothstep01(state.phase));
+  }
   let shotProgress = 0;
   if (state.mode === SHOT_MODE_APPROACH) shotProgress = state.phase * 0.25;
   if (state.mode === SHOT_MODE_SWEEP) shotProgress = 0.25 + state.phase * 0.25;
   if (state.mode === SHOT_MODE_HOLD) shotProgress = 0.5 + state.phase * 0.25;
   if (state.mode === SHOT_MODE_RECOVER) shotProgress = 0.75 + state.phase * 0.25;
   let cameraRangeTarget = 1;
-  if (state.mode === SHOT_MODE_SWEEP || state.mode === SHOT_MODE_HOLD) {
-    cameraRangeTarget = 0.85 + 0.15 * Math.sin(state.phase * Math.PI);
+  if (state.mode === SHOT_MODE_APPROACH) {
+    cameraRangeTarget = 1 - 0.1 * smoothstep01(state.phase);
+  } else if (state.mode === SHOT_MODE_SWEEP || state.mode === SHOT_MODE_HOLD) {
+    cameraRangeTarget = 0.9;
+  } else if (state.mode === SHOT_MODE_RECOVER) {
+    cameraRangeTarget = 0.9 + 0.1 * smoothstep01(state.phase);
   }
   let compositionTarget = 0;
   if (state.side !== 0 && (state.mode === SHOT_MODE_SWEEP || state.mode === SHOT_MODE_HOLD)) {
@@ -953,7 +950,10 @@ function updateShotDirector(state, carZ, lookahead) {
     mode: state.mode,
     phase: state.phase,
     side: state.side,
+    sideLookYaw,
+    // effective current angle
     sideLookYawTarget: state.sideLookYawTarget,
+    // peak requested angle
     shotProgress,
     cameraRangeTarget,
     compositionTarget
@@ -3722,6 +3722,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const intentAlpha = dtDrive > 0 ? 1 - Math.exp(-dtDrive / 0.45) : 0;
   drawDrive.cameraIntentYaw = (drawDrive.cameraIntentYaw || 0) + (yawOffsetTarget - (drawDrive.cameraIntentYaw || 0)) * intentAlpha;
   drawDrive.cameraIntentPitch = (drawDrive.cameraIntentPitch || 0) + (pitchOffsetTarget - (drawDrive.cameraIntentPitch || 0)) * intentAlpha;
+  const previousShotMode = drawDrive.shotMode || SHOT_MODE_FOLLOW;
   const diagSnapshot = {
     carZ: motion.carZW,
     camZ,
@@ -3750,8 +3751,9 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     acceptedFraction: null,
     diag: null
   };
+  const effectiveFocal = FOCAL / (shotIntent.cameraRangeTarget || 1);
   const cameraPose = solveDriveCameraPose({
-    focal: FOCAL,
+    focal: effectiveFocal,
     vp: VP,
     cameraZ: cameraWorldZ,
     anchor: cameraRear,
@@ -3761,16 +3763,19 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     contacts: DRIVE_SPRITE_CONTACTS,
     mode: cameraMode,
     pathHeading: motion.pathHeadingRad,
-    sideLookYaw: shotIntent.sideLookYawTarget,
+    sideLookYaw: shotIntent.sideLookYaw,
     cameraRange: shotIntent.cameraRangeTarget * 7,
-    // cameraRangeTarget is 0..1 multiplier → metres (base 7 m)
+    // kept for API compat (unused)
     cameraHeight: 1.6,
     motionYawOffset,
+    cinematicBaseRelativeYaw: drawDrive.cinematicBaseRelativeYaw,
+    cinematicBasePitch: drawDrive.cinematicBasePitch,
     // FOLLOW-mode desired offsets (only used in FOLLOW mode).
     desiredYawOffset: drawDrive.cameraIntentYaw,
     desiredPitchOffset: drawDrive.cameraIntentPitch,
     maxRlErrorRatio: drawDrive.cameraErrorLimit,
     frame: { width: W, height: H },
+    dt: dtDrive,
     seed: {
       yaw: Number.isFinite(drawDrive.cameraYaw) ? drawDrive.cameraYaw : -0.12,
       pitch: Number.isFinite(drawDrive.cameraPitch) ? drawDrive.cameraPitch : 0.18
@@ -3860,12 +3865,39 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     }
   }
   diagRecord(diagSnapshot);
+  const shotSnapshot = [
+    shotIntent.mode,
+    cameraPose.mode,
+    shotIntent.side
+  ].join(":");
+  if (drawDrive.lastShotSnapshot !== shotSnapshot) {
+    drawDrive.lastShotSnapshot = shotSnapshot;
+    parkLog(
+      `[SHOT] z=${motion.carZW.toFixed(2)} director=${shotIntent.mode} phase=${shotIntent.phase.toFixed(2)} side=${shotIntent.side} targetYaw=${(shotIntent.sideLookYaw * 180 / Math.PI).toFixed(1)}\xB0 camera=${cameraPose.mode} actualYaw=${(cameraPose.yaw * 180 / Math.PI).toFixed(1)}\xB0 accepted=${cameraPose.acceptedFraction?.toFixed(3)} fit=${cameraPose.fitError}`
+    );
+  }
+  if (motion.carZW >= 220 && !drawDrive.shot220Logged) {
+    drawDrive.shot220Logged = true;
+    parkLog(
+      `[SHOT PROBE 220] z=${motion.carZW.toFixed(2)} director=${shotIntent.mode} camera=${cameraPose.mode}`
+    );
+  }
   drawDrive.cameraYaw = cameraPose.yaw;
   drawDrive.cameraPitch = cameraPose.pitch;
   drawDrive.cameraFitError = cameraPose.fitError;
   drawDrive.cameraRlError = cameraPose.rlErrorRatio;
   drawDrive.cameraAcceptedFraction = cameraPose.acceptedFraction;
   drawDrive.cameraMode = cameraPose.mode;
+  if (isCinematic && previousShotMode === SHOT_MODE_FOLLOW) {
+    const previousCameraYaw = Number.isFinite(drawDrive.cameraYaw) ? drawDrive.cameraYaw : -0.12;
+    const previousCameraPitch = Number.isFinite(drawDrive.cameraPitch) ? drawDrive.cameraPitch : 0.18;
+    drawDrive.cinematicBaseRelativeYaw = previousCameraYaw - motion.pathHeadingRad;
+    drawDrive.cinematicBasePitch = previousCameraPitch;
+  }
+  if (!isCinematic) {
+    drawDrive.cinematicBaseRelativeYaw = null;
+    drawDrive.cinematicBasePitch = null;
+  }
   drawDrive.shotMode = shotIntent.mode;
   drawDrive.shotPhase = shotIntent.phase;
   drawDrive.shotSide = shotIntent.side;
@@ -5119,6 +5151,11 @@ function ParkingPane() {
             drawDrive.cameraErrorLimit = 0.035;
             drawDrive.cameraYaw = -0.12;
             drawDrive.cameraPitch = 0.18;
+            drawDrive.cinematicBaseRelativeYaw = null;
+            drawDrive.cinematicBasePitch = null;
+            drawDrive.shotMode = SHOT_MODE_FOLLOW;
+            drawDrive.lastShotSnapshot = null;
+            drawDrive.shot220Logged = false;
             drawDrive.cameraFitError = NaN;
             drawDrive.cameraFocused = false;
             driveRef.current.active = true;

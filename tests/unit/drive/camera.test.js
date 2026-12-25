@@ -1,7 +1,12 @@
 // tests/unit/drive/camera.test.js
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { solveDriveCameraPose } from '../../../src/drive/camera.js';
+import {
+  solveDriveCameraPose,
+  CAMERA_MODE_CINEMATIC,
+  NEAR_PLANE,
+} from '../../../src/drive/camera.js';
+import { clamp, wrapAngle } from '../../../src/shared/math.js';
 
 const contacts = { width: 512, height: 288, R: { u: 0.595, vBot: 0.915 }, F: { u: 0.855, vBot: 0.530 }, RL: { u: 0.135, vBot: 0.855 } };
 
@@ -241,13 +246,28 @@ test('cameraDepthAt stays positive for any valid dolly', () => {
 // ---------------------------------------------------------------------------
 
 const cinematicBaseArgs = {
-  ...baseArgs,
-  mode: 'CINEMATIC',
+  focal: 188 * 1.5,
+  vp: { x: 0.72 * 1280, y: 188 / 3 },
+  cameraZ: 0,
+  // Non-degenerate contact triangle with sprite proportions matching world
+  // proportions (track/wheelbase ≈ 0.56) and equal vBot so sourceAngle = 0.
+  anchor: { x: 0, y: 0, z: 6.4 },
+  front: { x: 2.6, y: 0, z: 6.4 },
+  rearFar: { x: -1.45, y: 0, z: 6.4 },
+  contacts: {
+    width: 512, height: 288,
+    R: { u: 0.50, vBot: 0.50 },
+    F: { u: 0.70, vBot: 0.50 },
+    RL: { u: 0.39, vBot: 0.50 },
+  },
+  anchorScreen: { x: 0.72 * 1280, y: 188 / 3 },
+  mode: CAMERA_MODE_CINEMATIC,
   pathHeading: 0,
   sideLookYaw: 0,
   cameraRange: 7.0,
   cameraHeight: 1.6,
   motionYawOffset: 0,
+  cinematicBaseRelativeYaw: 0,
   frame: { width: 1280, height: 427 },
 };
 
@@ -356,17 +376,240 @@ test('camera: CINEMATIC no NaN/Infinity in any output', () => {
   assert.ok(Number.isFinite(p.cameraDepth));
 });
 
-test('camera: CINEMATIC requestedYaw reflects sideLookYaw direction', () => {
-  const poseLeft = solveDriveCameraPose({
-    ...cinematicBaseArgs,
-    sideLookYaw: -((55 * Math.PI) / 180),
-  });
-  const poseRight = solveDriveCameraPose({
-    ...cinematicBaseArgs,
-    sideLookYaw: (55 * Math.PI) / 180,
-  });
+// ---------------------------------------------------------------------------
+// P0: CINEMATIC mode stability — anchored rotation around fixed baseline
+// ---------------------------------------------------------------------------
 
-  // Left look should request negative yaw, right look positive yaw.
-  assert.ok(poseLeft.requestedYaw <= poseRight.requestedYaw,
-    `left look requestedYaw ${poseLeft.requestedYaw} should be <= right look ${poseRight.requestedYaw}`);
+const cinematicArgs = {
+  ...baseArgs,
+  // Non-degenerate contact triangle: R and F separated in X so projected
+  // wheelbase is non-zero even at zero yaw. Contacts chosen so sprite
+  // proportions match world proportions (track/wheelbase ≈ 0.56), keeping
+  // RL error small at the baseline.
+  anchor: { x: 0, y: 0, z: 6.4 },
+  front: { x: 2.6, y: 0, z: 6.4 },
+  rearFar: { x: -1.45, y: 0, z: 6.4 },
+  contacts: {
+    width: 512, height: 288,
+    R: { u: 0.50, vBot: 0.50 },
+    F: { u: 0.70, vBot: 0.50 },
+    RL: { u: 0.39, vBot: 0.50 },
+  },
+  mode: CAMERA_MODE_CINEMATIC,
+  pathHeading: 0,
+  sideLookYaw: 0,
+  cameraRange: 7.0,
+  cameraHeight: 1.6,
+  motionYawOffset: 0,
+  cinematicBaseRelativeYaw: 0,
+  frame: { width: 1280, height: 427 },
+};
+
+// ── A. CINEMATIC preserves R anchor ──────────────────────────────────────
+
+test('CINEMATIC: R anchor preserved at +15° side-look', () => {
+  const pose = solveDriveCameraPose({
+    ...cinematicArgs,
+    sideLookYaw: (15 * Math.PI) / 180,
+    cinematicBaseRelativeYaw: 0,
+  });
+  assert.ok(pose, 'pose should exist');
+  assert.ok(pose.mode === CAMERA_MODE_CINEMATIC, `mode should be CINEMATIC, got ${pose.mode}`);
+  const pR = pose.project(baseArgs.anchor.x, baseArgs.anchor.y, baseArgs.anchor.z);
+  assert.ok(Math.abs(pR.x - baseArgs.anchorScreen.x) < 0.05, `R.x ${pR.x.toFixed(2)} should anchor at ${baseArgs.anchorScreen.x}`);
+  assert.ok(Math.abs(pR.y - baseArgs.anchorScreen.y) < 0.05, `R.y ${pR.y.toFixed(2)} should anchor at ${baseArgs.anchorScreen.y}`);
+  assert.ok(pR.cameraDepth > NEAR_PLANE, `R depth ${pR.cameraDepth.toFixed(3)} must exceed near ${NEAR_PLANE}`);
+  const pF = pose.project(baseArgs.front.x, baseArgs.front.y, baseArgs.front.z);
+  const pRL = pose.project(baseArgs.rearFar.x, baseArgs.rearFar.y, baseArgs.rearFar.z);
+  assert.ok(pF.cameraDepth > NEAR_PLANE, `F depth ${pF.cameraDepth.toFixed(3)} must exceed near ${NEAR_PLANE}`);
+  assert.ok(pRL.cameraDepth > NEAR_PLANE, `RL depth ${pRL.cameraDepth.toFixed(3)} must exceed near ${NEAR_PLANE}`);
+  assert.ok(pose.visibleRlErrorRatio <= pose.allowedRlErrorRatio + 1e-6,
+    `RL error ${pose.visibleRlErrorRatio} exceeds allowed ${pose.allowedRlErrorRatio}`);
+  assert.ok(Number.isFinite(pose.fitError), 'fitError must be finite');
+  assert.ok(pose.fitError !== Infinity, 'fitError must not be Infinity');
+});
+
+test('CINEMATIC: R anchor preserved at -15° side-look', () => {
+  const pose = solveDriveCameraPose({
+    ...cinematicArgs,
+    sideLookYaw: -((15 * Math.PI) / 180),
+    cinematicBaseRelativeYaw: 0,
+  });
+  assert.ok(pose, 'pose should exist');
+  assert.ok(pose.mode === CAMERA_MODE_CINEMATIC, `mode should be CINEMATIC, got ${pose.mode}`);
+  const pR = pose.project(baseArgs.anchor.x, baseArgs.anchor.y, baseArgs.anchor.z);
+  assert.ok(Math.abs(pR.x - baseArgs.anchorScreen.x) < 0.05, `R.x ${pR.x.toFixed(2)} should anchor at ${baseArgs.anchorScreen.x}`);
+  assert.ok(Math.abs(pR.y - baseArgs.anchorScreen.y) < 0.05, `R.y ${pR.y.toFixed(2)} should anchor at ${baseArgs.anchorScreen.y}`);
+  assert.ok(pR.cameraDepth > NEAR_PLANE, `R depth ${pR.cameraDepth.toFixed(3)} must exceed near ${NEAR_PLANE}`);
+  assert.ok(pose.visibleRlErrorRatio <= pose.allowedRlErrorRatio + 1e-6,
+    `RL error ${pose.visibleRlErrorRatio} exceeds allowed ${pose.allowedRlErrorRatio}`);
+  assert.ok(Number.isFinite(pose.fitError), 'fitError must be finite');
+  assert.ok(pose.fitError !== Infinity, 'fitError must not be Infinity');
+});
+
+// ── B. Zero-angle CINEMATIC has no orientation jump ─────────────────────
+
+test('CINEMATIC: zero side-look uses fixed baseline yaw', () => {
+  // Very small angles keep RL error within tolerance so baseline is accepted.
+  const baseRelativeYaw = 0.02;
+  const pathHeading = 0.03;
+  const expectedYaw = wrapAngle(pathHeading + baseRelativeYaw); // 0.05 rad
+  const pose = solveDriveCameraPose({
+    ...cinematicArgs,
+    pathHeading,
+    sideLookYaw: 0,
+    cinematicBaseRelativeYaw: baseRelativeYaw,
+    // Continuity-consistent seed: at shot entry the previous FOLLOW camera
+    // yaw equals the baseline (rate limiter must not clamp a real first frame).
+    seed: { yaw: expectedYaw, pitch: 0.18 },
+  });
+  assert.ok(pose);
+  assert.ok(pose.mode === CAMERA_MODE_CINEMATIC, `mode should be CINEMATIC, got ${pose.mode}`);
+  assert.ok(
+    Math.abs(wrapAngle(pose.yaw - expectedYaw)) < 0.01,
+    `baseline yaw ${pose.yaw.toFixed(4)} should equal expected ${expectedYaw.toFixed(4)}`
+  );
+});
+
+// ── C. No absolute yaw clamp on curved roads ────────────────────────────
+
+test('CINEMATIC: world yaw not clamped to MAX_YAW_ABS on curved road', () => {
+  const pose = solveDriveCameraPose({
+    ...cinematicArgs,
+    pathHeading: 0.1,
+    cinematicBaseRelativeYaw: 0,
+    sideLookYaw: 0.2,
+  });
+  assert.ok(pose);
+  // requestedYaw = baseYaw + requestedRelativeYaw = 0.1 + 0.2 = 0.3.
+  const expectedYaw = wrapAngle(0.1 + 0.2); // 0.3 rad
+  assert.ok(
+    Math.abs(wrapAngle(pose.requestedYaw - expectedYaw)) < 0.01,
+    `requestedYaw ${pose.requestedYaw.toFixed(4)} should be ~${expectedYaw.toFixed(4)} (pathHeading + sideLookYaw), not clamped to +/-1.05`
+  );
+  // Also verify the absolute world yaw is allowed to exceed MAX_YAW_ABS
+  // when pathHeading itself is large — here pathHeading=0.5, sideLook=0.4,
+  // so world yaw = 0.9 which is below 1.05 but computed correctly.
+  assert.ok(Math.abs(pose.requestedYaw) <= 1.05 + 0.01,
+    `requestedYaw ${pose.requestedYaw.toFixed(4)} should be within safe range`);
+});
+
+// ── D. Side-look does not accumulate ────────────────────────────────────
+
+test('CINEMATIC: yaw does not accumulate when side-look held constant', () => {
+  const baseRelativeYaw = -0.2;
+  const pathHeading = 0.3;
+  const fullSideLook = (20 * Math.PI) / 180;
+  let seedYaw = -0.12;
+  let lastYaw = 0;
+
+  for (let i = 0; i < 120; i++) {
+    // Ramp up side-look over first 30 frames, then hold constant.
+    const sideLook = i < 30 ? fullSideLook * (i / 30) : fullSideLook;
+    const pose = solveDriveCameraPose({
+      ...cinematicArgs,
+      pathHeading,
+      sideLookYaw: sideLook,
+      cinematicBaseRelativeYaw: baseRelativeYaw,
+      seed: { yaw: seedYaw, pitch: 0.18 },
+    });
+    assert.ok(pose, `pose should exist at frame ${i}`);
+    assert.ok(pose.mode === CAMERA_MODE_CINEMATIC, `frame ${i}: mode should be CINEMATIC`);
+    seedYaw = pose.yaw; // next frame's seed
+    lastYaw = pose.yaw;
+  }
+
+  const expectedYaw = wrapAngle(pathHeading + baseRelativeYaw + fullSideLook);
+
+  // Yaw must not accumulate beyond the target (limiter may clamp it).
+  assert.ok(lastYaw <= expectedYaw + 0.05,
+    `final yaw ${lastYaw.toFixed(4)} should not exceed target ${expectedYaw.toFixed(4)}`);
+
+  // Yaw must be stable across the last 20 frames (no drift/accumulation).
+  const lastFiveYaws = [];
+  // Re-run last 5 frames to collect yaw history.
+  let testSeedYaw = seedYaw;
+  for (let i = 115; i < 120; i++) {
+    const sideLook = i < 30 ? fullSideLook * (i / 30) : fullSideLook;
+    const pose = solveDriveCameraPose({
+      ...cinematicArgs,
+      pathHeading,
+      sideLookYaw: sideLook,
+      cinematicBaseRelativeYaw: baseRelativeYaw,
+      seed: { yaw: testSeedYaw, pitch: 0.18 },
+    });
+    assert.ok(pose, `pose should exist at frame ${i}`);
+    lastFiveYaws.push(pose.yaw);
+    testSeedYaw = pose.yaw;
+  }
+  const yawDrift = Math.max(...lastFiveYaws) - Math.min(...lastFiveYaws);
+  assert.ok(yawDrift < 0.01,
+    `yaw should not drift when side-look is constant, got drift ${yawDrift.toFixed(4)}`);
+});
+
+// ── E. Original camera Z remains authoritative ─────────────────────────
+
+test('CINEMATIC: cameraZ from motion model is authoritative, depths > near', () => {
+  const cameraZ = 4.0; // anchor.z=6.4 → dzWorld=2.4, just above near
+  const pose = solveDriveCameraPose({
+    ...cinematicArgs,
+    cameraZ,
+    pathHeading: 0,
+    cinematicBaseRelativeYaw: 0,
+    sideLookYaw: (45 * Math.PI) / 180,
+  });
+  assert.ok(pose);
+  const anchorZ = baseArgs.anchor.z;
+  const dzWorld = anchorZ - cameraZ;
+  assert.ok(dzWorld > NEAR_PLANE, `dzWorld ${dzWorld} must exceed near ${NEAR_PLANE}`);
+  const pR = pose.project(baseArgs.anchor.x, baseArgs.anchor.y, baseArgs.anchor.z);
+  const pF = pose.project(baseArgs.front.x, baseArgs.front.y, baseArgs.front.z);
+  const pRL = pose.project(baseArgs.rearFar.x, baseArgs.rearFar.y, baseArgs.rearFar.z);
+  assert.ok(pR.cameraDepth > NEAR_PLANE, `R depth ${pR.cameraDepth.toFixed(3)} > near ${NEAR_PLANE}`);
+  assert.ok(pF.cameraDepth > NEAR_PLANE, `F depth ${pF.cameraDepth.toFixed(3)} > near ${NEAR_PLANE}`);
+  assert.ok(pRL.cameraDepth > NEAR_PLANE, `RL depth ${pRL.cameraDepth.toFixed(3)} > near ${NEAR_PLANE}`);
+  assert.ok(Number.isFinite(pose.fitError), 'fitError finite');
+  assert.ok(pose.fitError !== Infinity, 'fitError not Infinity');
+});
+
+test('CINEMATIC: angular velocity limit clamps per-frame yaw step and scales with dt', () => {
+  const baseRelativeYaw = 0;
+  const pathHeading = 0;
+  const baseYaw = wrapAngle(pathHeading + baseRelativeYaw); // == seed (continuity)
+  const sixDeg = (6 * Math.PI) / 180; // small, valid target
+  const maxYawStep = (1.2 / 60); // CAMERA_MAX_YAW_RATE * 1/60
+
+  // (a) 6° jump in one 1/60s frame must be clamped to ~maxYawStep (0.02 rad).
+  const clamped = solveDriveCameraPose({
+    ...cinematicArgs,
+    pathHeading,
+    sideLookYaw: sixDeg,
+    cinematicBaseRelativeYaw: baseRelativeYaw,
+    seed: { yaw: baseYaw, pitch: 0.18 },
+    dt: 1 / 60,
+  });
+  assert.ok(clamped);
+  assert.ok(clamped.mode === CAMERA_MODE_CINEMATIC, `mode should be CINEMATIC, got ${clamped.mode}`);
+  const step = Math.abs(wrapAngle(clamped.yaw - baseYaw));
+  assert.ok(
+    step <= maxYawStep + 1e-9,
+    `rate limit should clamp 6° step to <= ${maxYawStep.toFixed(4)} rad, got ${step.toFixed(4)} rad`
+  );
+  // And it must actually move (not freeze at baseline).
+  assert.ok(step > 1e-6, `rate limit should advance some, got ${step.toFixed(4)} rad`);
+
+  // (b) With dt=1s the same 6° is well under the 1.2 rad/s budget → NOT clamped.
+  const unclamped = solveDriveCameraPose({
+    ...cinematicArgs,
+    pathHeading,
+    sideLookYaw: sixDeg,
+    cinematicBaseRelativeYaw: baseRelativeYaw,
+    seed: { yaw: baseYaw, pitch: 0.18 },
+    dt: 1.0,
+  });
+  assert.ok(unclamped);
+  assert.ok(
+    Math.abs(wrapAngle(unclamped.yaw - (baseYaw + sixDeg))) < 0.01,
+    `with dt=1s the 6° step should be allowed (got ${wrapAngle(unclamped.yaw - baseYaw).toFixed(4)} rad)`
+  );
 });

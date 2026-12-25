@@ -18,6 +18,12 @@ export const SHOT_MODE_SWEEP = 'SWEEP';
 export const SHOT_MODE_HOLD = 'HOLD';
 export const SHOT_MODE_RECOVER = 'RECOVER';
 
+// Smoothstep interpolation: 0→0, 0.5→0.5, 1→1 with smooth ends.
+function smoothstep01(value) {
+  const t = clamp(value, 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
 // Side-look angles (radians).
 export const SIDE_LOOK_YAW_DEG_MIN = 50;
 export const SIDE_LOOK_YAW_DEG_MAX = 60;
@@ -48,6 +54,10 @@ export const SHOT_WINDOWS = [
   { zStart: 1060, zEnd: 1110, side: +1, lookYawDeg: 56 },
 ];
 
+// Total length of one shot cycle (metres of world Z). The six windows repeat
+// every SHOT_CYCLE_LENGTH; odd cycles invert the look direction.
+export const SHOT_CYCLE_LENGTH = 1200;
+
 export function createShotDirectorState() {
   return {
     mode: SHOT_MODE_FOLLOW,
@@ -72,11 +82,27 @@ export function createShotDirectorState() {
  * @returns {object} shot intent { mode, phase, side, sideLookYawTarget, shotProgress, cameraRangeTarget, compositionTarget }
  */
 export function updateShotDirector(state, carZ, lookahead) {
-  // Find the active shot window for the current carZ.
+  // ── Cycle mapping (Phase 4) ──────────────────────────────────────────
+  // Map absolute carZ into the current 1200m cycle. The six pattern windows
+  // repeat each cycle; odd cycles invert the look direction. Windows are
+  // stored ABSOLUTE (zStart/zEnd offset by the cycle) so stateEnterZ and the
+  // recovery duration stay continuous across cycle boundaries.
+  const cycleIndex = Math.floor(carZ / SHOT_CYCLE_LENGTH);
+  const cycleZ = carZ - cycleIndex * SHOT_CYCLE_LENGTH;
+  const cycleOffset = cycleIndex * SHOT_CYCLE_LENGTH;
+  const sideSign = cycleIndex % 2 === 0 ? 1 : -1;
+
+  // Find the active shot window within the current cycle (cycleZ space).
   let activeWindow = null;
   for (const w of SHOT_WINDOWS) {
-    if (carZ >= w.zStart && carZ <= w.zEnd) {
-      activeWindow = w;
+    if (cycleZ >= w.zStart && cycleZ <= w.zEnd) {
+      // Store absolute window: absolute z-range + inverted side for odd cycles.
+      activeWindow = {
+        ...w,
+        side: w.side * sideSign,
+        zStart: w.zStart + cycleOffset,
+        zEnd: w.zEnd + cycleOffset,
+      };
       break;
     }
   }
@@ -149,6 +175,21 @@ export function updateShotDirector(state, carZ, lookahead) {
 
   // ── Compute outputs ─────────────────────────────────────────────
 
+  // Effective side-look angle: interpolated per mode.
+  // sideLookYawTarget stays as the full requested angle — never overwritten.
+  let sideLookYaw = 0;
+
+  if (state.mode === SHOT_MODE_APPROACH) {
+    sideLookYaw = state.sideLookYawTarget * smoothstep01(state.phase);
+  } else if (
+    state.mode === SHOT_MODE_SWEEP ||
+    state.mode === SHOT_MODE_HOLD
+  ) {
+    sideLookYaw = state.sideLookYawTarget;
+  } else if (state.mode === SHOT_MODE_RECOVER) {
+    sideLookYaw = state.sideLookYawTarget * (1 - smoothstep01(state.phase));
+  }
+
   // Overall shot progress (0 = follow, 1 = end of recover).
   let shotProgress = 0;
   if (state.mode === SHOT_MODE_APPROACH) shotProgress = state.phase * 0.25;
@@ -156,10 +197,20 @@ export function updateShotDirector(state, carZ, lookahead) {
   if (state.mode === SHOT_MODE_HOLD) shotProgress = 0.5 + state.phase * 0.25;
   if (state.mode === SHOT_MODE_RECOVER) shotProgress = 0.75 + state.phase * 0.25;
 
-  // Camera range target: pull closer during side-look for dramatic framing.
+  // Camera range target: smooth pull-in for dramatic framing.
+  // APPROACH: 1.00 → 0.90 (smoothstep), SWEEP/HOLD: hold 0.90,
+  // RECOVER: 0.90 → 1.00 (smoothstep), FOLLOW: 1.00. Continuous across
+  // every state boundary so there is no zoom jump.
   let cameraRangeTarget = 1;
-  if (state.mode === SHOT_MODE_SWEEP || state.mode === SHOT_MODE_HOLD) {
-    cameraRangeTarget = 0.85 + 0.15 * Math.sin(state.phase * Math.PI);
+  if (state.mode === SHOT_MODE_APPROACH) {
+    cameraRangeTarget = 1.0 - 0.10 * smoothstep01(state.phase); // 1.00 → 0.90
+  } else if (
+    state.mode === SHOT_MODE_SWEEP ||
+    state.mode === SHOT_MODE_HOLD
+  ) {
+    cameraRangeTarget = 0.90;
+  } else if (state.mode === SHOT_MODE_RECOVER) {
+    cameraRangeTarget = 0.90 + 0.10 * smoothstep01(state.phase); // 0.90 → 1.00
   }
 
   // Composition target: shift framing toward the side being looked at.
@@ -172,7 +223,8 @@ export function updateShotDirector(state, carZ, lookahead) {
     mode: state.mode,
     phase: state.phase,
     side: state.side,
-    sideLookYawTarget: state.sideLookYawTarget,
+    sideLookYaw,                 // effective current angle
+    sideLookYawTarget: state.sideLookYawTarget, // peak requested angle
     shotProgress,
     cameraRangeTarget,
     compositionTarget,

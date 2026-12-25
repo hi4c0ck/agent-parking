@@ -10,6 +10,7 @@ import {
   LOOKAHEAD_DISTANCES,
   roadHeadingAt,
   roadCurvatureAt,
+  wrapAngle,
 } from '../../../src/drive/motion.js';
 
 // ── A. Straight road, constant speed ───────────────────────────────
@@ -195,4 +196,78 @@ test('motion: same world position gives same state', () => {
   assert.equal(state1.carZ, state2.carZ);
   assert.equal(state1.speedMps, state2.speedMps);
   assert.equal(state1.latCurrent, state2.latCurrent);
+});
+
+// ── J. Vehicle heading (Phase 1: atan2(velocityX, velocityZ)) ──────
+
+test('motion: heading near zero on near-straight road (regression for ~90deg bug)', () => {
+  const state = createDriveMotionState();
+  // Warm up on the near-straight road at low speed to stay near a flat section.
+  for (let i = 0; i < 40; i++) {
+    computeDriveMotion(state, { throttle: 0.6, brake: 0, steerLeft: false, steerRight: false }, 0.016);
+  }
+  const r = computeDriveMotion(state, { throttle: 0.6, brake: 0, steerLeft: false, steerRight: false }, 0.016);
+
+  // OLD bug: atan2(velocityZ, velocityX) gave ~90deg (atan2(speed, ~0)).
+  // NEW: atan2(velocityX, velocityZ) ≈ pathHeading ≈ 0 on a gentle road.
+  assert.ok(Math.abs(r.vehicleHeadingRad) < 0.15,
+    `vehicleHeading ${r.vehicleHeadingRad.toFixed(4)} should be near 0, not ~1.57`);
+  // And it must agree with the road path heading.
+  assert.ok(
+    Math.abs(wrapAngle(r.vehicleHeadingRad - r.pathHeadingRad)) < 0.1,
+    `vehicleHeading ${r.vehicleHeadingRad.toFixed(4)} should track pathHeading ${r.pathHeadingRad.toFixed(4)}`
+  );
+});
+
+test('motion: vehicleHeading tracks pathHeading while curving', () => {
+  const state = createDriveMotionState();
+  let maxDev = 0;
+  for (let i = 0; i < 400; i++) {
+    const r = computeDriveMotion(state, { throttle: 1, brake: 0, steerLeft: false, steerRight: false }, 0.016);
+    if (r.speedMps > 2) {
+      const dev = Math.abs(wrapAngle(r.vehicleHeadingRad - r.pathHeadingRad));
+      if (dev > maxDev) maxDev = dev;
+    }
+  }
+  // Vehicle follows the road; heading should track path heading closely.
+  assert.ok(maxDev < 0.25, `max heading dev ${maxDev.toFixed(4)} too large vs pathHeading`);
+});
+
+test('motion: yawRate has correct sign during left and right turns', () => {
+  const state = createDriveMotionState();
+  const THRESH = 0.001;
+  let posYaw = 0, negYaw = 0, posCurv = 0, negCurv = 0;
+  for (let i = 0; i < 1500; i++) {
+    const r = computeDriveMotion(state, { throttle: 1, brake: 0, steerLeft: false, steerRight: false }, 0.016);
+    if (r.speedMps < 2) continue;
+    const curv = roadCurvatureAt(r.carZ);
+    if (r.yawRateRadS > THRESH) { posYaw++; if (curv > 0) posCurv++; }
+    if (r.yawRateRadS < -THRESH) { negYaw++; if (curv < 0) negCurv++; }
+  }
+  // Over a full drive we must see both directions of turn.
+  assert.ok(posYaw > 50 && negYaw > 50,
+    `expected both left/right turns, got pos=${posYaw} neg=${negYaw}`);
+  // Sign of yawRate should agree with road curvature sign (car follows road).
+  assert.ok(posCurv > posYaw * 0.7, `positive yawRate should accompany positive curvature: ${posCurv}/${posYaw}`);
+  assert.ok(negCurv > negYaw * 0.7, `negative yawRate should accompany negative curvature: ${negCurv}/${negYaw}`);
+});
+
+test('motion: no NaN/Infinity in heading during accel, braking, stationary', () => {
+  const state = createDriveMotionState();
+  const frames = [
+    { throttle: 1, brake: 0, steerLeft: false, steerRight: false }, // accel
+    { throttle: 0, brake: 1, steerLeft: false, steerRight: false }, // brake
+    { throttle: 0, brake: 0, steerLeft: true, steerRight: false }, // left steer
+    { throttle: 0, brake: 0, steerLeft: false, steerRight: true }, // right steer
+    { throttle: 0, brake: 0, steerLeft: false, steerRight: false }, // coast/stationary-ish
+  ];
+  let idx = 0;
+  for (let i = 0; i < 200; i++) {
+    const f = frames[idx % frames.length];
+    const r = computeDriveMotion(state, f, 0.016);
+    assert.ok(Number.isFinite(r.vehicleHeadingRad), `non-finite vehicleHeading at frame ${i} (${f.throttle}/${f.brake}/${f.steerLeft}/${f.steerRight})`);
+    assert.ok(Number.isFinite(r.pathHeadingRad), `non-finite pathHeading at frame ${i}`);
+    assert.ok(Number.isFinite(r.yawRateRadS), `non-finite yawRateRadS at frame ${i}`);
+    idx++;
+  }
 });

@@ -33,6 +33,21 @@ export const CINEMATIC_HEIGHT_DEFAULT = 1.6; // camera height above road
 export const FOLLOW_MAX_YAW_OFFSET = 0.25;   // ~14°
 export const FOLLOW_MAX_PITCH_OFFSET = 0.15;
 
+// Camera angular velocity limits (Phase 2.5). Per-frame yaw/pitch change is
+// clamped to maxRate * dt along the shortest angular path, and the pose is
+// rebuilt with the smoothed angles so project()/cameraDepthAt() stay consistent.
+export const CAMERA_MAX_YAW_RATE = 1.2;      // rad/s (~69°/s)
+export const CAMERA_MAX_PITCH_RATE = 1.6;    // rad/s
+export const CAMERA_DT_DEFAULT = 1 / 60;
+
+// Interpolate from prev to desired along the shortest angular path, bounded
+// to a max absolute step. Returns the clamped angle.
+const limitAngularStep = (prev, desired, maxStep) => {
+  const delta = wrapAngle(desired - prev);
+  const clamped = clamp(delta, -maxStep, maxStep);
+  return wrapAngle(prev + clamped);
+};
+
 // ── Math helpers ────────────────────────────────────────────────────
 
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
@@ -248,27 +263,32 @@ export function solveDriveCameraPose({
   mode = CAMERA_MODE_FOLLOW,     // FOLLOW | CINEMATIC
   pathHeading = 0,               // road heading at car position (radians)
   sideLookYaw = 0,               // desired cameraRelativeYaw from shot director
-  cameraRange = CINEMATIC_RANGE_DEFAULT, // distance from focus point
-  cameraHeight = CINEMATIC_HEIGHT_DEFAULT, // height above road
-  motionYawOffset = 0,           // small physics-driven yaw tweak
-  focusPoint = null,             // {x, y, z} focus point; defaults to anchor
+  cameraRange = CINEMATIC_RANGE_DEFAULT, // distance from focus point (unused — kept for API compat)
+  cameraHeight = CINEMATIC_HEIGHT_DEFAULT, // height above road (unused — kept for API compat)
+  motionYawOffset = 0,           // small physics-driven yaw tweak (unused in CINEMATIC — baseline already carries orientation)
+  focusPoint = null,             // {x, y, z} focus point; defaults to anchor (unused — kept for API compat)
+  cinematicBaseRelativeYaw = null, // fixed relative yaw at shot start; preserved throughout the shot
+  cinematicBasePitch = null,     // fixed relative pitch at shot start (Phase 2.2); defaults to seed pitch
+  dt = CAMERA_DT_DEFAULT,       // frame delta (s) for angular-velocity limiting (Phase 2.5)
 }) {
 
   if (mode === CAMERA_MODE_FOLLOW) {
     return solveFollowMode({
       focal, vp, cameraZ, anchor, front, rearFar, anchorScreen, contacts,
       seed, desiredYawOffset, desiredPitchOffset, maxRlErrorRatio, frame, near,
+      dt,
     });
   }
 
-  // ── CINEMATIC mode: true camera orbit ───────────────────────────
+  // ── CINEMATIC mode: anchored rotation around fixed baseline ─────────
 
   return solveCinematicMode({
     focal, vp, cameraZ, anchor, front, rearFar, anchorScreen, contacts,
     seed, maxRlErrorRatio, frame, near,
-    pathHeading, sideLookYaw, cameraRange, cameraHeight,
-    motionYawOffset, focusPoint,
-    desiredPitchOffset,
+    pathHeading, sideLookYaw,
+    cinematicBaseRelativeYaw,
+    cinematicBasePitch,
+    dt,
   });
 }
 
@@ -277,6 +297,7 @@ export function solveDriveCameraPose({
 function solveFollowMode({
   focal, vp, cameraZ, anchor, front, rearFar, anchorScreen, contacts,
   seed, desiredYawOffset, desiredPitchOffset, maxRlErrorRatio, frame, near,
+  dt,
 }) {
   const sR = toSource(contacts.R, contacts);
   const sF = toSource(contacts.F, contacts);
@@ -420,215 +441,242 @@ function solveFollowMode({
     acceptedFraction = lo;
   }
 
+  // ── Angular velocity limit (Phase 2.5) ──
+  // Clamp yaw/pitch change from the previous frame (seed) and rebuild the
+  // anchored pose so projections stay consistent. Fall back to the best
+  // candidate if the clamped pose is not valid.
+  const maxYawStep = CAMERA_MAX_YAW_RATE * dt;
+  const maxPitchStep = CAMERA_MAX_PITCH_RATE * dt;
+  let finalCand = finalCandidate;
+  const clampedYaw = limitAngularStep(seed.yaw, finalCandidate.yaw, maxYawStep);
+  const clampedPitch = limitAngularStep(seed.pitch, finalCandidate.pitch, maxPitchStep);
+  if (clampedYaw !== finalCandidate.yaw || clampedPitch !== finalCandidate.pitch) {
+    const rebuilt = buildPose(clampedYaw, clampedPitch);
+    const reeval = rebuilt ? evaluate(clampedYaw, clampedPitch) : null;
+    if (reeval && reeval.visibleRlErrorRatio <= allowedError) {
+      finalCand = reeval;
+    }
+  }
+
   return {
-    ...finalCandidate.camera,
-    yaw: finalCandidate.yaw,
-    pitch: finalCandidate.pitch,
-    fitError: finalCandidate.visibleRlErrorRatio,
-    fitOk: finalCandidate.visibleRlErrorRatio <= allowedError,
-    rlErrorPx: finalCandidate.rlErrorPx,
-    rlErrorRatio: finalCandidate.rlErrorRatio,
-    visibleRlErrorRatio: finalCandidate.visibleRlErrorRatio,
+    ...finalCand.camera,
+    yaw: finalCand.yaw,
+    pitch: finalCand.pitch,
+    fitError: finalCand.visibleRlErrorRatio,
+    fitOk: finalCand.visibleRlErrorRatio <= allowedError,
+    rlErrorPx: finalCand.rlErrorPx,
+    rlErrorRatio: finalCand.rlErrorRatio,
+    visibleRlErrorRatio: finalCand.visibleRlErrorRatio,
     allowedRlErrorRatio: allowedError,
     acceptedFraction,
     requestedYaw, requestedPitch,
     mode: CAMERA_MODE_FOLLOW,
-    screenCarHeading: finalCandidate.screenCarHeading,
-    rlVisible: finalCandidate.rlVisibility > 0.5,
-    rlOccluded: finalCandidate.rlVisibility <= 0.5 && finalCandidate.visibleRlErrorRatio > allowedError,
+    screenCarHeading: finalCand.screenCarHeading,
+    rlVisible: finalCand.rlVisibility > 0.5,
+    rlOccluded: finalCand.rlVisibility <= 0.5 && finalCand.visibleRlErrorRatio > allowedError,
   };
 }
 
 // ── CINEMATIC mode implementation ──────────────────────────────────
 //
-// Camera position computed in world space from pathHeading +
-// relative side-look yaw + cameraRange. Yaw/pitch derive from that
-// position. Allowable-region limiter validates the cinematic pose
-// and walks down from the target angle to the first safe pose.
+// Cinematic camera is an anchored rotation around a FIXED baseline.
+// The baseline (relative yaw at shot start) is captured once when the
+// shot begins and never recalculated per frame. All poses are built
+// with buildPoseAnchored() using the original cameraZ from the motion
+// model — no orbit-derived Z, no double motionYawOffset, no absolute
+// world-yaw clamp.
+//
 // Returns max safe cinematic pose, or falls back to FOLLOW.
 
 function solveCinematicMode({
   focal, vp, cameraZ, anchor, front, rearFar, anchorScreen, contacts,
   seed, maxRlErrorRatio, frame, near,
-  pathHeading, sideLookYaw, cameraRange, cameraHeight,
-  motionYawOffset, focusPoint,
-  desiredPitchOffset = 0,
+  pathHeading, sideLookYaw,
+  cinematicBaseRelativeYaw,
+  cinematicBasePitch,
+  dt,
 }) {
-  const focus = focusPoint || { x: anchor.x, y: anchor.y + cameraHeight, z: anchor.z };
+  const NEAR = near;
 
-  // Clamp cinematic parameters to safe ranges.
-  const safeRange = clamp(cameraRange, CINEMATIC_RANGE_MIN, CINEMATIC_RANGE_MAX);
-  const safeSideLookYaw = clamp(sideLookYaw, CINEMATIC_YAW_MIN, CINEMATIC_YAW_MAX);
+  const fallbackSeedYaw = Number.isFinite(seed?.yaw) ? seed.yaw : -0.12;
+  const fallbackSeedPitch = Number.isFinite(seed?.pitch) ? seed.pitch : 0.18;
 
-  // ── Defect 1 fix: clamp RELATIVE yaw, not absolute world yaw ──
-  // pathHeading is already a world angle. The side-look request is
-  // relative to it, so we clamp the relative component first, then
-  // add it to pathHeading. A wide absolute backstop clamp remains
-  // purely as a safety net.
-  const relativeYawTarget = clamp(
-    wrapAngle(safeSideLookYaw + motionYawOffset),
+  // Fixed shot baseline: relative yaw captured at shot start, preserved throughout.
+  const baseRelativeYaw = Number.isFinite(cinematicBaseRelativeYaw)
+    ? wrapAngle(cinematicBaseRelativeYaw)
+    : wrapAngle(fallbackSeedYaw - pathHeading);
+
+  const baseYaw = wrapAngle(pathHeading + baseRelativeYaw);
+  // Phase 2.2: capture the shot pitch once; default to seed pitch when absent.
+  const basePitchSource = Number.isFinite(cinematicBasePitch)
+    ? cinematicBasePitch
+    : fallbackSeedPitch;
+  const basePitch = clamp(basePitchSource, -MAX_PITCH_ABS, MAX_PITCH_ABS);
+
+  // Requested side-look: clamp the RELATIVE angle only. World yaw wraps naturally.
+  const requestedRelativeYaw = clamp(
+    wrapAngle(sideLookYaw),
     -MAX_RELATIVE_YAW,
     MAX_RELATIVE_YAW
   );
-  const cameraYawTarget = wrapAngle(pathHeading + relativeYawTarget);
-  const clampedCameraYaw = clamp(cameraYawTarget, -MAX_YAW_ABS, MAX_YAW_ABS);
+  const targetYaw = wrapAngle(baseYaw + requestedRelativeYaw);
 
-  // Camera forward direction (world space, Y is up).
-  const sy = Math.sin(clampedCameraYaw);
-  const cy = Math.cos(clampedCameraYaw);
+  const allowedError = Math.max(maxRlErrorRatio, 0.002);
 
-  // Camera position from orbit: focusPoint - range * forwardDirection.
-  const effectiveRange = safeRange;
-  const cameraX = focus.x - effectiveRange * sy;
-  const cameraZOrbit = focus.z - effectiveRange * cy;
-  const cameraY = focus.y - 0.5;
+  // Single anchored pose builder — cameraZ comes from the motion model.
+  // Optional pitch override (default: fixed shot basePitch) for rate limiting.
+  const buildCinematicPose = (yaw, pitch = basePitch) =>
+    buildPoseAnchored(yaw, pitch, cameraZ, anchor, anchorScreen, focal, vp, NEAR);
 
-  // Camera pitch: small, near-level for cinematic shots.
-  const cameraPitch = clamp(desiredPitchOffset ?? 0, -0.2, 0.2);
+  const evaluateCandidateAt = (yaw, pitch = basePitch) => {
+    const camera = buildCinematicPose(yaw, pitch);
+    if (!camera) return null;
+    const evaluation = evaluatePose(
+      camera,
+      anchor,
+      front,
+      rearFar,
+      contacts,
+      frame,
+      NEAR
+    );
 
-  // Build pose from explicit position (no anchor solving).
-  const camera = buildPoseFromPosition(
-    clampedCameraYaw, cameraPitch, cameraX, cameraY, cameraZOrbit,
-    focal, vp, near
-  );
+    if (!evaluation) return null;
 
-  // Evaluate the cinematic pose.
-  const evalRes = evaluatePose(camera, anchor, front, rearFar, contacts, frame, near);
+    return { camera, evaluation, yaw, pitch };
+  };
 
-  // ── Defect 2 fix: if target pose fails, don't give up immediately.
-  // Search from baseline (0° side-look) upward to find max safe angle.
-  // Baseline check first.
-  const baseYawAbs = clamp(pathHeading + motionYawOffset, -MAX_YAW_ABS, MAX_YAW_ABS);
-  const syb = Math.sin(baseYawAbs);
-  const cyb = Math.cos(baseYawAbs);
-  const cbx = focus.x - effectiveRange * syb;
-  const cbz = focus.z - effectiveRange * cyb;
-  const cbm = buildPoseFromPosition(baseYawAbs, cameraPitch, cbx, cameraY, cbz, focal, vp, near);
-  const bmv = evaluatePose(cbm, anchor, front, rearFar, contacts, frame, near);
+  const validateCandidate = (candidate) => {
+    if (!candidate) return false;
+    const ev = candidate.evaluation;
+    if (
+      !Number.isFinite(ev.pR.x) || !Number.isFinite(ev.pR.y) ||
+      !Number.isFinite(ev.pF.x) || !Number.isFinite(ev.pF.y) ||
+      !Number.isFinite(ev.pRL.x) || !Number.isFinite(ev.pRL.y)
+    ) return false;
+    if (
+      ev.pR.cameraDepth <= NEAR ||
+      ev.pF.cameraDepth <= NEAR ||
+      ev.pRL.cameraDepth <= NEAR
+    ) return false;
+    // RL error constraint is unconditional — even without a frame.
+    if (ev.visibleRlErrorRatio > allowedError) return false;
+    if (frame) {
+      if (
+        ev.pR.x < -50 || ev.pR.x > frame.width + 50 ||
+        ev.pR.y < -50 || ev.pR.y > frame.height + 50
+      ) return false;
+    }
+    return true;
+  };
 
-  // ── Defect 3 fix: baseline must be valid, otherwise fail closed ──
-  if (!bmv || !Number.isFinite(bmv.visibleRlErrorRatio)) {
-    // Cannot establish a safe baseline — fall back to FOLLOW.
+  // ── Baseline pose ────────────────────────────────────────────────
+  const baseline = evaluateCandidateAt(baseYaw);
+  if (!baseline) {
+    // Cannot establish a safe baseline — fail closed to FOLLOW with the
+    // original cameraZ (never an orbit-derived Z).
     return solveFollowMode({
-      focal, vp, cameraZ: cameraZOrbit, anchor, front, rearFar, anchorScreen,
-      contacts, seed: { yaw: pathHeading, pitch: cameraPitch },
-      desiredYawOffset: 0, desiredPitchOffset: 0,
+      focal, vp, cameraZ,
+      anchor, front, rearFar, anchorScreen, contacts,
+      seed,
+      desiredYawOffset: 0,
+      desiredPitchOffset: 0,
       maxRlErrorRatio, frame, near,
       mode: CAMERA_MODE_FOLLOW,
     });
   }
 
-  const baseError = bmv.visibleRlErrorRatio;
-  const allowedError = Math.max(maxRlErrorRatio, baseError + 0.05);
+  // ── Angular limiter: walk from baseline to target ────────────────
+  const deltaYaw = wrapAngle(targetYaw - baseYaw);
+  const STEP_RAD = 10 * Math.PI / 180;
+  const steps = Math.max(1, Math.ceil(Math.abs(deltaYaw) / STEP_RAD));
 
-  // ── Full candidate validation ──
-  const validateCandidate = (cam, ev) => {
-    if (!ev) return false;
-    if (!Number.isFinite(ev.pR.x) || !Number.isFinite(ev.pR.y) ||
-        !Number.isFinite(ev.pF.x) || !Number.isFinite(ev.pF.y) ||
-        !Number.isFinite(ev.pRL.x) || !Number.isFinite(ev.pRL.y)) return false;
-    if (ev.pR.cameraDepth <= near || ev.pF.cameraDepth <= near || ev.pRL.cameraDepth <= near) return false;
-    if (!frame) return true;
-    // R must be on screen (with small margin).
-    if (ev.pR.x < -50 || ev.pR.x > frame.width + 50 ||
-        ev.pR.y < -50 || ev.pR.y > frame.height + 50) return false;
-    // RL error within allowance.
-    if (ev.visibleRlErrorRatio > allowedError) return false;
-    return true;
-  };
+  // Baseline must pass validation; otherwise fail closed to FOLLOW.
+  if (!validateCandidate(baseline)) {
+    return solveFollowMode({
+      focal, vp, cameraZ,
+      anchor, front, rearFar, anchorScreen, contacts,
+      seed,
+      desiredYawOffset: 0,
+      desiredPitchOffset: 0,
+      maxRlErrorRatio, frame, near,
+      mode: CAMERA_MODE_FOLLOW,
+    });
+  }
 
-  // Try the target cinematic pose first.
-  let finalCamera = camera;
-  let finalEval = evalRes;
-  let acceptedFraction = 1.0;
-  let fallbackUsed = false;
+  let bestSafe = baseline;
+  let acceptedFraction = 0;
+  let firstRejectedFraction = null;
 
-  if (!validateCandidate(camera, evalRes)) {
-    // Target pose invalid — walk down from baseline toward target angle.
-    // Step sizes: 10° increments, then binary search for the boundary.
-    const STEP_DEG = 10;
-    const stepRad = STEP_DEG * Math.PI / 180;
-    const targetRel = relativeYawTarget;
-    const absTargetRel = Math.abs(targetRel);
-    const sign = targetRel >= 0 ? 1 : -1;
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const yaw = wrapAngle(baseYaw + deltaYaw * t);
+    const candidate = evaluateCandidateAt(yaw);
 
-    let bestSafe = null;
-    let t = 0;
-    while (t <= absTargetRel) {
-      const relYaw = sign * t;
-      const yawAbs = clamp(wrapAngle(pathHeading + relYaw + motionYawOffset), -MAX_YAW_ABS, MAX_YAW_ABS);
-      const sy2 = Math.sin(yawAbs);
-      const cy2 = Math.cos(yawAbs);
-      const cx2 = focus.x - effectiveRange * sy2;
-      const cz2 = focus.z - effectiveRange * cy2;
-      const cam2 = buildPoseFromPosition(yawAbs, cameraPitch, cx2, cameraY, cz2, focal, vp, near);
-      const ev2 = evaluatePose(cam2, anchor, front, rearFar, contacts, frame, near);
-      if (validateCandidate(cam2, ev2)) {
-        bestSafe = { camera: cam2, eval: ev2, yaw: yawAbs, fraction: t / absTargetRel };
+    if (!validateCandidate(candidate)) {
+      firstRejectedFraction = t;
+      break;
+    }
+
+    bestSafe = candidate;
+    acceptedFraction = t;
+  }
+
+  // Binary-search the boundary between last accepted and first rejected.
+  if (firstRejectedFraction !== null) {
+    let lo = acceptedFraction;
+    let hi = firstRejectedFraction;
+    for (let i = 0; i < 8; i++) {
+      const t = (lo + hi) * 0.5;
+      const yaw = wrapAngle(baseYaw + deltaYaw * t);
+      const candidate = evaluateCandidateAt(yaw);
+      if (validateCandidate(candidate)) {
+        lo = t;
+        bestSafe = candidate;
       } else {
-        break;
+        hi = t;
       }
-      t += stepRad;
     }
+    acceptedFraction = lo;
+  }
 
-    if (bestSafe) {
-      // Binary search between last good (loRel) and first bad (hiRel)
-      // for a finer boundary than the 10° linear walk.
-      const loRelStart = Math.abs(bestSafe.yaw - pathHeading - motionYawOffset);
-      const hiRelStart = Math.min(absTargetRel, loRelStart + stepRad);
-      let loRel = loRelStart;
-      let hiRel = hiRelStart;
-      for (let i = 0; i < 7; i++) {
-        const midRel = (loRel + hiRel) * 0.5;
-        const yawMid = clamp(wrapAngle(pathHeading + sign * midRel + motionYawOffset), -MAX_YAW_ABS, MAX_YAW_ABS);
-        const sym = Math.sin(yawMid);
-        const cym = Math.cos(yawMid);
-        const cxm = focus.x - effectiveRange * sym;
-        const czm = focus.z - effectiveRange * cym;
-        const camM = buildPoseFromPosition(yawMid, cameraPitch, cxm, cameraY, czm, focal, vp, near);
-        const evM = evaluatePose(camM, anchor, front, rearFar, contacts, frame, near);
-        if (validateCandidate(camM, evM)) {
-          loRel = midRel;
-          bestSafe = { camera: camM, eval: evM, yaw: yawMid, fraction: Math.abs(midRel) / absTargetRel };
-        } else {
-          hiRel = midRel;
-        }
-      }
-      finalCamera = bestSafe.camera;
-      finalEval = bestSafe.eval;
-      acceptedFraction = bestSafe.fraction;
-    } else {
-      // No safe cinematic pose found — fall back to FOLLOW.
-      return solveFollowMode({
-        focal, vp, cameraZ: cameraZOrbit, anchor, front, rearFar, anchorScreen,
-        contacts, seed: { yaw: pathHeading, pitch: cameraPitch },
-        desiredYawOffset: 0, desiredPitchOffset: 0,
-        maxRlErrorRatio, frame, near,
-        mode: CAMERA_MODE_FOLLOW,
-      });
+  // ── Angular velocity limit (Phase 2.5) ──────────────────────────────
+  // Clamp yaw/pitch change from the previous frame (seed) along the shortest
+  // path and rebuild the anchored pose so project()/cameraDepthAt() stay
+  // consistent with the smoothed angles. If the clamped pose is not valid,
+  // keep the best safe candidate (rate limiting best-effort there).
+  const maxYawStep = CAMERA_MAX_YAW_RATE * dt;
+  const maxPitchStep = CAMERA_MAX_PITCH_RATE * dt;
+  let finalCand = bestSafe;
+  const clampedYaw = limitAngularStep(seed.yaw, bestSafe.yaw, maxYawStep);
+  const clampedPitch = limitAngularStep(seed.pitch, bestSafe.pitch, maxPitchStep);
+  if (clampedYaw !== bestSafe.yaw || clampedPitch !== bestSafe.pitch) {
+    const clampedCand = evaluateCandidateAt(clampedYaw, clampedPitch);
+    if (clampedCand && validateCandidate(clampedCand)) {
+      finalCand = clampedCand;
+      acceptedFraction = Math.max(acceptedFraction, 0);
     }
-    fallbackUsed = true;
   }
 
   return {
-    ...finalCamera,
-    yaw: finalCamera.yaw,
-    pitch: finalCamera.pitch,
-    camX: finalCamera.camX,
-    camY: finalCamera.camY,
-    fitError: finalEval.visibleRlErrorRatio,
-    fitOk: finalEval.visibleRlErrorRatio <= allowedError,
-    rlErrorPx: finalEval.rlErrorPx,
-    rlErrorRatio: finalEval.rlErrorRatio,
-    visibleRlErrorRatio: finalEval.visibleRlErrorRatio,
+    ...finalCand.camera,
+    yaw: finalCand.yaw,
+    pitch: finalCand.pitch,
+    camX: finalCand.camera.camX,
+    camY: finalCand.camera.camY,
+    fitError: finalCand.evaluation.visibleRlErrorRatio,
+    fitOk: finalCand.evaluation.visibleRlErrorRatio <= allowedError,
+    rlErrorPx: finalCand.evaluation.rlErrorPx,
+    rlErrorRatio: finalCand.evaluation.rlErrorRatio,
+    visibleRlErrorRatio: finalCand.evaluation.visibleRlErrorRatio,
     allowedRlErrorRatio: allowedError,
     acceptedFraction,
-    requestedYaw: clampedCameraYaw,
-    requestedPitch: cameraPitch,
+    requestedYaw: targetYaw,
+    requestedPitch: basePitch,
     mode: CAMERA_MODE_CINEMATIC,
-    cameraRelativeYaw: wrapAngle(finalCamera.yaw - pathHeading),
-    screenCarHeading: finalEval.screenCarHeading,
-    cinematicFallback: fallbackUsed,
+    cameraRelativeYaw: wrapAngle(finalCand.yaw - pathHeading),
+    screenCarHeading: finalCand.evaluation.screenCarHeading,
+    cinematicFallback: false,
   };
 }
 
