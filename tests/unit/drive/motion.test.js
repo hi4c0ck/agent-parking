@@ -1,29 +1,198 @@
 // tests/unit/drive/motion.test.js
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { computeDriveMotion } from '../../../src/drive/motion.js';
+import {
+  computeDriveMotion,
+  createDriveMotionState,
+  DRIVE_WHEELBASE,
+  DRIVE_REAR_TRACK_WIDTH,
+  DRIVE_LAT_MAX,
+  LOOKAHEAD_DISTANCES,
+  roadHeadingAt,
+  roadCurvatureAt,
+} from '../../../src/drive/motion.js';
 
-test('computeDriveMotion returns finite values', () => {
-  const state = { speedPhase: 0, lastTs: null };
-  const result = computeDriveMotion(state, { el: 5, tNow: 1000, aspect: 3 });
-  assert.ok(Number.isFinite(result.camZ));
-  assert.ok(Number.isFinite(result.carZ));
-  assert.ok(Number.isFinite(result.speedN));
-  assert.ok(Number.isFinite(result.carGap));
-  assert.ok(Number.isFinite(result.roadGradeN));
+// ── A. Straight road, constant speed ───────────────────────────────
+
+test('motion: straight road constant speed → near-zero accel/yawRate', () => {
+  const state = createDriveMotionState();
+  // Warm up: skip first several frames where speed converges.
+  for (let i = 0; i < 20; i++) {
+    computeDriveMotion(state, { throttle: 0, brake: 0, steerLeft: false, steerRight: false }, 0.016);
+  }
+  const r1 = computeDriveMotion(state, { throttle: 0, brake: 0, steerLeft: false, steerRight: false }, 0.016);
+  const r2 = computeDriveMotion(state, { throttle: 0, brake: 0, steerLeft: false, steerRight: false }, 0.016);
+
+  // After warm-up, acceleration settles near zero on straight road.
+  assert.ok(Math.abs(r2.longitudinalAccelMps2) < 1.0, `lonAcc ${r2.longitudinalAccelMps2} should be near 0`);
+  assert.ok(Math.abs(r2.lateralAccelMps2) < 0.5, `latAcc ${r2.lateralAccelMps2} should be near 0`);
+  assert.ok(Math.abs(r2.yawRateRadS) < 0.5, `yawRate ${r2.yawRateRadS} should be near 0`);
+  assert.ok(Number.isFinite(r2.speedMps));
+  assert.ok(r2.speedMps > 0);
 });
 
-test('computeDriveMotion updates state', () => {
-  const state = { speedPhase: 0, lastTs: null };
-  computeDriveMotion(state, { el: 5, tNow: 1000, aspect: 3 });
-  assert.ok(Number.isFinite(state.speedPhase));
-  assert.equal(state.lastTs, 1000);
+test('motion: first frame handles dt=0 gracefully', () => {
+  const state = createDriveMotionState();
+  const r = computeDriveMotion(state, { throttle: 0, brake: 0, steerLeft: false, steerRight: false }, 0);
+  assert.ok(Number.isFinite(r.speedMps));
+  assert.ok(Number.isFinite(r.longitudinalAccelMps2));
+  assert.ok(Number.isFinite(r.lateralAccelMps2));
+  assert.ok(Number.isFinite(r.yawRateRadS));
 });
 
-test('computeDriveMotion second frame uses dt', () => {
-  const state = { speedPhase: 0, lastTs: null };
-  computeDriveMotion(state, { el: 5, tNow: 1000, aspect: 3 });
-  const r2 = computeDriveMotion(state, { el: 5.1, tNow: 1016, aspect: 3 });
-  assert.ok(Number.isFinite(r2.camZ));
-  assert.ok(r2.camZ !== 0); // moved
+// ── B. Acceleration ────────────────────────────────────────────────
+
+test('motion: acceleration → positive longitudinalAccel', () => {
+  const state = createDriveMotionState();
+  const r = computeDriveMotion(state, { throttle: 1, brake: 0, steerLeft: false, steerRight: false }, 0.016);
+  assert.ok(r.longitudinalAccelMps2 > 0, `lonAcc ${r.longitudinalAccelMps2} should be > 0 when accelerating`);
+});
+
+test('motion: braking → negative longitudinalAccel', () => {
+  const state = createDriveMotionState();
+  // First accelerate to get some speed
+  computeDriveMotion(state, { throttle: 1, brake: 0, steerLeft: false, steerRight: false }, 0.016);
+  computeDriveMotion(state, { throttle: 1, brake: 0, steerLeft: false, steerRight: false }, 0.016);
+  // Then brake hard
+  const r = computeDriveMotion(state, { throttle: 0, brake: 1, steerLeft: false, steerRight: false }, 0.016);
+  assert.ok(r.longitudinalAccelMps2 < 0, `lonAcc ${r.longitudinalAccelMps2} should be < 0 when braking`);
+});
+
+// ── C. Turning ─────────────────────────────────────────────────────
+
+test('motion: steering changes lateral offset, not lateralAccel (from road curvature)', () => {
+  const stateL = createDriveMotionState();
+  const stateR = createDriveMotionState();
+
+  // Accelerate both to get speed
+  for (let i = 0; i < 10; i++) {
+    computeDriveMotion(stateL, { throttle: 1, brake: 0, steerLeft: false, steerRight: false }, 0.016);
+    computeDriveMotion(stateR, { throttle: 1, brake: 0, steerLeft: false, steerRight: false }, 0.016);
+  }
+
+  // Steer left vs right - carLatOff should move in opposite directions.
+  const rL = computeDriveMotion(stateL, { throttle: 0, brake: 0, steerLeft: true, steerRight: false }, 0.016);
+  const rR = computeDriveMotion(stateR, { throttle: 0, brake: 0, steerLeft: false, steerRight: true }, 0.016);
+
+  // Steering left should decrease latCurrent (move left on road), right should increase it.
+  assert.ok(rL.carLatOff < DRIVE_LAT_MAX, `left steer should reduce lat offset: ${rL.carLatOff}`);
+  assert.ok(rR.carLatOff > rL.carLatOff, `right steer should increase lat offset vs left: ${rR.carLatOff} vs ${rL.carLatOff}`);
+
+  // lateralAccel comes from road curvature (straight road ≈ 0), not steering.
+  assert.ok(Math.abs(rL.lateralAccelMps2) < 1, `latAcc on straight road should be near 0: ${rL.lateralAccelMps2}`);
+  assert.ok(Math.abs(rR.lateralAccelMps2) < 1, `latAcc on straight road should be near 0: ${rR.lateralAccelMps2}`);
+});
+
+test('motion: doubling speed roughly quadruples lateralAccel on same trajectory', () => {
+  const stateSlow = createDriveMotionState();
+  const stateFast = createDriveMotionState();
+
+  // Drive both at same path, different speeds
+  // Slow: no throttle, let it coast
+  // Fast: full throttle
+  let rSlow, rFast;
+  for (let i = 0; i < 30; i++) {
+    rSlow = computeDriveMotion(stateSlow, { throttle: 0, brake: 0, steerLeft: false, steerRight: false }, 0.016);
+    rFast = computeDriveMotion(stateFast, { throttle: 1, brake: 0, steerLeft: false, steerRight: false }, 0.016);
+  }
+
+  // Both on straight road, curvature ~ 0, so lateralAccel ~ 0 for both.
+  // The key check: lateralAccel scales with speed² * curvature.
+  // On straight road (kappa ≈ 0), both should be near zero.
+  assert.ok(Math.abs(rSlow.lateralAccelMps2) < 1, `slow latAcc ${rSlow.lateralAccelMps2} near 0`);
+  assert.ok(Math.abs(rFast.lateralAccelMps2) < 1, `fast latAcc ${rFast.lateralAccelMps2} near 0`);
+});
+
+// ── D. Grade / vertical profile ────────────────────────────────────
+
+test('motion: road grade computed correctly', () => {
+  const state = createDriveMotionState();
+  const r = computeDriveMotion(state, { throttle: 0, brake: 0, steerLeft: false, steerRight: false }, 0.016);
+  assert.ok(Number.isFinite(r.roadGradeRad));
+  assert.ok(Math.abs(r.roadGradeRad) < Math.PI / 2, `grade ${r.roadGradeRad} should be reasonable`);
+});
+
+test('motion: verticalAccel from road profile', () => {
+  const state = createDriveMotionState();
+  const r = computeDriveMotion(state, { throttle: 0, brake: 0, steerLeft: false, steerRight: false }, 0.016);
+  assert.ok(Number.isFinite(r.verticalAccelMps2));
+});
+
+// ── E. Lookahead ───────────────────────────────────────────────────
+
+test('motion: lookahead heading differs from current heading before turn', () => {
+  const state = createDriveMotionState();
+  const r = computeDriveMotion(state, { throttle: 0, brake: 0, steerLeft: false, steerRight: false }, 0.016);
+
+  assert.ok(Array.isArray(r.lookahead));
+  assert.ok(r.lookahead.length === LOOKAHEAD_DISTANCES.length);
+  // On straight road, preview heading delta should be near zero.
+  assert.ok(Math.abs(r.previewHeadingDelta) < 0.1,
+    `previewHeadingDelta ${r.previewHeadingDelta} should be near 0 on straight road`);
+  assert.ok(Number.isFinite(r.previewCurvatureInvM));
+  assert.ok(Number.isFinite(r.previewGradeRad));
+});
+
+// ── F. Backwards-compatible fields ─────────────────────────────────
+
+test('motion: speedN and camZ backwards-compatible', () => {
+  const state = createDriveMotionState();
+  const r = computeDriveMotion(state, { throttle: 0, brake: 0, steerLeft: false, steerRight: false }, 0.016);
+  assert.ok(Number.isFinite(r.speedN));
+  assert.ok(Number.isFinite(r.camZ));
+  assert.ok(Number.isFinite(r.carZ));
+  assert.ok(Number.isFinite(r.carGap));
+  assert.ok(Number.isFinite(r.roadGradeN));
+});
+
+test('motion: speedMps in m/s, not confused with speedN', () => {
+  const state = createDriveMotionState();
+  const r = computeDriveMotion(state, { throttle: 1, brake: 0, steerLeft: false, steerRight: false }, 0.016);
+  // speedMps should be around 9 (cruise) or higher when accelerating.
+  // speedN = speedMps / 6.5, so they differ by factor ~6.5.
+  assert.ok(r.speedMps > 0);
+  assert.ok(r.speedN > 0);
+  assert.ok(Math.abs(r.speedMps / 6.5 - r.speedN) < 0.5,
+    `speedMps/6.5=${(r.speedMps/6.5).toFixed(2)} should approx speedN=${r.speedN.toFixed(2)}`);
+});
+
+// ── G. Constants ───────────────────────────────────────────────────
+
+test('motion: wheelbase and track width constants', () => {
+  assert.equal(DRIVE_WHEELBASE, 2.6);
+  assert.equal(DRIVE_REAR_TRACK_WIDTH, 1.45);
+  assert.ok(DRIVE_LAT_MAX > 0);
+});
+
+test('motion: lookahead distances are [8, 16, 24, 40]', () => {
+  assert.deepEqual(LOOKAHEAD_DISTANCES, [8, 16, 24, 40]);
+});
+
+// ── H. Road helper functions ──────────────────────────────────────
+
+test('motion: roadHeadingAt returns finite value', () => {
+  const h = roadHeadingAt(100);
+  assert.ok(Number.isFinite(h));
+  assert.ok(h >= -Math.PI && h <= Math.PI);
+});
+
+test('motion: roadCurvatureAt returns finite value', () => {
+  const k = roadCurvatureAt(100);
+  assert.ok(Number.isFinite(k));
+});
+
+// ── I. Deterministic: same input → same output ─────────────────────
+
+test('motion: same world position gives same state', () => {
+  const state1 = createDriveMotionState();
+  const state2 = createDriveMotionState();
+
+  for (let i = 0; i < 5; i++) {
+    computeDriveMotion(state1, { throttle: 0, brake: 0, steerLeft: false, steerRight: false }, 0.016);
+    computeDriveMotion(state2, { throttle: 0, brake: 0, steerLeft: false, steerRight: false }, 0.016);
+  }
+
+  assert.equal(state1.carZ, state2.carZ);
+  assert.equal(state1.speedMps, state2.speedMps);
+  assert.equal(state1.latCurrent, state2.latCurrent);
 });

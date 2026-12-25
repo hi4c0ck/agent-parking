@@ -129,7 +129,9 @@ def _build_sstable(entries: list[tuple[bytes, bytes]], compress: bool = False) -
 # log (WAL / MANIFEST) builder: 32KB blocks, FULL/MIDDLE/LAST, padding
 # ---------------------------------------------------------------------------
 def _frame(payload: bytes, typ: int) -> bytes:
-    return u32le(L.crc32c(payload)) + u16le(len(payload)) + bytes([typ]) + payload
+    # CRC32C over (length + type) + payload, matching the reader's verification
+    body = u16le(len(payload)) + bytes([typ]) + payload
+    return u32le(L.crc32c(body)) + u16le(len(payload)) + bytes([typ]) + payload
 
 
 def _pad_block(block: bytearray) -> bytes:
@@ -154,8 +156,12 @@ def build_log(records: list[tuple[bytes, int]]) -> bytes:
 
 
 def encode_writebatch(entries: list[tuple[bytes, bytes | None]], seq: int) -> bytes:
-    """entries: (key, value) where value None = deletion."""
-    out = u64le(seq) + u32le(len(entries))
+    """entries: (key, value) where value None = deletion.
+
+    Format must match the reader's parse_writebatch: sequence = fixed 8-byte
+    LE, count = varint32, then per-entry type(1) + key_len(varint32) + key
+    [+ value_len(varint32) + value]."""
+    out = u64le(seq) + enc_v32(len(entries))
     for key, value in entries:
         if value is None:
             out += b"\x00" + enc_v32(len(key)) + key

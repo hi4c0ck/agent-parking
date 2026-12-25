@@ -31,6 +31,8 @@
  function parkLog(...args) { if (PARK_LOG && typeof console !== 'undefined') console.log('[agent-parking]', ...args) }
  function parkErr(...args) { if (typeof console !== 'undefined') console.error('[agent-parking]', ...args) }
 
+ parkLog('plugin loaded with camera diagnostic v2')
+
  // global catcher: any unhandled exception in the plugin lands here
  if (typeof window !== 'undefined' && !window.__parkErrorLogged) {
    window.__parkErrorLogged = true
@@ -68,6 +70,34 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { haptic, host, useValue } from '@hermes/plugin-sdk'
 import { jsx } from 'react/jsx-runtime'
+
+// --- Drive motion, camera, shot director, suspension (src/ modules) ---
+import {
+  computeDriveMotion,
+  createDriveMotionState,
+  DRIVE_WHEELBASE,
+  DRIVE_REAR_TRACK_WIDTH,
+  DRIVE_ROAD_HALF_W,
+  DRIVE_LAT_MIN,
+  DRIVE_LAT_MAX,
+  DRIVE_LAT_START,
+  LOOKAHEAD_DISTANCES,
+} from './src/drive/motion.js'
+import {
+  solveDriveCameraPose,
+  CAMERA_MODE_FOLLOW,
+  CAMERA_MODE_CINEMATIC,
+} from './src/drive/camera.js'
+import {
+  updateShotDirector,
+  createShotDirectorState,
+  SHOT_MODE_FOLLOW,
+  SHOT_MODE_APPROACH,
+  SHOT_MODE_SWEEP,
+  SHOT_MODE_HOLD,
+  SHOT_MODE_RECOVER,
+} from './src/drive/shot-director.js'
+import { updateSuspension, createSuspensionState } from './src/drive/suspension.js'
 
 const ID = 'agent-parking'
 const STORAGE_KEY = 'slots.v1'
@@ -2882,392 +2912,8 @@ const DRIVE_SPRITE_CONTACTS = {
 }
 
 /*\n * agent-parking — oriented perspective camera solver\n *\n * Inline this helper in plugin.js before drawDrive().\n * Camera basis uses world axes X=lateral, Y=up, Z=forward.\n *\n * It solves yaw/pitch so the projected road contact triangle R-F-RL\n * is similar to the calibrated sprite contact triangle. This allows the\n * car sprite to stay a rigid image (uniform scale + rotation only).\n */
-function solveDriveCameraPose({
-  focal,
-  vp,
-  cameraZ,
-  anchor,          // R: near-side rear wheel, world XYZ
-  front,           // F: near-side front wheel, world XYZ
-  rearFar,         // RL: far-side rear wheel, world XYZ
-  anchorScreen,    // legacy screen coordinate of R, preserves composition
-  contacts,        // { width, height, R, F, RL }, normalized UV contacts
-  seed = { yaw: -0.12, pitch: 0.18 },
 
-  // Desired camera movement relative to the safe fitted pose.
-  desiredYawOffset = 0,
-  desiredPitchOffset = 0,
 
-  // Maximum visible rear-far contact mismatch,
-  // normalized by projected wheelbase.
-  maxRlErrorRatio = 0.055,
-
-  // Canvas bounds allow us to discount errors hidden by framing.
-  frame = null,
-
-  near = 2.2,
-}) {
-  const toSource = (p) => ({
-    x: p.u * contacts.width,
-    y: p.vBot * contacts.height,
-  })
-
-  const sR = toSource(contacts.R)
-  const sF = toSource(contacts.F)
-  const sRL = toSource(contacts.RL)
-
-  const vSourceRF = { x: sF.x - sR.x, y: sF.y - sR.y }
-  const vSourceRRL = { x: sRL.x - sR.x, y: sRL.y - sR.y }
-
-  const sourceRFLength = Math.hypot(vSourceRF.x, vSourceRF.y)
-  const sourceRRLLength = Math.hypot(vSourceRRL.x, vSourceRRL.y)
-
-  if (sourceRFLength < 1e-6 || sourceRRLLength < 1e-6) {
-    throw new Error("Drive camera: degenerate source contact triangle")
-  }
-
-  const wrapAngle = (a) => Math.atan2(Math.sin(a), Math.cos(a))
-  const sourceRelativeAngle = wrapAngle(
-    Math.atan2(vSourceRRL.y, vSourceRRL.x) -
-    Math.atan2(vSourceRF.y, vSourceRF.x)
-  )
-  const sourceLengthRatio = sourceRRLLength / sourceRFLength
-
-  const buildPose = (yaw, pitch) => {
-    const sy = Math.sin(yaw)
-    const cy = Math.cos(yaw)
-    const sp = Math.sin(pitch)
-    const cp = Math.cos(pitch)
-
-    const qx = (anchorScreen.x - vp.x) / focal
-    const qy = (vp.y - anchorScreen.y) / focal
-    const dzWorld = anchor.z - cameraZ
-
-    const a11 = cy - qx * sy * cp
-    const a12 = qx * sp
-    const a21 = sy * sp - qy * sy * cp
-    const a22 = cp + qy * sp
-    const b1 = dzWorld * (sy + qx * cy * cp)
-    const b2 = dzWorld * (qy * cy * cp - cy * sp)
-    const det = a11 * a22 - a12 * a21
-
-    if (!Number.isFinite(det) || Math.abs(det) < 1e-8) return null
-
-    const relCameraX = (b1 * a22 - a12 * b2) / det
-    const relCameraY = (a11 * b2 - b1 * a21) / det
-    const cameraX = anchor.x - relCameraX
-    const cameraY = anchor.y - relCameraY
-
-    const cameraDepthAt = (X, Y, Z) => {
-      const dx = X - cameraX
-      const dy = Y - cameraY
-      const dz = Z - cameraZ
-      return sy * cp * dx - sp * dy + cy * cp * dz
-    }
-
-    const project = (X, Y, Z) => {
-      const dx = X - cameraX
-      const dy = Y - cameraY
-      const dz = Z - cameraZ
-
-      const cameraXCoord = cy * dx - sy * dz
-      const cameraYCoord =
-        sy * sp * dx + cp * dy + cy * sp * dz
-      const cameraZCoord = cameraDepthAt(X, Y, Z)
-      const safeDepth = Math.max(cameraZCoord, near)
-      const scale = focal / safeDepth
-
-      return {
-        x: vp.x + cameraXCoord * scale,
-        y: vp.y - cameraYCoord * scale,
-        s: scale,
-        z: Z,
-        cameraDepth: cameraZCoord,
-      }
-    }
-
-    return {
-      yaw,
-      pitch,
-      camX: cameraX,
-      camY: cameraY,
-      cameraDepthAt,
-      project,
-    }
-  }
-
-  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
-
-  const pointVisibility = (p) => {
-    if (!frame) return 1
-
-    const mx = Math.max(1, frame.width * 0.045)
-    const my = Math.max(1, frame.height * 0.045)
-
-    const vx = clamp(
-      Math.min(p.x, frame.width - p.x) / mx,
-      0,
-      1
-    )
-
-    const vy = clamp(
-      Math.min(p.y, frame.height - p.y) / my,
-      0,
-      1
-    )
-
-    return vx * vy
-  }
-
-  const evaluate = (yaw, pitch) => {
-    const camera = buildPose(yaw, pitch)
-    if (!camera) return null
-
-    const pR = camera.project(anchor.x, anchor.y, anchor.z)
-    const pF = camera.project(front.x, front.y, front.z)
-    const pRL = camera.project(rearFar.x, rearFar.y, rearFar.z)
-
-    if (
-      pR.cameraDepth <= near ||
-      pF.cameraDepth <= near ||
-      pRL.cameraDepth <= near
-    ) return null
-
-    const vRF = { x: pF.x - pR.x, y: pF.y - pR.y }
-    const vRRL = { x: pRL.x - pR.x, y: pRL.y - pR.y }
-    const lenRF = Math.hypot(vRF.x, vRF.y)
-    const lenRRL = Math.hypot(vRRL.x, vRRL.y)
-
-    if (
-      !Number.isFinite(lenRF) ||
-      !Number.isFinite(lenRRL) ||
-      lenRF < 1e-6 ||
-      lenRRL < 1e-6
-    ) return null
-
-    const projectedRelativeAngle = wrapAngle(
-      Math.atan2(vRRL.y, vRRL.x) -
-      Math.atan2(vRF.y, vRF.x)
-    )
-
-    const angleResidual = wrapAngle(
-      projectedRelativeAngle - sourceRelativeAngle
-    )
-    const ratioResidual = Math.log(
-      (lenRRL / lenRF) / sourceLengthRatio
-    )
-
-    // Reconstruct where the sprite's RL contact would land
-    // after the exact same rigid R->F transform used by drawDriveCar.
-    const sourceAngle = Math.atan2(vSourceRF.y, vSourceRF.x)
-    const projectedAngle = Math.atan2(vRF.y, vRF.x)
-    const rotation = wrapAngle(projectedAngle - sourceAngle)
-    const scale = lenRF / sourceRFLength
-
-    const c = Math.cos(rotation)
-    const s = Math.sin(rotation)
-
-    const farDx = vSourceRRL.x * scale
-    const farDy = vSourceRRL.y * scale
-
-    const predictedRL = {
-      x: pR.x + farDx * c - farDy * s,
-      y: pR.y + farDx * s + farDy * c,
-    }
-
-    const rlErrorPx = Math.hypot(
-      pRL.x - predictedRL.x,
-      pRL.y - predictedRL.y
-    )
-
-    const rlErrorRatio = rlErrorPx / Math.max(1, lenRF)
-
-    // A mismatch is less important when both versions of RL
-    // are outside the visible frame. If only one is clipped,
-    // the mismatch remains fully visible.
-    const rlVisibility = Math.max(
-      pointVisibility(predictedRL),
-      pointVisibility(pRL)
-    )
-
-    const visibleRlErrorRatio = rlErrorRatio * rlVisibility
-
-    return {
-      camera,
-      yaw,
-      pitch,
-      residual: [angleResidual, ratioResidual],
-      error: Math.hypot(angleResidual, ratioResidual),
-      rlErrorPx,
-      rlErrorRatio,
-      visibleRlErrorRatio,
-    }
-  }
-
-  let yaw = Number.isFinite(seed.yaw) ? seed.yaw : -0.12
-  let pitch = Number.isFinite(seed.pitch) ? seed.pitch : 0.18
-  let best = null
-
-  const MAX_YAW = 0.65
-  const MAX_PITCH = 0.55
-  const EPS = 1e-4
-  const MAX_ITERATIONS = 12
-
-  for (let iteration = 0; iteration < MAX_ITERATIONS; iteration++) {
-    const current = evaluate(yaw, pitch)
-    if (!current) break
-
-    if (!best || current.error < best.error) {
-      best = { yaw, pitch, ...current }
-    }
-    if (current.error < 1e-7) break
-
-    const yawProbe = evaluate(yaw + EPS, pitch)
-    const pitchProbe = evaluate(yaw, pitch + EPS)
-    if (!yawProbe || !pitchProbe) break
-
-    const j00 = wrapAngle(yawProbe.residual[0] - current.residual[0]) / EPS
-    const j10 = (yawProbe.residual[1] - current.residual[1]) / EPS
-    const j01 = wrapAngle(pitchProbe.residual[0] - current.residual[0]) / EPS
-    const j11 = (pitchProbe.residual[1] - current.residual[1]) / EPS
-    const jacobianDet = j00 * j11 - j01 * j10
-
-    if (!Number.isFinite(jacobianDet) || Math.abs(jacobianDet) < 1e-9) {
-      break
-    }
-
-    const stepYaw = clamp(
-      (current.residual[0] * j11 - j01 * current.residual[1]) / jacobianDet,
-      -0.18,
-      0.18
-    )
-    const stepPitch = clamp(
-      (j00 * current.residual[1] - current.residual[0] * j10) / jacobianDet,
-      -0.18,
-      0.18
-    )
-
-    let accepted = false
-    for (const factor of [1, 0.5, 0.25, 0.125, 0.0625]) {
-      const nextYaw = clamp(yaw - stepYaw * factor, -MAX_YAW, MAX_YAW)
-      const nextPitch = clamp(pitch - stepPitch * factor, -MAX_PITCH, MAX_PITCH)
-      const candidate = evaluate(nextYaw, nextPitch)
-      if (candidate && candidate.error < current.error) {
-        yaw = nextYaw
-        pitch = nextPitch
-        if (!best || candidate.error < best.error) {
-          best = { yaw, pitch, ...candidate }
-        }
-        accepted = true
-        break
-      }
-    }
-
-    if (!accepted) break
-  }
-
-  if (!best) {
-    const fallback = buildPose(0, 0)
-    if (!fallback) throw new Error("Drive camera: no valid camera pose")
-    return { ...fallback, fitError: Infinity, fitOk: false }
-  }
-
-  // The exact-fit solver gives us the center of the safe region.
-  const baseYaw = best.yaw
-  const basePitch = best.pitch
-
-  const requestedYaw = clamp(
-    baseYaw + desiredYawOffset,
-    -MAX_YAW,
-    MAX_YAW
-  )
-
-  const requestedPitch = clamp(
-    basePitch + desiredPitchOffset,
-    -MAX_PITCH,
-    MAX_PITCH
-  )
-
-  // Never make the accepted region smaller than the baseline fit.
-  const allowedError = Math.max(
-    maxRlErrorRatio,
-    best.visibleRlErrorRatio + 0.002
-  )
-
-  let finalCandidate = best
-  let acceptedFraction = 0
-  let rejectedFraction = null
-
-  // Walk from the known-safe pose toward the desired camera pose.
-  // Stop at the first texture/road/frame incompatibility.
-  const STEPS = 12
-
-  for (let i = 1; i <= STEPS; i++) {
-    const t = i / STEPS
-
-    const candidateYaw = baseYaw + (requestedYaw - baseYaw) * t
-    const candidatePitch = basePitch + (requestedPitch - basePitch) * t
-
-    const candidate = evaluate(candidateYaw, candidatePitch)
-
-    if (
-      !candidate ||
-      candidate.visibleRlErrorRatio > allowedError
-    ) {
-      rejectedFraction = t
-      break
-    }
-
-    finalCandidate = candidate
-    acceptedFraction = t
-  }
-
-  // Refine the boundary without a heavy optimizer.
-  if (rejectedFraction !== null) {
-    let lo = acceptedFraction
-    let hi = rejectedFraction
-
-    for (let i = 0; i < 7; i++) {
-      const t = (lo + hi) * 0.5
-
-      const candidateYaw = baseYaw + (requestedYaw - baseYaw) * t
-      const candidatePitch = basePitch + (requestedPitch - basePitch) * t
-
-      const candidate = evaluate(candidateYaw, candidatePitch)
-
-      if (
-        candidate &&
-        candidate.visibleRlErrorRatio <= allowedError
-      ) {
-        lo = t
-        finalCandidate = candidate
-      } else {
-        hi = t
-      }
-    }
-
-    acceptedFraction = lo
-  }
-
-  return {
-    ...finalCandidate.camera,
-
-    yaw: finalCandidate.yaw,
-    pitch: finalCandidate.pitch,
-
-    fitError: finalCandidate.error,
-    fitOk: finalCandidate.visibleRlErrorRatio <= allowedError,
-
-    rlErrorPx: finalCandidate.rlErrorPx,
-    rlErrorRatio: finalCandidate.rlErrorRatio,
-    visibleRlErrorRatio: finalCandidate.visibleRlErrorRatio,
-
-    allowedRlErrorRatio: allowedError,
-    acceptedFraction,
-
-    requestedYaw,
-    requestedPitch,
-  }
-}
 
 const ROAD_OBJ_TYPES = Object.freeze(['gas', 'motel', 'truck', 'parking'])
 const ROAD_OBJECT_SCALE = Object.freeze({ gas: 4.6, motel: 4.7, truck: 5.7, parking: 4.3 })
@@ -3278,11 +2924,24 @@ const ROAD_OBJECT_EVENT_SPACING = 128
 const ROAD_OBJECT_SPAWN_CHANCE = 0.45
 
 function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
+  if (!drawDrive.__diagLogged) {
+    drawDrive.__diagLogged = true
+    parkLog('[agent-parking] drawDrive active, camera diagnostic v2 enabled')
+  }
   const o = opts || {}
   const pal = drivePaletteFor(o.palette || 'gold', o.profileId || 'default')
   const tSec = tNow / 1000
   const el = Math.max(0, (tNow - (o.enteredAt || 0)) / 1000)
   const hs = Math.max(0.4, H / 188)
+
+  // --- Lazy-initialised drive state objects (persist across frames) ---
+  if (!drawDrive.motionState) drawDrive.motionState = createDriveMotionState()
+  if (!drawDrive.shotState) drawDrive.shotState = createShotDirectorState()
+  if (!drawDrive.suspensionState) drawDrive.suspensionState = createSuspensionState()
+
+  const motionState = drawDrive.motionState
+  const shotState = drawDrive.shotState
+  const suspensionState = drawDrive.suspensionState
   if (hitOut) {
     hitOut.cols = new Map()
     hitOut.buttons = []
@@ -3290,6 +2949,150 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     hitOut.popup = null
     hitOut.driveExit = driveExitRect(W)
   }
+
+  // --- Diagnostic: FOLLOW fitError=Infinity capture (one-time, 21-frame ring) ---
+  // Captures solver inputs/outputs when FOLLOW returns fitError=Infinity.
+  // Ring buffer: 10 frames before trigger + trigger frame + 10 frames after.
+  // No per-frame console.log; output only when capture completes.
+  const DIAG_RING_SIZE = 21
+  const DIAG_FRAMES_AFTER_TRIGGER = 10
+  let diagRing = []
+  let diagRingIdx = 0
+  let diagTriggered = false
+  let diagFramesAfterTrigger = 0
+  let diagTriggerFrameIdx = -1
+
+  // Diagnostic buildPoseAnchored mirror: returns failure reason instead of null.
+  // Does NOT modify production solver logic.
+  function diagBuildPoseAnchored(yaw, pitch, cameraZ, anchor, anchorScreen, focal, vp, near) {
+    const sy = Math.sin(yaw)
+    const cy = Math.cos(yaw)
+    const sp = Math.sin(pitch)
+    const cp = Math.cos(pitch)
+    const qx = (anchorScreen.x - vp.x) / focal
+    const qy = (vp.y - anchorScreen.y) / focal
+    const dzWorld = anchor.z - cameraZ
+    const a11 = cy - qx * sy * cp
+    const a12 = qx * sp
+    const a21 = sy * sp - qy * sy * cp
+    const a22 = cp + qy * sp
+    const b1 = dzWorld * (sy + qx * cy * cp)
+    const b2 = dzWorld * (qy * cy * cp - cy * sp)
+    const det = a11 * a22 - a12 * a21
+    if (!Number.isFinite(det) || Math.abs(det) < 1e-8) {
+      return { ok: false, reason: 'INVALID_DETERMINANT', det }
+    }
+    const relCameraX = (b1 * a22 - a12 * b2) / det
+    const relCameraY = (a11 * b2 - b1 * a21) / det
+    const cameraX = anchor.x - relCameraX
+    const cameraY = anchor.y - relCameraY
+    const cameraDepthAt = (X, Y, Z) => {
+      const dx = X - cameraX
+      const dy = Y - cameraY
+      const dz = Z - cameraZ
+      return sy * cp * dx - sp * dy + cy * cp * dz
+    }
+    const project = (X, Y, Z) => {
+      const dx = X - cameraX
+      const dy = Y - cameraY
+      const dz = Z - cameraZ
+      const cameraXCoord = cy * dx - sy * dz
+      const cameraYCoord = sy * sp * dx + cp * dy + cy * sp * dz
+      const cameraZCoord = cameraDepthAt(X, Y, Z)
+      const safeDepth = Math.max(cameraZCoord, near)
+      const scale = focal / safeDepth
+      return { x: vp.x + cameraXCoord * scale, y: vp.y - cameraYCoord * scale, s: scale, z: Z, cameraDepth: cameraZCoord }
+    }
+    return { ok: true, reason: null, yaw, pitch, camX: cameraX, camY: cameraY, cameraDepthAt, project }
+  }
+
+  function diagWrapAngle(a) { return Math.atan2(Math.sin(a), Math.cos(a)) }
+
+  function diagEvaluatePose(camera, anchor, front, rearFar, contacts, frame, near) {
+    const pR = camera.project(anchor.x, anchor.y, anchor.z)
+    const pF = camera.project(front.x, front.y, front.z)
+    const pRL = camera.project(rearFar.x, rearFar.y, rearFar.z)
+    if (pR.cameraDepth <= near) return { ok: false, reason: 'R_BEHIND_NEAR', pR, pF, pRL }
+    if (pF.cameraDepth <= near) return { ok: false, reason: 'F_BEHIND_NEAR', pR, pF, pRL }
+    if (pRL.cameraDepth <= near) return { ok: false, reason: 'RL_BEHIND_NEAR', pR, pF, pRL }
+    const vRF = { x: pF.x - pR.x, y: pF.y - pR.y }
+    const vRRL = { x: pRL.x - pR.x, y: pRL.y - pR.y }
+    const lenRF = Math.hypot(vRF.x, vRF.y)
+    const lenRRL = Math.hypot(vRRL.x, vRRL.y)
+    if (!Number.isFinite(lenRF) || !Number.isFinite(lenRRL) || lenRF < 1e-6 || lenRRL < 1e-6) {
+      return { ok: false, reason: 'DEGENERATE_RF', pR, pF, pRL, lenRF, lenRRL }
+    }
+    const sourceAngle = Math.atan2(
+      contacts.F.vBot * contacts.height - contacts.R.vBot * contacts.height,
+      contacts.F.u * contacts.width - contacts.R.u * contacts.width
+    )
+    const projectedAngle = Math.atan2(vRF.y, vRF.x)
+    const rotation = diagWrapAngle(projectedAngle - sourceAngle)
+    const scale = lenRF / Math.hypot(
+      (contacts.F.u - contacts.R.u) * contacts.width,
+      (contacts.F.vBot - contacts.R.vBot) * contacts.height
+    )
+    if (!Number.isFinite(scale) || scale <= 0) {
+      return { ok: false, reason: 'INVALID_SCALE', pR, pF, pRL, scale }
+    }
+    const c = Math.cos(rotation)
+    const s = Math.sin(rotation)
+    const srcRRLx = (contacts.RL.u - contacts.R.u) * contacts.width
+    const srcRRLy = (contacts.RL.vBot - contacts.R.vBot) * contacts.height
+    const farDx = srcRRLx * scale
+    const farDy = srcRRLy * scale
+    const predictedRL = { x: pR.x + farDx * c - farDy * s, y: pR.y + farDx * s + farDy * c }
+    const rlErrorPx = Math.hypot(pRL.x - predictedRL.x, pRL.y - predictedRL.y)
+    const rlErrorRatio = rlErrorPx / Math.max(1, lenRF)
+    const pointVisibility = (p) => {
+      if (!frame) return 1
+      const mx = Math.max(1, frame.width * 0.045)
+      const my = Math.max(1, frame.height * 0.045)
+      const vx = clamp(Math.min(p.x, frame.width - p.x) / mx, 0, 1)
+      const vy = clamp(Math.min(p.y, frame.height - p.y) / my, 0, 1)
+      return vx * vy
+    }
+    const rlVisibility = Math.max(pointVisibility(predictedRL), pointVisibility(pRL))
+    const visibleRlErrorRatio = rlErrorRatio * rlVisibility
+    const screenCarHeading = Math.atan2(pF.y - pR.y, pF.x - pR.x)
+    return {
+      ok: true, reason: null, pR, pF, pRL, rlErrorPx, rlErrorRatio, visibleRlErrorRatio,
+      screenCarHeading, rlVisibility, projectedAngle, sourceAngle, rotation, scale,
+    }
+  }
+
+  function diagRecord(entry) {
+    if (diagTriggered && diagFramesAfterTrigger >= DIAG_FRAMES_AFTER_TRIGGER) return
+    diagRing[diagRingIdx] = entry
+    diagRingIdx = (diagRingIdx + 1) % DIAG_RING_SIZE
+    if (!diagTriggered && entry.fitError === Infinity) {
+      diagTriggered = true
+      diagTriggerFrameIdx = (diagRingIdx - 1 + DIAG_RING_SIZE) % DIAG_RING_SIZE
+      diagFramesAfterTrigger = 0
+    } else if (diagTriggered) {
+      diagFramesAfterTrigger++
+      if (diagFramesAfterTrigger >= DIAG_FRAMES_AFTER_TRIGGER) diagDump()
+    }
+  }
+
+  function diagDump() {
+    parkErr('[DRIVE DIAG] ============ FOLLOW fitError=Infinity SNAPSHOT ============')
+    const startIdx = (diagTriggerFrameIdx - 10 + DIAG_RING_SIZE) % DIAG_RING_SIZE
+    for (let i = 0; i < DIAG_RING_SIZE; i++) {
+      const idx = (startIdx + i) % DIAG_RING_SIZE
+      const e = diagRing[idx]
+      if (!e) continue
+      const m = idx === diagTriggerFrameIdx ? ' >>> TRIGGER <<<' : ''
+      parkErr(`[DRIVE DIAG] frame ${i}${m}: carZ=${e.carZ.toFixed(2)} camZ=${e.camZ.toFixed(2)} cameraWorldZ=${e.cameraWorldZ.toFixed(2)} dzWorld=${e.dzWorld.toFixed(3)} carGap=${e.carGap.toFixed(3)} cameraDolly=${e.cameraDolly.toFixed(3)} fitError=${e.fitError} mode=${e.mode} seedYaw=${e.seedYaw.toFixed(3)} seedPitch=${e.seedPitch.toFixed(3)}`)
+    }
+    const te = diagRing[diagTriggerFrameIdx]
+    if (te) {
+      parkErr('[DRIVE DIAG] ============ TRIGGER FRAME DETAIL ============')
+      parkErr(JSON.stringify(te, null, 2))
+    }
+    parkErr('[DRIVE DIAG] =========================================================')
+  }
+
   // Responsive composition: target range is 3:1 .. 1:1.
   const aspect = clamp(W / Math.max(1, H), 1, 3)
   const wideT = clamp((aspect - 1) / 2, 0, 1)
@@ -3316,130 +3119,42 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     : 0
   drawDrive.lastTs = nowTs
 
-  // The baseline follow distance adapts to aspect ratio.
-  // 3:1 -> 4m; 2:1 -> 6m; 1:1 -> 12m.
-  // Physical follow distance is independent of viewport aspect ratio.
-  const baseCarGap = 5.8
+  // --- Unified vehicle/world motion (src/drive/motion.js) ---
+  const driveInput = {
+    throttle: driveKeys.accel && !driveKeys.brake ? 1 : 0,
+    brake: driveKeys.brake ? 1 : 0,
+    steerLeft: driveKeys.left,
+    steerRight: driveKeys.right,
+  }
+  const motion = computeDriveMotion(motionState, driveInput, dtDrive)
 
-  const throttleInput = driveKeys.accel && !driveKeys.brake ? 1 : 0
-  const brakeInput = driveKeys.brake ? 1 : 0
+  // Backwards-compatible fields for existing render code.
+  drawDrive.speedN = motion.speedN
+  drawDrive.speedPhase = motion.speedPhase
+  drawDrive.latCurrent = motionState.latCurrent
+  drawDrive.latTarget = motionState.latTarget
 
-  const gradeAt = (z) =>
-    Math.atan2(
-      roadYAt(z + 2.6) - roadYAt(z - 2.6),
-      5.2
-    )
+  const speedN = motion.speedN
+  const camZ = motion.camZ
+  const carZ = motion.carZW
+  const carGap = motion.carGap
+  const roadGradeRad = motion.roadGradeRad
+  const roadGradeN = motion.roadGradeN
+  const carLatOff = motion.carLatOff
+  const carXW = motion.carXW
+  const cameraWorldZ = camZ - motion.cameraDolly
 
-  const previousPhase = Number.isFinite(drawDrive.speedPhase)
-    ? drawDrive.speedPhase
-    : 0
+  // Camera dolly now comes from motion model (acceleration-driven).
+  drawDrive.cameraDolly = motion.cameraDolly
 
-  const previousSpeedN = Number.isFinite(drawDrive.speedN)
-    ? drawDrive.speedN
-    : 1.15
-
-  const previousCamZ = previousPhase * 6.5
-
-  const speedGradeN = clamp(
-    gradeAt(previousCamZ + baseCarGap) / 0.14,
-    -1,
-    1
-  )
-
-  // Actual input-driven speed target.
-  const cruiseSpeedN = 1.15
-
-  const commandedSpeedN = clamp(
-    cruiseSpeedN + throttleInput * 0.72 - brakeInput * 0.85,
-    0.28,
-    2.2
-  )
-
-  const terrainTargetSpeedN = clamp(
-    commandedSpeedN * (1 - 0.22 * speedGradeN),
-    0.25,
-    2.3
-  )
-
-  const speedResponse = brakeInput
-    ? 2.8
-    : throttleInput
-      ? 1.65
-      : 0.55
-
-  const speedN = previousSpeedN + (
-    terrainTargetSpeedN - previousSpeedN
-  ) * Math.min(1, speedResponse * dtDrive)
-
-  const longitudinalAccelN = dtDrive > 0
-    ? (speedN - previousSpeedN) / dtDrive
-    : 0
-
-  drawDrive.speedN = speedN
-
-  drawDrive.speedPhase = previousPhase + speedN * dtDrive
-
-  const speedPhase = drawDrive.speedPhase
-  const camZ = speedPhase * 6.5
-
-  const roadGradeRad = gradeAt(camZ + baseCarGap)
-  const lookGrade = gradeAt(camZ + 22)
-
-  const wrapDriveAngle = (a) =>
-    Math.atan2(Math.sin(a), Math.cos(a))
-
-  const headingAt = (z) =>
-    Math.atan2(
-      roadXAt(z + 0.5) - roadXAt(z - 0.5),
-      1
-    )
-
-  const lookHeading = wrapDriveAngle(
-    headingAt(camZ + baseCarGap + 24) -
-    headingAt(camZ + baseCarGap + 4)
-  )
-
+  // Lookahead heading for VP turn lead.
+  const lookHeading = motion.previewHeadingDelta
+  const lookGrade = motion.previewGradeRad
   const turnIntensity = clamp(
-    Math.abs(lookHeading) / 0.16,
+    Math.abs(motion.previewCurvatureInvM) / 0.16,
     0,
     1
   )
-
-  // Actual dolly, not focal-length zoom.
-  // Accelerating pulls the camera back; braking moves it closer.
-  const dollyTarget =
-    throttleInput * 0.9 -
-    brakeInput * 0.9
-
-  const dollyAlpha = dtDrive > 0
-    ? 1 - Math.exp(-dtDrive / 0.55)
-    : 0
-
-  drawDrive.cameraDolly =
-    (drawDrive.cameraDolly || 0) +
-    (dollyTarget - (drawDrive.cameraDolly || 0)) * dollyAlpha
-
-  // Clamp dolly to physical range: camera moves, car does not.
-  drawDrive.cameraDolly = clamp(drawDrive.cameraDolly, -0.9, 0.9)
-
-  const roadGradeN = clamp(
-    roadGradeRad / 0.14,
-    -1,
-    1
-  )
-
-  // carGap is independent of cameraDolly — the car stays at a fixed world distance.
-  const carGap = clamp(
-    baseCarGap - 0.18 * roadGradeN,
-    4.7,
-    7.6
-  )
-
-  const carZ = camZ + carGap
-
-  // cameraWorldZ is the actual Z coordinate of the camera in world space.
-  // Positive dolly pulls the camera back (smaller Z), negative dolly moves it closer.
-  const cameraWorldZ = camZ - drawDrive.cameraDolly
 
   const turnLead = clamp(
     lookHeading * 0.12,
@@ -3461,25 +3176,14 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // Keep the focal length fixed. Perspective changes through dolly.
   FOCAL = H * 1.5
 
-  const lane = (Math.sin(el * 0.13) + 0.6 * Math.sin(el * 0.047 + 2)) / 1.6
-  // Suspension as a damped spring: each ground bump fires an analytic
-  // oscillator response (deterministic in el, no accumulated state).
-  const springAt = (tt) => {
-    let s = 0
-    const period = 3.1
-    const kMax = Math.floor(tt / period)
-    for (let k = Math.max(0, kMax - 2); k <= kMax; k++) {
-      const dt = tt - (k * period + driveRnd(k, 77) * 0.7)
-      if (dt < 0 || dt > 2.4) continue
-      const amp = (0.5 + driveRnd(k, 78) * 0.5) * (k % 2 ? 1 : -0.6)
-      s += amp * Math.sin(10 * dt) * Math.exp(-0.3 * 10 * dt)
-    }
-    return s
-  }
-  const heavePx = springAt(el) * H * 0.022
-  const pitchPx =
-    (springAt(el + 0.07) - springAt(el - 0.07)) * H * 0.12 +
-    clamp(longitudinalAccelN, -1.6, 1.6) * H * 0.014
+  // --- Suspension from road profile (src/drive/suspension.js) ---
+  const susp = updateSuspension(
+    suspensionState,
+    motion.verticalAccelMps2,
+    dtDrive
+  )
+  const heavePx = susp.heavePx
+  const pitchPx = susp.suspensionPitchPx
   // --- road geometry: the road ENTERS FROM THE LEFT BORDER (wide there,
   // under the car), crosses the centre at half width, and tapers to the
   // vanishing point (3/4 W, 1/3 H). Drawn as vertical stepped columns,
@@ -3498,17 +3202,6 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const latMax = roadHalfW - laneMargin
   const latStart = latMax
 
-  if (drawDrive.latTarget === undefined) drawDrive.latTarget = latStart
-  if (drawDrive.latCurrent === undefined) drawDrive.latCurrent = latStart
-  if (driveKeys.left)  drawDrive.latTarget = Math.max(latMin, drawDrive.latTarget - steerSpeed * dtDrive)
-  if (driveKeys.right) drawDrive.latTarget = Math.min(latMax, drawDrive.latTarget + steerSpeed * dtDrive)
-  drawDrive.latTarget = clamp(drawDrive.latTarget, latMin, latMax)
-  drawDrive.latCurrent += (drawDrive.latTarget - drawDrive.latCurrent) * Math.min(1, steerLerp * dtDrive)
-  const carLatOff = drawDrive.latCurrent
-  const carXW = roadXAt(carZ) + carLatOff
-  const wheelbase = 2.6
-  const rearTrackWidth = 1.45
-
   const cameraRear = {
     x: carXW,
     y: roadYAt(carZ),
@@ -3516,9 +3209,9 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   }
 
   const cameraFront = {
-    x: roadXAt(carZ + wheelbase) + carLatOff,
-    y: roadYAt(carZ + wheelbase),
-    z: carZ + wheelbase,
+    x: roadXAt(carZ + DRIVE_WHEELBASE) + carLatOff,
+    y: roadYAt(carZ + DRIVE_WHEELBASE),
+    z: carZ + DRIVE_WHEELBASE,
   }
 
   const axleDX = cameraFront.x - cameraRear.x
@@ -3526,10 +3219,10 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const axleLength = Math.max(1e-6, Math.hypot(axleDX, axleDZ))
 
   // Rear axle is perpendicular to the actual R->F direction.
-  const rearFarZ = carZ + (axleDX / axleLength) * rearTrackWidth
+  const rearFarZ = carZ + (axleDX / axleLength) * DRIVE_REAR_TRACK_WIDTH
 
   const cameraRearFar = {
-    x: carXW - (axleDZ / axleLength) * rearTrackWidth,
+    x: carXW - (axleDZ / axleLength) * DRIVE_REAR_TRACK_WIDTH,
     y: roadYAt(rearFarZ),
     z: rearFarZ,
   }
@@ -3541,51 +3234,80 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     y: H * (0.80 + 0.015 * wideT),
   }
 
+  // --- Shot Director: cinematic intent from world position ---
+  const shotIntent = updateShotDirector(shotState, motion.carZW, motion.lookahead)
+
+  // Determine camera mode: CINEMATIC during side-look shots (incl. APPROACH), FOLLOW otherwise.
+  const isCinematic =
+    shotIntent.mode === SHOT_MODE_APPROACH ||
+    shotIntent.mode === SHOT_MODE_SWEEP ||
+    shotIntent.mode === SHOT_MODE_HOLD ||
+    shotIntent.mode === SHOT_MODE_RECOVER
+
+  const cameraMode = isCinematic ? CAMERA_MODE_CINEMATIC : CAMERA_MODE_FOLLOW
+
+  // Motion-driven yaw offset: small physics-based tweak on top of shot intent.
+  const motionYawOffset = clamp(
+    motion.yawRateRadS * 0.3,
+    -0.15,
+    0.15
+  )
+
+  // FOLLOW-mode camera intent offsets (small, from input dynamics).
   const yawOffsetTarget = clamp(
     lookHeading * 0.88,
     -0.18,
     0.18
   )
-
   const pitchOffsetTarget = clamp(
-    brakeInput * 0.055 -
-    throttleInput * 0.035 -
+    (driveKeys.brake ? 1 : 0) * 0.055 -
+    (driveKeys.accel && !driveKeys.brake ? 1 : 0) * 0.035 -
     lookGrade * 0.04,
     -0.075,
     0.085
   )
-
   const intentAlpha = dtDrive > 0
     ? 1 - Math.exp(-dtDrive / 0.45)
     : 0
-
   drawDrive.cameraIntentYaw =
     (drawDrive.cameraIntentYaw || 0) +
     (yawOffsetTarget - (drawDrive.cameraIntentYaw || 0)) * intentAlpha
-
   drawDrive.cameraIntentPitch =
     (drawDrive.cameraIntentPitch || 0) +
     (pitchOffsetTarget - (drawDrive.cameraIntentPitch || 0)) * intentAlpha
 
-  // The envelope becomes tighter in a wide accelerating shot,
-  // and somewhat more permissive during braking/turning,
-  // where composition can hide part of the far-side mismatch.
-  const errorLimitTarget = clamp(
-    0.035 +
-    0.018 * brakeInput +
-    0.012 * turnIntensity -
-    0.010 * throttleInput,
-    0.025,
-    0.065
-  )
-
-  drawDrive.cameraErrorLimit =
-    (drawDrive.cameraErrorLimit ?? 0.035) +
-    (
-      errorLimitTarget -
-      (drawDrive.cameraErrorLimit ?? 0.035)
-    ) * intentAlpha
-
+  // --- Camera solver (src/drive/camera.js) ---
+  // FOLLOW mode: safe baseline with small motion offsets, R anchors to anchorScreen.
+  // CINEMATIC mode: true camera orbit from pathHeading + sideLookYaw + cameraRange.
+  // --- Diagnostic snapshot: capture solver inputs ---
+  const diagSnapshot = {
+    carZ: motion.carZW,
+    camZ,
+    cameraWorldZ,
+    cameraDolly: motion.cameraDolly,
+    carGap: motion.carGap,
+    dzWorld: motion.carZW - cameraWorldZ,
+    speedMps: motion.speedMps,
+    dtDrive,
+    latCurrent: motionState.latCurrent,
+    latTarget: motionState.latTarget,
+    focal: FOCAL,
+    vp: { x: VP.x, y: VP.y },
+    anchorScreen: { x: anchorScreen.x, y: anchorScreen.y },
+    near: 2.2,
+    seedYaw: Number.isFinite(drawDrive.cameraYaw) ? drawDrive.cameraYaw : -0.12,
+    seedPitch: Number.isFinite(drawDrive.cameraPitch) ? drawDrive.cameraPitch : 0.18,
+    R: { x: cameraRear.x, y: cameraRear.y, z: cameraRear.z },
+    F: { x: cameraFront.x, y: cameraFront.y, z: cameraFront.z },
+    RL: { x: cameraRearFar.x, y: cameraRearFar.y, z: cameraRearFar.z },
+    fitError: null,
+    mode: null,
+    yaw: null,
+    pitch: null,
+    visibleRlErrorRatio: null,
+    acceptedFraction: null,
+    diag: null,
+  }
   const cameraPose = solveDriveCameraPose({
     focal: FOCAL,
     vp: VP,
@@ -3596,6 +3318,14 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     anchorScreen: anchorScreen,
     contacts: DRIVE_SPRITE_CONTACTS,
 
+    mode: cameraMode,
+    pathHeading: motion.pathHeadingRad,
+    sideLookYaw: shotIntent.sideLookYawTarget,
+    cameraRange: shotIntent.cameraRangeTarget * 7.0, // cameraRangeTarget is 0..1 multiplier → metres (base 7 m)
+    cameraHeight: 1.6,
+    motionYawOffset,
+
+    // FOLLOW-mode desired offsets (only used in FOLLOW mode).
     desiredYawOffset: drawDrive.cameraIntentYaw,
     desiredPitchOffset: drawDrive.cameraIntentPitch,
     maxRlErrorRatio: drawDrive.cameraErrorLimit,
@@ -3606,18 +3336,88 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       yaw: Number.isFinite(drawDrive.cameraYaw)
         ? drawDrive.cameraYaw
         : -0.12,
-
       pitch: Number.isFinite(drawDrive.cameraPitch)
         ? drawDrive.cameraPitch
         : 0.18,
     },
   })
 
+  // --- Diagnostic snapshot: fill outputs, record, detect Infinity ---
+  diagSnapshot.fitError = cameraPose.fitError
+  diagSnapshot.mode = cameraPose.mode
+  diagSnapshot.yaw = cameraPose.yaw
+  diagSnapshot.pitch = cameraPose.pitch
+  diagSnapshot.visibleRlErrorRatio = cameraPose.visibleRlErrorRatio
+  diagSnapshot.acceptedFraction = cameraPose.acceptedFraction
+
+  if (cameraPose.fitError === Infinity && !diagTriggered) {
+    // Run diagnostic evaluatePose on the initial seed to get the specific failure reason.
+    const diagCam = diagBuildPoseAnchored(
+      diagSnapshot.seedYaw, diagSnapshot.seedPitch, diagSnapshot.cameraWorldZ,
+      diagSnapshot.R, diagSnapshot.F, diagSnapshot.RL,
+      diagSnapshot.focal, diagSnapshot.vp, diagSnapshot.near
+    )
+    if (diagCam.ok) {
+      const diagEv = diagEvaluatePose(
+        diagCam, diagSnapshot.R, diagSnapshot.F, diagSnapshot.RL,
+        DRIVE_SPRITE_CONTACTS, { width: W, height: H }, diagSnapshot.near
+      )
+      diagSnapshot.diag = {
+        buildPoseOk: true,
+        evaluateReason: diagEv.ok ? null : diagEv.reason,
+        camX: diagCam.camX,
+        camY: diagCam.camY,
+        depthR: diagEv.ok ? diagEv.pR.cameraDepth : null,
+        depthF: diagEv.ok ? diagEv.pF.cameraDepth : null,
+        depthRL: diagEv.ok ? diagEv.pRL.cameraDepth : null,
+        projR: diagEv.ok ? { x: diagEv.pR.x, y: diagEv.pR.y } : null,
+        projF: diagEv.ok ? { x: diagEv.pF.x, y: diagEv.pF.y } : null,
+        projRL: diagEv.ok ? { x: diagEv.pRL.x, y: diagEv.pRL.y } : null,
+        ...(diagEv.ok ? {} : { reason: diagEv.reason }),
+      }
+    } else {
+      diagSnapshot.diag = {
+        buildPoseOk: false,
+        evaluateReason: diagCam.reason,
+        det: diagCam.det,
+      }
+    }
+    // Also probe yaw and pitch neighbors
+    const yawProbeCam = diagBuildPoseAnchored(
+      diagSnapshot.seedYaw + 1e-4, diagSnapshot.seedPitch, diagSnapshot.cameraWorldZ,
+      diagSnapshot.R, diagSnapshot.F, diagSnapshot.RL,
+      diagSnapshot.focal, diagSnapshot.vp, diagSnapshot.near
+    )
+    const pitchProbeCam = diagBuildPoseAnchored(
+      diagSnapshot.seedYaw, diagSnapshot.seedPitch + 1e-4, diagSnapshot.cameraWorldZ,
+      diagSnapshot.R, diagSnapshot.F, diagSnapshot.RL,
+      diagSnapshot.focal, diagSnapshot.vp, diagSnapshot.near
+    )
+    diagSnapshot.diag.yawProbeOk = yawProbeCam.ok
+    diagSnapshot.diag.pitchProbeOk = pitchProbeCam.ok
+    if (yawProbeCam.ok) {
+      const yp = diagEvaluatePose(yawProbeCam, diagSnapshot.R, diagSnapshot.F, diagSnapshot.RL, DRIVE_SPRITE_CONTACTS, { width: W, height: H }, diagSnapshot.near)
+      diagSnapshot.diag.yawProbeReason = yp.ok ? null : yp.reason
+      diagSnapshot.diag.yawProbeDepthR = yp.ok ? yp.pR.cameraDepth : null
+    }
+    if (pitchProbeCam.ok) {
+      const pp = diagEvaluatePose(pitchProbeCam, diagSnapshot.R, diagSnapshot.F, diagSnapshot.RL, DRIVE_SPRITE_CONTACTS, { width: W, height: H }, diagSnapshot.near)
+      diagSnapshot.diag.pitchProbeReason = pp.ok ? null : pp.reason
+      diagSnapshot.diag.pitchProbeDepthR = pp.ok ? pp.pR.cameraDepth : null
+    }
+  }
+
+  diagRecord(diagSnapshot)
+
   drawDrive.cameraYaw = cameraPose.yaw
   drawDrive.cameraPitch = cameraPose.pitch
   drawDrive.cameraFitError = cameraPose.fitError
   drawDrive.cameraRlError = cameraPose.rlErrorRatio
   drawDrive.cameraAcceptedFraction = cameraPose.acceptedFraction
+  drawDrive.cameraMode = cameraPose.mode
+  drawDrive.shotMode = shotIntent.mode
+  drawDrive.shotPhase = shotIntent.phase
+  drawDrive.shotSide = shotIntent.side
 
   const camX = cameraPose.camX
   const camY = cameraPose.camY
@@ -3626,6 +3426,17 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const cameraDepthAt = cameraPose.cameraDepthAt
   const cameraFitError = cameraPose.fitError
   const project = cameraPose.project
+
+  // Actual camera relative yaw computed from actual camera position,
+  // not from the shot director target. Works for both FOLLOW and CINEMATIC.
+  const actualCameraRelativeYaw = (() => {
+    const wa = (a) => Math.atan2(Math.sin(a), Math.cos(a))
+    return wa(cameraYaw - motion.pathHeadingRad)
+  })()
+  drawDrive.cameraRelativeYaw = cameraPose.cameraRelativeYaw
+    ? cameraPose.cameraRelativeYaw
+    : actualCameraRelativeYaw
+  const screenCarHeadingDeg = (cameraPose.screenCarHeading || 0) * 180 / Math.PI
 
   // --- Background composition and spatial scene transition.
   const skyDarkAmt = [0.72, 0.58, 0.82, 0.66]
@@ -4277,7 +4088,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
 
   // --- speed streaks (right / bottom field, before the car)
   for (let i = 0; i < 10; i++) {
-    const ph = fract(speedPhase * (0.35 + driveRnd(i, 51) * 0.4) * 0.85 + driveRnd(i, 52))
+    const ph = fract(drawDrive.speedPhase * (0.35 + driveRnd(i, 51) * 0.4) * 0.85 + driveRnd(i, 52))
     const sx = W * (1.05 - ph * 1.25)
     const sy = H * (0.48 + driveRnd(i, 53) * 0.5)
     const len = (6 + ph * 26) * speedN * hs
@@ -4345,7 +4156,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const gFrontP = project(frontX, frontY, frontZ)
 
     // Far-side rear wheel road target (diagnostic anchor for RL marker).
-    const rearTrackWidth = 1.45
+    const rearTrackWidth = DRIVE_REAR_TRACK_WIDTH
     const axleDX = frontX - rearX
     const axleDZ = frontZ - rearZ
     const axleLength = Math.max(1e-6, Math.hypot(axleDX, axleDZ))
@@ -4495,26 +4306,56 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       10,
       152
     )
-    // Keyboard control hint + telemetry.
+    // --- Motion + camera telemetry (new architecture) ---
     const focusOk = drawDrive.cameraFocused !== false
     const keyChars =
       (driveKeys.left ? 'L' : '-') +
       (driveKeys.right ? 'R' : '-') +
       (driveKeys.accel ? 'G' : '-') +
       (driveKeys.brake ? 'B' : '-')
+
+    const relYawDeg = (drawDrive.cameraRelativeYaw || 0) * 180 / Math.PI
+    const sideLookDeg = (shotIntent?.sideLookYawTarget || 0) * 180 / Math.PI
+
     ctx.fillText(
       `keys=${keyChars} speedN=${drawDrive.speedN ? drawDrive.speedN.toFixed(2) : '--'} dolly=${(drawDrive.cameraDolly || 0).toFixed(2)} lat=${drawDrive.latCurrent ? drawDrive.latCurrent.toFixed(2) : '--'}/${drawDrive.latTarget ? drawDrive.latTarget.toFixed(2) : '--'}`,
       10,
       168
     )
+
+    ctx.fillText(
+      `MOTION: speedMps=${(motion.speedMps || 0).toFixed(1)} lonAcc=${(motion.longitudinalAccelMps2 || 0).toFixed(1)} latAcc=${(motion.lateralAccelMps2 || 0).toFixed(1)} vertAcc=${(motion.verticalAccelMps2 || 0).toFixed(1)} yawRate=${(motion.yawRateRadS || 0).toFixed(2)}`,
+      10,
+      184
+    )
+    ctx.fillText(
+      `MOTION: roadCurv=${(motion.roadCurvatureInvM || 0).toFixed(3)} roadGrade=${(motion.roadGradeRad * 57.2958).toFixed(1)}° previewHdg=${(motion.previewHeadingDelta * 57.2958).toFixed(1)}° previewCurv=${(motion.previewCurvatureInvM || 0).toFixed(3)}`,
+      10,
+      200
+    )
+    ctx.fillText(
+      `CAMERA: mode=${drawDrive.cameraMode} shot=${drawDrive.shotMode || 'FOLLOW'} phase=${drawDrive.shotPhase || '---'} side=${drawDrive.shotSide || '---'}`,
+      10,
+      216
+    )
+    ctx.fillText(
+      `CAMERA: targetRelYaw=${sideLookDeg.toFixed(0)}° actualRelYaw=${relYawDeg.toFixed(0)}° camRange=${(shotIntent?.cameraRangeTarget || 0).toFixed(2)} accFrac=${(cameraPose.acceptedFraction || 0).toFixed(2)}`,
+      10,
+      232
+    )
+    ctx.fillText(
+      `PROJ: screenHeading=${(screenCarHeadingDeg || 0).toFixed(0)}° RLerr=${(cameraPose.rlErrorRatio || 0).toFixed(3)} RLvis=${(cameraPose.rlVisible ? 'VIS' : cameraPose.rlOccluded ? 'OCC' : 'OFF')} fitErr=${cameraFitError.toExponential(2)}`,
+      10,
+      248
+    )
     if (!focusOk) {
       ctx.fillStyle = '#ffff00'
-      ctx.fillText('CLICK SCENE TO CONTROL', 10, 184)
+      ctx.fillText('CLICK SCENE TO CONTROL', 10, 264)
       ctx.fillStyle = '#ffffff'
-      ctx.fillText('← → STEER · ↑ ACCELERATE · ↓ BRAKE', 10, 200)
+      ctx.fillText('← → STEER · ↑ ACCELERATE · ↓ BRAKE', 10, 280)
     } else {
       ctx.fillStyle = '#00ff00'
-      ctx.fillText('SCENE FOCUSED ← → STEER · ↑ ACCELERATE · ↓ BRAKE', 10, 184)
+      ctx.fillText('SCENE FOCUSED ← → STEER · ↑ ACCELERATE · ↓ BRAKE', 10, 264)
       ctx.fillStyle = '#ffffff'
     }
     const centerP = project(roadXAt(carZ), roadYAt(carZ), carZ)

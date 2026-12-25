@@ -23,10 +23,10 @@ HERMES_PY="${HERMES_PY:-$HOME/AppData/Local/hermes/hermes-agent/venv/Scripts/pyt
 DEST="$HOME/AppData/Local/hermes/desktop-plugins/agent-parking"
 mkdir -p "$DEST"
 DEST="$(cd "$DEST" && (pwd -W 2>/dev/null || pwd))"
-cp "$ROOT/plugin.js" "$DEST/plugin.js"
+cp "$ROOT/desktop/plugin.js" "$DEST/plugin.js"
 cp "$ROOT/car_reference.png" "$DEST/car_reference.png" 2>/dev/null || true
 rm -f "$DEST/.hermes-package.json"
-echo "deployed: $ROOT/plugin.js -> $DEST/plugin.js (standalone, no package marker)"
+echo "deployed: $ROOT/desktop/plugin.js -> $DEST/plugin.js (bundled, standalone, no package marker)"
 BACKEND_DEST="$HOME/AppData/Local/hermes/plugins/agent-parking/dashboard"
 mkdir -p "$BACKEND_DEST"
 BACKEND_DEST="$(cd "$BACKEND_DEST" && (pwd -W 2>/dev/null || pwd))"

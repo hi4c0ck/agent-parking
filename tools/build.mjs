@@ -9,7 +9,7 @@ const ROOT = new URL('..', import.meta.url).pathname.replace(/^\/([A-Z]:)/, '$1'
 mkdirSync(`${ROOT}/desktop`, { recursive: true });
 
 await build({
-  entryPoints: [`${ROOT}/src/index.js`],
+  entryPoints: [`${ROOT}/plugin.js`],
   outfile: `${ROOT}/desktop/plugin.js`,
   bundle: true,
   splitting: false,

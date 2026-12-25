@@ -158,64 +158,110 @@ LOG_LAST = 4
 
 
 def iter_log_records(data: bytes, stats=None):
-    """Yield (type, payload) reassembled logical records.
+    """Yield (type, payload) reassembled logical records from a LevelDB .log.
 
-    Parses as a continuous stream of 7-byte headers (the format is
-    self-describing; FIRST/MIDDLE/LAST reassembly handles block
-    fragmentation). CRC is verified when possible (non-fatal: counted).
+    Block-aware: processes 32768-byte physical blocks, skips the zero padding
+    that fills a block tail, reassembles FIRST/MIDDLE/LAST fragments across
+    block boundaries, and verifies CRC32C over (length+type)+payload. CRC
+    failures / truncated / incomplete records are counted and skipped (never
+    yielded as valid). Read-only.
     """
     if stats is None:
         stats = {}
-    stats.setdefault("log_blocks", 0)
-    stats.setdefault("log_records", 0)
-    stats.setdefault("log_crc_fail", 0)
-    i, n = 0, len(data)
+    for k in ("log_blocks", "log_records", "log_crc_fail", "log_incomplete",
+              "log_reassembly_mismatch"):
+        stats.setdefault(k, 0)
+
+    BLOCK = 32768
+    n = len(data)
     buf = bytearray()
     have_first = False
-    while i < n:
-        if n - i < 7:
-            # trailing partial/padding
-            break
-        start = i
-        crc = int.from_bytes(data[i : i + 4], "little")
-        length = int.from_bytes(data[i + 4 : i + 6], "little")
-        typ = data[i + 6]
-        i += 7
-        if i + length > n:
-            break  # truncated
-        payload = data[i : i + length]
-        i += length
-        # crc over (length+type bytes) + payload
-        crc_calc = crc32c(data[start + 4 : start + 7] + payload)
-        stats["log_records"] += 1
-        if crc_calc != crc:
-            stats["log_crc_fail"] += 1
-            # still yield; content is what we can get
-        if typ == LOG_FULL:
-            if have_first:
-                if stats is not None:
-                    stats.setdefault("log_reassembly_mismatch", 0)
+    # pending fragment spanning blocks: [typ, total_len, crc, header3, collected]
+    pending = None
+    pos = 0
+    while pos < n:
+        block_end = min(pos + BLOCK, n)
+        block = data[pos:block_end]
+        pos = block_end
+        stats["log_blocks"] += 1
+        i = 0
+        blen = len(block)
+        while i < blen:
+            if pending is not None:
+                need = pending[1] - len(pending[4])
+                take = min(need, blen - i)
+                pending[4] += block[i:i + take]
+                i += take
+                if len(pending[4]) == pending[1]:
+                    p = pending
+                    pending = None
+                    crc_calc = crc32c(p[3] + bytes(p[4]))
+                    stats["log_records"] += 1
+                    if crc_calc != p[2]:
+                        stats["log_crc_fail"] += 1
+                        continue
+                    typ, payload = p[0], bytes(p[4])
+                    if typ == LOG_FULL:
+                        if have_first:
+                            stats["log_reassembly_mismatch"] += 1
+                            buf.clear(); have_first = False
+                        yield (LOG_FULL, payload)
+                    elif typ == LOG_FIRST:
+                        buf[:] = payload; have_first = True
+                    elif typ == LOG_MIDDLE:
+                        if have_first:
+                            buf += payload
+                    elif typ == LOG_LAST:
+                        if have_first:
+                            buf += payload
+                            yield (LOG_FULL, bytes(buf))
+                            buf.clear(); have_first = False
+                        else:
+                            yield (LOG_LAST, payload)
+                    else:
+                        yield (typ, payload)
+                continue
+            if blen - i < 7:
+                break  # zero padding or incomplete header at block tail
+            crc = int.from_bytes(block[i:i + 4], "little")
+            length = int.from_bytes(block[i + 4:i + 6], "little")
+            typ = block[i + 6]
+            ht = block[i + 4:i + 7]  # length(2 LE) + type(1)
+            i += 7
+            if i + length > blen:
+                # payload extends past this block -> fragmented record
+                pending = [typ, length, crc, ht, bytearray(block[i:blen])]
+                i = blen
+                continue
+            payload = block[i:i + length]
+            i += length
+            crc_calc = crc32c(ht + payload)
+            stats["log_records"] += 1
+            if crc_calc != crc:
+                stats["log_crc_fail"] += 1
+                continue
+            # reassemble + yield (inline, same logic as pending-complete above)
+            if typ == LOG_FULL:
+                if have_first:
                     stats["log_reassembly_mismatch"] += 1
-                buf = bytearray()
-                have_first = False
-            yield typ, payload
-        elif typ == LOG_FIRST:
-            buf = bytearray(payload)
-            have_first = True
-        elif typ == LOG_MIDDLE:
-            if have_first:
-                buf += payload
-        elif typ == LOG_LAST:
-            if have_first:
-                buf += payload
-                yield typ, bytes(buf)
-                buf = bytearray()
-                have_first = False
+                    buf.clear(); have_first = False
+                yield (LOG_FULL, payload)
+            elif typ == LOG_FIRST:
+                buf[:] = payload; have_first = True
+            elif typ == LOG_MIDDLE:
+                if have_first:
+                    buf += payload
+            elif typ == LOG_LAST:
+                if have_first:
+                    buf += payload
+                    yield (LOG_FULL, bytes(buf))
+                    buf.clear(); have_first = False
+                else:
+                    yield (LOG_LAST, payload)
             else:
-                yield typ, payload
-        else:
-            # unknown type; yield raw
-            yield typ, payload
+                yield (typ, payload)
+    if pending is not None:
+        stats["log_incomplete"] += 1
 
 
 def parse_writebatch(payload: bytes):

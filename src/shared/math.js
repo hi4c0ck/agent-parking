@@ -10,3 +10,5 @@ export const smoothstep = (a, b, t) => {
 export const fract = (v) => v - Math.floor(v);
 export const snap3 = (v) => Math.round(v / 3) * 3;
 export const lerp = (a, b, t) => a + (b - a) * t;
+
+export const wrapAngle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
