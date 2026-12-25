@@ -139,10 +139,10 @@ function computeDriveMotion(state, input, dt) {
   velocityY = rawVelocityY;
   velocityZ = rawVelocityZ;
   if (state.lastVelocity && safeDt > 0) {
-    const alpha2 = Math.min(1, 8 * safeDt);
-    velocityX = lerp(state.lastVelocity.x, rawVelocityX, alpha2);
-    velocityY = lerp(state.lastVelocity.y, rawVelocityY, alpha2);
-    velocityZ = lerp(state.lastVelocity.z, rawVelocityZ, alpha2);
+    const alpha = Math.min(1, 8 * safeDt);
+    velocityX = lerp(state.lastVelocity.x, rawVelocityX, alpha);
+    velocityY = lerp(state.lastVelocity.y, rawVelocityY, alpha);
+    velocityZ = lerp(state.lastVelocity.z, rawVelocityZ, alpha);
   }
   state.lastVelocity = { x: velocityX, y: velocityY, z: velocityZ };
   const speedFromVelocity = Math.hypot(velocityX, velocityY, velocityZ);
@@ -880,10 +880,6 @@ function solveCinematicMode({
 
 // src/drive/shot-director.js
 var SHOT_MODE_FOLLOW = "FOLLOW";
-var MAX_SIDE_LOOK_RAD = 12 * Math.PI / 180;
-var MIN_CAMERA_RANGE = 0.67;
-var finite = (value, fallback = 0) => Number.isFinite(value) ? value : fallback;
-var alpha = (dt, tau) => dt > 0 ? 1 - Math.exp(-dt / tau) : 0;
 function createShotDirectorState() {
   return {
     mode: SHOT_MODE_FOLLOW,
@@ -897,49 +893,25 @@ function createShotDirectorState() {
     compositionTarget: 0
   };
 }
-function updateShotDirector(state, motion = {}) {
-  const dt = clamp(finite(motion.dt, 1 / 60), 0, 0.1);
-  const preview = clamp(finite(motion.previewHeadingDelta), -1, 1);
-  const curvature = clamp(finite(motion.roadCurvatureInvM) * 2, -1, 1);
-  const yawRate = clamp(finite(motion.yawRateRadS) * 0.12, -1, 1);
-  const lateralAccel = clamp(finite(motion.lateralAccelMps2) / 10, -1, 1);
-  const curveSignal = clamp(
-    preview * 0.55 + curvature * 0.2 + yawRate * 0.15 + lateralAccel * 0.1,
-    -1,
-    1
-  );
-  const longitudinalAccel = clamp(finite(motion.longitudinalAccelMps2) / 8, -1, 1);
-  const grade = clamp(finite(motion.roadGradeRad) / 0.22, -1, 1);
-  const yawTarget = curveSignal * MAX_SIDE_LOOK_RAD || 0;
-  const rangeTarget = clamp(
-    1 - 0.15 * Math.abs(longitudinalAccel) - 0.18 * Math.abs(lateralAccel),
-    MIN_CAMERA_RANGE,
-    1
-  );
-  const pitchTarget = clamp(
-    -longitudinalAccel * 0.025 - grade * 0.02,
-    -0.045,
-    0.045
-  );
-  const safePitchTarget = pitchTarget === 0 ? 0 : pitchTarget;
-  state.sideLookYaw = yawTarget;
-  state.cameraRangeTarget = finite(state.cameraRangeTarget, 1) + (rangeTarget - finite(state.cameraRangeTarget, 1)) * alpha(dt, 0.75);
-  state.pitchOffset = safePitchTarget;
+function updateShotDirector(state, _motion = {}) {
   state.mode = SHOT_MODE_FOLLOW;
-  state.side = Math.abs(yawTarget) < 1e-4 ? 0 : Math.sign(yawTarget);
-  state.sideLookYawTarget = yawTarget;
-  state.phase = clamp(Math.abs(yawTarget) / MAX_SIDE_LOOK_RAD, 0, 1);
-  state.shotProgress = state.phase;
+  state.phase = 0;
+  state.side = 0;
+  state.sideLookYaw = 0;
+  state.sideLookYawTarget = 0;
+  state.shotProgress = 0;
+  state.cameraRangeTarget = 1;
+  state.pitchOffset = 0;
   state.compositionTarget = 0;
   return {
     mode: SHOT_MODE_FOLLOW,
-    phase: state.phase,
-    side: state.side,
-    sideLookYaw: state.sideLookYaw,
-    sideLookYawTarget: yawTarget,
-    shotProgress: state.shotProgress,
-    cameraRangeTarget: state.cameraRangeTarget,
-    pitchOffset: state.pitchOffset,
+    phase: 0,
+    side: 0,
+    sideLookYaw: 0,
+    sideLookYawTarget: 0,
+    shotProgress: 0,
+    cameraRangeTarget: 1,
+    pitchOffset: 0,
     compositionTarget: 0
   };
 }
@@ -1000,7 +972,7 @@ function computeRigidTransform(srcR, srcF, _srcRL, gRearPx, gRear, gFrontPx, gFr
   const validSource = Number.isFinite(srcLen) && srcLen > 1;
   const validAxis = validSource && Number.isFinite(dstLen) && dstLen > 1;
   const safeWidth = Number.isFinite(carW) && carW > 0 ? carW : sprWidth;
-  const spriteScale = safeWidth / Math.max(1, sprWidth);
+  const spriteScale = validAxis ? dstLen / srcLen : safeWidth / Math.max(1, sprWidth);
   const drawW = sprWidth * spriteScale;
   const drawH = sprHeight * spriteScale;
   const sourceAngle = validSource ? Math.atan2(srcDy, srcDx) : 0;
@@ -1019,6 +991,28 @@ function computeRigidTransform(srcR, srcF, _srcRL, gRearPx, gRear, gFrontPx, gFr
     validAxis,
     srcLen,
     dstLen
+  };
+}
+
+// src/drive/scene-cycle.js
+var DRIVE_SCENE_DISTANCE_M = 720;
+var DRIVE_SCENE_TRANSITION_START = 0.92;
+var clamp01 = (value) => Math.max(0, Math.min(1, value));
+var smoothstep = (a, b, value) => {
+  const t = clamp01((value - a) / (b - a));
+  return t * t * (3 - 2 * t);
+};
+function getDriveSceneState(worldZ) {
+  const z = Number.isFinite(worldZ) ? Math.max(0, worldZ) : 0;
+  const sceneClock = z / DRIVE_SCENE_DISTANCE_M;
+  const cycle = Math.floor(sceneClock);
+  const phase = sceneClock - cycle;
+  return {
+    cycle,
+    phase,
+    sceneIndex: cycle % 4,
+    nextSceneIndex: (cycle + 1) % 4,
+    blend: smoothstep(DRIVE_SCENE_TRANSITION_START, 1, phase)
   };
 }
 
@@ -1184,7 +1178,7 @@ var nowSec = () => Math.floor(Date.now() / 1e3);
 var clamp2 = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 var easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
 var easeInQuad = (t) => t * t;
-var smoothstep = (a, b, t) => {
+var smoothstep2 = (a, b, t) => {
   const x = clamp2((t - a) / (b - a), 0, 1);
   return x * x * (3 - 2 * x);
 };
@@ -1298,9 +1292,9 @@ function paintCarBody(ctx, slot) {
   const shadow = shadeRGB(paint, 0.72);
   const hi = shadeRGB(paint, 1.18);
   const rear = variantOf(slot).rear;
-  const R = (x, y, w, h, fill, alpha2) => {
+  const R = (x, y, w, h, fill, alpha) => {
     ctx.save();
-    if (alpha2 !== void 0) ctx.globalAlpha *= alpha2;
+    if (alpha !== void 0) ctx.globalAlpha *= alpha;
     ctx.fillStyle = fill;
     ctx.fillRect(x, y, w, h);
     ctx.restore();
@@ -1569,8 +1563,8 @@ function drawBayName(ctx, slot, x, y, bayW, rowH, topRow, theme, lvl) {
   const soft = theme.wet ? mixHex(paint, "#cfd6e4", 0.55) : mixHex(paint, "#2c3138", 0.75);
   ctx.textAlign = "left";
   ctx.textBaseline = "alphabetic";
-  const drawLine = (text, baseY, alpha2, seedOff) => {
-    ctx.globalAlpha = alpha2;
+  const drawLine = (text, baseY, alpha, seedOff) => {
+    ctx.globalAlpha = alpha;
     let cx = x + (bayW - ctx.measureText(text).width) / 2;
     for (let i = 0; i < text.length; i++) {
       const ch = text[i];
@@ -1704,11 +1698,11 @@ function drawGateRow(ctx, cx, cy, gates, tNow, color) {
   for (const g of gates) {
     const idx = g.p != null && g.p in GATE_ICON_IDX ? GATE_ICON_IDX[g.p] : 7;
     const spr = gateTinted(GATE_COLORS[g.p] || color);
-    let alpha2 = 1;
-    if (g.s === "down") alpha2 = 0.35;
-    else if (g.s === "silent") alpha2 = 0.18;
-    else if (g.s === "retry") alpha2 = 0.45 + 0.55 * Math.abs(Math.sin(tNow / 260));
-    ctx.globalAlpha = alpha2;
+    let alpha = 1;
+    if (g.s === "down") alpha = 0.35;
+    else if (g.s === "silent") alpha = 0.18;
+    else if (g.s === "retry") alpha = 0.45 + 0.55 * Math.abs(Math.sin(tNow / 260));
+    ctx.globalAlpha = alpha;
     ctx.drawImage(spr, idx * 32, 0, 32, 32, x, cy - size / 2, size, size);
     if (g.s === "silent") {
       ctx.globalAlpha = 0.5;
@@ -2638,7 +2632,7 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
     return {
       x: lerp2(g.bayCx, g.W + 90, easeInQuad(u)),
       y: g.laneY,
-      rot: g.rotPark * (1 - smoothstep(0, 0.45, u)),
+      rot: g.rotPark * (1 - smoothstep2(0, 0.45, u)),
       visible: true
     };
   };
@@ -2814,7 +2808,6 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
 }
 var DRIVE_STORAGE_KEY = "drive.v1";
 var COMPACT_STORAGE_KEY = "compact.v1";
-var DRIVE_SCENE_MS = 16e3;
 var DRIVE_VARIANT_MS = 2e4;
 var DRIVE_GOLD = { accent: "#D4AF37", deep: "#D4AF37", ink: "#0F172A", slate: "#0F172A", cream: "#F8F1E1", pale: "#F8F1E1", dark: "#070A12" };
 function hexShade(hex, f) {
@@ -2855,9 +2848,9 @@ var driveRnd = (i, k) => {
   return x - Math.floor(x);
 };
 var fract = (v) => v - Math.floor(v);
-function pxRect(ctx, x, y, w, h, col, alpha2) {
+function pxRect(ctx, x, y, w, h, col, alpha) {
   ctx.save();
-  if (alpha2 !== void 0) ctx.globalAlpha *= alpha2;
+  if (alpha !== void 0) ctx.globalAlpha *= alpha;
   ctx.fillStyle = col;
   ctx.fillRect(Math.round(x), Math.round(y), Math.max(1, Math.round(w)), Math.max(1, Math.round(h)));
   ctx.restore();
@@ -3174,9 +3167,9 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   ctx.restore();
   return carH;
 }
-function drawDriveScene(ctx, W, H, pal, sceneIdx, tSec, alpha2, procCycle, horizonY = H * 0.46, verticalOffset = 0) {
+function drawDriveScene(ctx, W, H, pal, sceneIdx, tSec, alpha, procCycle, horizonY = H * 0.46, verticalOffset = 0) {
   ctx.save();
-  ctx.globalAlpha *= alpha2;
+  ctx.globalAlpha *= alpha;
   ctx.translate(0, verticalOffset);
   const pc = procCycle || 0;
   _driveProcPC = pc;
@@ -3250,9 +3243,9 @@ function drawDriveScene(ctx, W, H, pal, sceneIdx, tSec, alpha2, procCycle, horiz
       pxRect(ctx, cx - chord, yy, chord * 2, 3, pal.accent, 0.98);
     }
   } else if (sceneIdx === 2) {
-    const pine = (tx, baseY, th, tw, col, alpha3) => {
+    const pine = (tx, baseY, th, tw, col, alpha2) => {
       ctx.save();
-      ctx.globalAlpha *= alpha3;
+      ctx.globalAlpha *= alpha2;
       for (let tier = 0; tier < 3; tier++) {
         const halfW = tw * (0.24 + tier * 0.16);
         const topY = baseY - th * (1 - tier * 0.27);
@@ -3395,34 +3388,14 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const roadGradeN = motion.roadGradeN;
   const carLatOff = motion.carLatOff;
   const carXW = motion.carXW;
-  const cameraWorldZ = camZ - motion.cameraDolly;
+  const cameraWorldZ = camZ;
   const frontTravelTime = DRIVE_WHEELBASE / Math.max(motion.speedMps, 2.5);
   const frontLatOff = clamp2(
     carLatOff + motion.lateralVelocityMps * frontTravelTime,
     DRIVE_LAT_MIN,
     DRIVE_LAT_MAX
   );
-  drawDrive.cameraDolly = motion.cameraDolly;
-  const lookHeading = motion.previewHeadingDelta;
-  const lookGrade = motion.previewGradeRad;
-  const turnIntensity = clamp2(
-    Math.abs(motion.previewCurvatureInvM) / 0.16,
-    0,
-    1
-  );
-  const turnLead = clamp2(
-    lookHeading * 0.12,
-    -0.025,
-    0.025
-  );
-  VP = {
-    x: W * clamp2(0.69 + turnLead, 0.64, 0.74),
-    y: H * clamp2(
-      0.31 - lookGrade * 0.16,
-      0.27,
-      0.36
-    )
-  };
+  VP = { x: W * 0.69, y: H * 0.31 };
   sceneHorizonY = VP.y;
   FOCAL = H * 1.5;
   const susp = updateSuspension(
@@ -3468,15 +3441,8 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     y: H * (0.8 + 0.015 * wideT)
   };
   const shotIntent = updateShotDirector(shotState, motion);
-  const yawTarget = clamp2(lookHeading * 0.88 + shotIntent.sideLookYaw, -0.24, 0.24);
-  const pitchTarget = clamp2(
-    (driveKeys.brake ? 1 : 0) * 0.055 - (driveKeys.accel && !driveKeys.brake ? 1 : 0) * 0.035 - lookGrade * 0.04 + shotIntent.pitchOffset,
-    -0.12,
-    0.12
-  );
-  const effectiveFocal = FOCAL / (shotIntent.cameraRangeTarget || 1);
   const cameraPose = solveDriveCameraPose({
-    focal: effectiveFocal,
+    focal: FOCAL,
     vp: VP,
     cameraZ: cameraWorldZ,
     anchor: cameraRear,
@@ -3485,8 +3451,8 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     anchorScreen,
     contacts: DRIVE_SPRITE_CONTACTS,
     mode: CAMERA_MODE_FOLLOW,
-    desiredYawOffset: yawTarget,
-    desiredPitchOffset: pitchTarget,
+    desiredYawOffset: 0,
+    desiredPitchOffset: 0,
     maxRlErrorRatio: drawDrive.cameraErrorLimit,
     frame: { width: W, height: H },
     dt: dtDrive,
@@ -3516,14 +3482,13 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   drawDrive.cameraRelativeYaw = cameraPose.cameraRelativeYaw ? cameraPose.cameraRelativeYaw : actualCameraRelativeYaw;
   const screenCarHeadingDeg = (cameraPose.screenCarHeading || 0) * 180 / Math.PI;
   const skyDarkAmt = [0.72, 0.58, 0.82, 0.66];
-  const sceneDurS = DRIVE_SCENE_MS / 1e3;
-  const sceneClock = el / sceneDurS;
-  const procCycle = Math.floor(sceneClock);
-  const scenePhase = fract(sceneClock);
+  const sceneState = getDriveSceneState(carZ);
+  const procCycle = sceneState.cycle;
+  const scenePhase = sceneState.phase;
   const hasManualScene = Number.isInteger(o.sceneIndex) && o.sceneIndex >= 0;
-  const sceneIdx = hasManualScene ? o.sceneIndex % 4 : procCycle % 4;
+  const sceneIdx = hasManualScene ? o.sceneIndex % 4 : sceneState.sceneIndex;
   const nextScene = (sceneIdx + 1) % 4;
-  const sceneBlend = hasManualScene ? 0 : smoothstep(0.78, 1, scenePhase);
+  const sceneBlend = hasManualScene ? 0 : sceneState.blend;
   const skyCol = mixHex(pal.accent, pal.dark, skyDarkAmt[sceneIdx]);
   const nextSkyCol = mixHex(pal.accent, pal.dark, skyDarkAmt[nextScene]);
   pxRect(ctx, 0, 0, W, H, pal.accent);
@@ -3542,27 +3507,6 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     pxRect(ctx, 0, 0, W, sceneHorizonY + 2, nextSkyCol);
     ctx.restore();
   }
-  for (let i = 0; i < 22; i++) {
-    const sx = driveRnd(i, 31) * W;
-    const sy = driveRnd(i, 32) * sceneHorizonY * 0.75;
-    const tw = 0.35 + 0.4 * Math.abs(
-      Math.sin(tSec * (0.7 + driveRnd(i, 33)) + i)
-    );
-    pxRect(
-      ctx,
-      sx,
-      sy,
-      driveRnd(i, 34) > 0.8 ? 3 : 2,
-      2,
-      pal.cream,
-      tw * 0.7
-    );
-  }
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(0, 0, W, sceneHorizonY + 2);
-  ctx.clip();
-  const transitionTravel = H * 0.72;
   if (sceneBlend <= 1e-3) {
     drawDriveScene(
       ctx,
@@ -3584,10 +3528,10 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       pal,
       sceneIdx,
       tSec,
-      1,
+      1 - sceneBlend,
       procCycle,
       sceneHorizonY,
-      sceneBlend * transitionTravel
+      0
     );
     drawDriveScene(
       ctx,
@@ -3596,10 +3540,10 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       pal,
       nextScene,
       tSec,
-      1,
+      sceneBlend,
       procCycle + 1,
       sceneHorizonY,
-      (1 - sceneBlend) * transitionTravel
+      0
     );
   }
   ctx.restore();
@@ -3645,10 +3589,10 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       ctx.stroke();
     }
   };
-  const drawRoadsideProp = (kind, x, y, size, alpha2, seed) => {
+  const drawRoadsideProp = (kind, x, y, size, alpha, seed) => {
     if (!Number.isFinite(size) || size < 1) return;
     ctx.save();
-    if (alpha2 !== void 0) ctx.globalAlpha *= alpha2;
+    if (alpha !== void 0) ctx.globalAlpha *= alpha;
     const propScale = [0.45, 0.75, 1.15, 1.7, 0.65, 1.45][kind] || 1;
     const u = size * propScale / 34;
     ctx.translate(x, y);
@@ -3692,9 +3636,9 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     }
     ctx.restore();
   };
-  const quad = (a, b, c2, d2, col, alpha2) => {
+  const quad = (a, b, c2, d2, col, alpha) => {
     ctx.save();
-    if (alpha2 !== void 0) ctx.globalAlpha *= alpha2;
+    if (alpha !== void 0) ctx.globalAlpha *= alpha;
     ctx.fillStyle = col;
     ctx.beginPath();
     ctx.moveTo(a.x, a.y);
@@ -3717,7 +3661,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const vx = P.x;
     const vy = P.y;
     const sz = (0.5 + driveRnd(i, 47) * 0.45) * P.s;
-    const alpha2 = environmentAlpha(rel, P.cameraDepth);
+    const alpha = environmentAlpha(rel, P.cameraDepth);
     const kindR = driveRnd(i, 45);
     const kind = kindR < 0.26 ? 0 : kindR < 0.45 ? 1 : kindR < 0.63 ? 2 : kindR < 0.8 ? 3 : kindR < 0.91 ? 4 : 5;
     const draw = (after, carBounds) => {
@@ -3725,7 +3669,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
         if (vx > carBounds.left - 6 && vx < carBounds.right + 6 && vy - sz * 1.6 < carBounds.baseY) return;
       }
       const sway = Math.sin(el * 2.4 + i * 1.7) * sz * 0.035;
-      drawRoadsideProp(kind, vx + (kind === 0 ? sway : 0), vy, sz, alpha2, i);
+      drawRoadsideProp(kind, vx + (kind === 0 ? sway : 0), vy, sz, alpha, i);
     };
     tufts.push({ zAbs, afterCar: P.cameraDepth < carDepth, draw });
   }
@@ -3755,7 +3699,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   }
   roadObjs.sort((a, b) => b.zAbs - a.zAbs);
   let roadObjIdx = 0;
-  const drawRoadObject = (obj, alpha2, centerP) => {
+  const drawRoadObject = (obj, alpha, centerP) => {
     const type = obj.type;
     const P = centerP;
     if (!P || !Number.isFinite(P.s)) return;
@@ -3764,7 +3708,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     if (!Number.isFinite(sz) || sz < 1 || !Number.isFinite(worldScale) || worldScale <= 0) return;
     const dxDz = roadXAt2(obj.zAbs + 0.5) - roadXAt2(obj.zAbs - 0.5);
     ctx.save();
-    if (alpha2 !== void 0) ctx.globalAlpha *= alpha2;
+    if (alpha !== void 0) ctx.globalAlpha *= alpha;
     ctx.lineJoin = "miter";
     ctx.lineCap = "square";
     const lw = Math.max(1.25, Math.min(5, sz / 64));
@@ -3992,7 +3936,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     ctx.fill();
     ctx.restore();
   };
-  const drawParkingApron = (obj, alpha2 = 1) => {
+  const drawParkingApron = (obj, alpha = 1) => {
     const side = obj.side;
     const z0 = obj.zAbs - 9;
     const z1 = obj.zAbs + 9;
@@ -4005,7 +3949,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       z
     ];
     ctx.save();
-    ctx.globalAlpha *= clamp2(alpha2, 0, 1);
+    ctx.globalAlpha *= clamp2(alpha, 0, 1);
     quadW([point(z0, inner), point(z1, inner), point(z1 - taper, outer), point(z0 + taper, outer)], pal.dark);
     for (const z of [obj.zAbs - 4.5, obj.zAbs, obj.zAbs + 4.5]) {
       const w = 0.1;
@@ -4063,9 +4007,9 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
         );
         if (!P || P.cameraDepth <= NEAR) continue;
         if (P.x < -300 || P.x > canvasW + 300 || P.y < -20 || P.y > H + 20) continue;
-        const alpha2 = obj.alphaBase * clamp2((P.cameraDepth - NEAR) / STREAM_NEAR_FADE, 0, 1);
-        if (obj.type === "parking") drawParkingApron(obj, alpha2);
-        drawRoadObject(obj, alpha2, P);
+        const alpha = obj.alphaBase * clamp2((P.cameraDepth - NEAR) / STREAM_NEAR_FADE, 0, 1);
+        if (obj.type === "parking") drawParkingApron(obj, alpha);
+        drawRoadObject(obj, alpha, P);
       }
     }
   }
@@ -4245,9 +4189,9 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     );
     if (!P || P.cameraDepth <= NEAR) continue;
     if (P.x < -300 || P.x > canvasW + 300 || P.y < -20 || P.y > H + 20) continue;
-    const alpha2 = obj.alphaBase * clamp2((P.cameraDepth - NEAR) / STREAM_NEAR_FADE, 0, 1);
-    if (obj.type === "parking") drawParkingApron(obj, alpha2);
-    drawRoadObject(obj, alpha2, P);
+    const alpha = obj.alphaBase * clamp2((P.cameraDepth - NEAR) / STREAM_NEAR_FADE, 0, 1);
+    if (obj.type === "parking") drawParkingApron(obj, alpha);
+    drawRoadObject(obj, alpha, P);
   }
   for (let ey = 12; ey < H - 8; ey += 9) {
     for (let ex = W * 0.45; ex < W - 8; ex += 13) {

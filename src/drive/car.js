@@ -30,7 +30,13 @@ export function computeRigidTransform(srcR, srcF, _srcRL, gRearPx, gRear, gFront
   const validSource = Number.isFinite(srcLen) && srcLen > 1;
   const validAxis = validSource && Number.isFinite(dstLen) && dstLen > 1;
   const safeWidth = Number.isFinite(carW) && carW > 0 ? carW : sprWidth;
-  const spriteScale = safeWidth / Math.max(1, sprWidth);
+  // R-F is the scale reference as well as the orientation reference.
+  // Its signed X component is irrelevant; only a degenerate length
+  // may use the width-based fallback. This keeps both wheel contacts
+  // pinned to the same camera projection.
+  const spriteScale = validAxis
+    ? dstLen / srcLen
+    : safeWidth / Math.max(1, sprWidth);
   const drawW = sprWidth * spriteScale;
   const drawH = sprHeight * spriteScale;
 

@@ -70,6 +70,7 @@ import {
 } from './src/drive/shot-director.js'
 import { updateSuspension, createSuspensionState } from './src/drive/suspension.js'
 import { computeRigidTransform } from './src/drive/car.js'
+import { getDriveSceneState } from './src/drive/scene-cycle.js'
 
 const ID = 'agent-parking'
 const STORAGE_KEY = 'slots.v1'
@@ -2177,7 +2178,6 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
 // in the top-right corner (driveExitRect).
 const DRIVE_STORAGE_KEY = 'drive.v1'
 const COMPACT_STORAGE_KEY = 'compact.v1'
-const DRIVE_SCENE_MS = 16000
 const DRIVE_VARIANT_MS = 20000
 const DRIVE_GOLD = { accent: '#D4AF37', deep: '#D4AF37', ink: '#0F172A', slate: '#0F172A', cream: '#F8F1E1', pale: '#F8F1E1', dark: '#070A12' }
 
@@ -2865,7 +2865,8 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const roadGradeN = motion.roadGradeN
   const carLatOff = motion.carLatOff
   const carXW = motion.carXW
-  const cameraWorldZ = camZ - motion.cameraDolly
+  // Fixed camera-to-car spacing; no acceleration-driven dolly in stable FOLLOW.
+  const cameraWorldZ = camZ
 
   // Front-axle lateral offset prediction: while the car is drifting laterally
   // (steering into/out of a lane change), the front axle arrives at frontZ
@@ -2882,36 +2883,13 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     DRIVE_LAT_MAX
   );
 
-  // Camera dolly now comes from motion model (acceleration-driven).
-  drawDrive.cameraDolly = motion.cameraDolly
+  // Camera distance is fixed during the stability pass.
 
-  // Lookahead heading for VP turn lead.
-  const lookHeading = motion.previewHeadingDelta
-  const lookGrade = motion.previewGradeRad
-  const turnIntensity = clamp(
-    Math.abs(motion.previewCurvatureInvM) / 0.16,
-    0,
-    1
-  )
-
-  const turnLead = clamp(
-    lookHeading * 0.12,
-    -0.025,
-    0.025
-  )
-
-  VP = {
-    x: W * clamp(0.69 + turnLead, 0.64, 0.74),
-    y: H * clamp(
-      0.31 - lookGrade * 0.16,
-      0.27,
-      0.36
-    ),
-  }
-
+  // Keep the projection reference stable. Current road tangent, elevation
+  // and axle direction are represented by the world-space contact points;
+  // moving VP with preview heading/grade would steer the camera a second time.
+  VP = { x: W * 0.69, y: H * 0.31 }
   sceneHorizonY = VP.y
-
-  // Keep the focal length fixed. Perspective changes through dolly.
   FOCAL = H * 1.5
 
   // --- Suspension from road profile (src/drive/suspension.js) ---
@@ -2985,20 +2963,12 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     y: H * (0.80 + 0.015 * wideT),
   }
 
-  // Vehicle and road metrics feed one bounded FOLLOW camera. No cinematic solver hand-off.
+  // FOLLOW is geometry-led. No preview yaw, synthetic pitch or dynamic zoom:
+  // the current R/F/RL contacts already encode the car's actual direction.
   const shotIntent = updateShotDirector(shotState, motion)
-  const yawTarget = clamp(lookHeading * 0.88 + shotIntent.sideLookYaw, -0.24, 0.24)
-  const pitchTarget = clamp(
-    (driveKeys.brake ? 1 : 0) * 0.055 -
-    (driveKeys.accel && !driveKeys.brake ? 1 : 0) * 0.035 -
-    lookGrade * 0.04 + shotIntent.pitchOffset,
-    -0.12,
-    0.12
-  )
 
-    const effectiveFocal = FOCAL / (shotIntent.cameraRangeTarget || 1)
     const cameraPose = solveDriveCameraPose({
-      focal: effectiveFocal,
+      focal: FOCAL,
       vp: VP,
       cameraZ: cameraWorldZ,
       anchor: cameraRear,
@@ -3008,8 +2978,8 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       contacts: DRIVE_SPRITE_CONTACTS,
 
       mode: CAMERA_MODE_FOLLOW,
-      desiredYawOffset: yawTarget,
-      desiredPitchOffset: pitchTarget,
+      desiredYawOffset: 0,
+      desiredPitchOffset: 0,
       maxRlErrorRatio: drawDrive.cameraErrorLimit,
 
       frame: { width: W, height: H },
@@ -3055,24 +3025,20 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
 
   // --- Background composition and spatial scene transition.
   const skyDarkAmt = [0.72, 0.58, 0.82, 0.66]
-  const sceneDurS = DRIVE_SCENE_MS / 1000
-  const sceneClock = el / sceneDurS
-  const procCycle = Math.floor(sceneClock)
-  const scenePhase = fract(sceneClock)
+  const sceneState = getDriveSceneState(carZ)
+  const procCycle = sceneState.cycle
+  const scenePhase = sceneState.phase
 
   const hasManualScene =
     Number.isInteger(o.sceneIndex) && o.sceneIndex >= 0
 
   const sceneIdx = hasManualScene
     ? o.sceneIndex % 4
-    : procCycle % 4
+    : sceneState.sceneIndex
 
   const nextScene = (sceneIdx + 1) % 4
 
-  // Last 22% of the cycle is devoted to the horizon crossing.
-  const sceneBlend = hasManualScene
-    ? 0
-    : smoothstep(0.78, 1, scenePhase)
+  const sceneBlend = hasManualScene ? 0 : sceneState.blend
 
   const skyCol = mixHex(pal.accent, pal.dark, skyDarkAmt[sceneIdx])
 
@@ -3101,55 +3067,21 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     ctx.restore()
   }
 
-  // Sparse palette-locked sky pixels.
-  for (let i = 0; i < 22; i++) {
-    const sx = driveRnd(i, 31) * W
-    const sy = driveRnd(i, 32) * sceneHorizonY * 0.75
-    const tw =
-      0.35 +
-      0.4 * Math.abs(
-        Math.sin(tSec * (0.7 + driveRnd(i, 33)) + i)
-      )
-
-    pxRect(
-      ctx,
-      sx,
-      sy,
-      driveRnd(i, 34) > 0.8 ? 3 : 2,
-      2,
-      pal.cream,
-      tw * 0.7
-    )
-  }
-
-  // Scene silhouettes are clipped to the sky plane.
-  // The outgoing scene sinks below the horizon.
-  // The incoming scene rises from below it.
-  ctx.save()
-  ctx.beginPath()
-  ctx.rect(0, 0, W, sceneHorizonY + 2)
-  ctx.clip()
-
-  const transitionTravel = H * 0.72
-
   if (sceneBlend <= 0.001) {
     drawDriveScene(
       ctx, W, H, pal, sceneIdx, tSec, 1,
       procCycle, sceneHorizonY, 0
     )
   } else {
+    // Crossfade at a fixed horizon. No vertical scene translation,
+    // which previously made every transition look like a sudden camera move.
     drawDriveScene(
-      ctx, W, H, pal, sceneIdx, tSec, 1,
-      procCycle,
-      sceneHorizonY,
-      sceneBlend * transitionTravel
+      ctx, W, H, pal, sceneIdx, tSec, 1 - sceneBlend,
+      procCycle, sceneHorizonY, 0
     )
-
     drawDriveScene(
-      ctx, W, H, pal, nextScene, tSec, 1,
-      procCycle + 1,
-      sceneHorizonY,
-      (1 - sceneBlend) * transitionTravel
+      ctx, W, H, pal, nextScene, tSec, sceneBlend,
+      procCycle + 1, sceneHorizonY, 0
     )
   }
 

@@ -78,3 +78,26 @@ test('computeRearFarPoint places RL perpendicular to the axle at trackWidth', ()
   assert.ok(Math.abs(far3.z - 5.503) < 0.01);
   assert.ok(Math.abs(far3.x - (3 - 1.310)) < 0.01);
 });
+test('rigid transform scale follows projected R-F wheelbase, not an unrelated width estimate', () => {
+  const srcR = { x: 0.595 * 512, y: 0.915 * 288 };
+  const srcF = { x: 0.855 * 512, y: 0.530 * 288 };
+  const srcLen = Math.hypot(srcF.x - srcR.x, srcF.y - srcR.y);
+  const shortAxis = computeRigidTransform(srcR, srcF, {}, 100, 200, 160, 180, 190, 512, 288);
+  const longAxis = computeRigidTransform(srcR, srcF, {}, 100, 200, 220, 180, 190, 512, 288);
+  const shortLen = Math.hypot(60, -20);
+  const longLen = Math.hypot(120, -20);
+
+  assert.ok(Math.abs(shortAxis.spriteScale - shortLen / srcLen) < 1e-12);
+  assert.ok(Math.abs(longAxis.spriteScale - longLen / srcLen) < 1e-12);
+  assert.ok(longAxis.spriteScale > shortAxis.spriteScale);
+});
+
+test('rigid transform pins both R and F to the projected axle when it points left', () => {
+  const srcR = { x: 0.595 * 512, y: 0.915 * 288 };
+  const srcF = { x: 0.855 * 512, y: 0.530 * 288 };
+  const transform = computeRigidTransform(srcR, srcF, {}, 220, 180, 160, 190, 190, 512, 288);
+  const mappedR = mapContact(srcR, srcR, transform.spriteScale, transform.rot, transform.px, transform.py);
+  const mappedF = mapContact(srcF, srcR, transform.spriteScale, transform.rot, transform.px, transform.py);
+  assert.ok(Math.abs(mappedR.x - 220) < 1e-9 && Math.abs(mappedR.y - 180) < 1e-9);
+  assert.ok(Math.abs(mappedF.x - 160) < 1e-9 && Math.abs(mappedF.y - 190) < 1e-9);
+});
