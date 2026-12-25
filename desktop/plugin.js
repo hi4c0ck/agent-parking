@@ -85,7 +85,9 @@ function computeDriveMotion(state, input, dt) {
     state.latTarget = Math.min(DRIVE_LAT_MAX, state.latTarget + steerSpeed * safeDt);
   }
   state.latTarget = clamp(state.latTarget, DRIVE_LAT_MIN, DRIVE_LAT_MAX);
+  const previousLatCurrent = state.latCurrent;
   state.latCurrent += (state.latTarget - state.latCurrent) * Math.min(1, steerLerp * safeDt);
+  const lateralVelocityMps = safeDt > 0 ? (state.latCurrent - previousLatCurrent) / safeDt : 0;
   const carLatOff = state.latCurrent;
   const throttle = input.throttle ? 1 : 0;
   const brake = input.brake ? 1 : 0;
@@ -205,6 +207,8 @@ function computeDriveMotion(state, input, dt) {
     carLatOff,
     // Speed (m/s).
     speedMps,
+    // Lateral velocity from actual smoothed lane movement (m/s).
+    lateralVelocityMps,
     speedN,
     // backwards-compatible abstract units
     // Velocity (m/s).
@@ -3726,6 +3730,12 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const carLatOff = motion.carLatOff;
   const carXW = motion.carXW;
   const cameraWorldZ = camZ - motion.cameraDolly;
+  const frontTravelTime = DRIVE_WHEELBASE / Math.max(motion.speedMps, 2.5);
+  const frontLatOff = clamp2(
+    carLatOff + motion.lateralVelocityMps * frontTravelTime,
+    DRIVE_LAT_MIN,
+    DRIVE_LAT_MAX
+  );
   drawDrive.cameraDolly = motion.cameraDolly;
   const lookHeading = motion.previewHeadingDelta;
   const lookGrade = motion.previewGradeRad;
@@ -3769,7 +3779,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     z: carZ
   };
   const cameraFront = {
-    x: roadXAt2(carZ + DRIVE_WHEELBASE) + carLatOff,
+    x: roadXAt2(carZ + DRIVE_WHEELBASE) + frontLatOff,
     y: roadYAt2(carZ + DRIVE_WHEELBASE),
     z: carZ + DRIVE_WHEELBASE
   };
@@ -4595,7 +4605,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const rearZ = carZ;
     const frontZ = carZ + wheelbase;
     const rearX = roadXAt2(rearZ) + carLatOff;
-    const frontX = roadXAt2(frontZ) + carLatOff;
+    const frontX = roadXAt2(frontZ) + frontLatOff;
     const rearY = roadYAt2(rearZ);
     const frontY = roadYAt2(frontZ);
     const gRearP = project(rearX, rearY, rearZ);

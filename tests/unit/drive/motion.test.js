@@ -271,3 +271,56 @@ test('motion: no NaN/Infinity in heading during accel, braking, stationary', () 
     idx++;
   }
 });
+
+// ── E. Lateral velocity (front-axle prediction input) ─────────────────
+
+test('motion: straight road, no steering → lateralVelocityMps is ~0', () => {
+  const state = createDriveMotionState();
+  for (let i = 0; i < 20; i++) {
+    computeDriveMotion(state, { throttle: 0, brake: 0, steerLeft: false, steerRight: false }, 0.016);
+  }
+  const r = computeDriveMotion(state, { throttle: 0, brake: 0, steerLeft: false, steerRight: false }, 0.016);
+  assert.ok(Math.abs(r.lateralVelocityMps) < 0.01,
+    `lateralVelocityMps should be ~0 on straight road, got ${r.lateralVelocityMps}`);
+});
+
+test('motion: steering right → positive lateralVelocityMps', () => {
+  const state = createDriveMotionState();
+  for (let i = 0; i < 20; i++) {
+    computeDriveMotion(state, { throttle: 1, brake: 0, steerLeft: false, steerRight: false }, 0.016);
+  }
+  // Start at the right edge (DRIVE_LAT_MAX), so first move left to create room,
+  // then steer right — latCurrent should increase (positive lateral velocity).
+  computeDriveMotion(state, { throttle: 0, brake: 0, steerLeft: true, steerRight: false }, 0.016);
+  const r = computeDriveMotion(state, { throttle: 0, brake: 0, steerLeft: false, steerRight: true }, 0.016);
+  assert.ok(r.lateralVelocityMps > 0,
+    `steering right should give positive lateralVelocityMps, got ${r.lateralVelocityMps}`);
+});
+
+test('motion: steering left → negative lateralVelocityMps', () => {
+  const state = createDriveMotionState();
+  for (let i = 0; i < 20; i++) {
+    computeDriveMotion(state, { throttle: 1, brake: 0, steerLeft: false, steerRight: false }, 0.016);
+  }
+  const r = computeDriveMotion(state, { throttle: 0, brake: 0, steerLeft: true, steerRight: false }, 0.016);
+  assert.ok(r.lateralVelocityMps < 0,
+    `steering left should give negative lateralVelocityMps, got ${r.lateralVelocityMps}`);
+});
+
+test('motion: after steering stops, lateralVelocityMps decays toward 0', () => {
+  const state = createDriveMotionState();
+  for (let i = 0; i < 20; i++) {
+    computeDriveMotion(state, { throttle: 1, brake: 0, steerLeft: false, steerRight: false }, 0.016);
+  }
+  // Start at the right edge; steer left to build up lateral velocity (negative).
+  for (let i = 0; i < 5; i++) {
+    computeDriveMotion(state, { throttle: 0, brake: 0, steerLeft: true, steerRight: false }, 0.016);
+  }
+  // Stop steering — lateral velocity should decay toward 0 as latCurrent approaches latTarget
+  let r;
+  for (let i = 0; i < 20; i++) {
+    r = computeDriveMotion(state, { throttle: 0, brake: 0, steerLeft: false, steerRight: false }, 0.016);
+  }
+  assert.ok(Math.abs(r.lateralVelocityMps) < 0.1,
+    `lateralVelocityMps should decay toward 0 after steering stops, got ${r.lateralVelocityMps}`);
+});

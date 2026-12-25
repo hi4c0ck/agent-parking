@@ -3145,6 +3145,21 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const carXW = motion.carXW
   const cameraWorldZ = camZ - motion.cameraDolly
 
+  // Front-axle lateral offset prediction: while the car is drifting laterally
+  // (steering into/out of a lane change), the front axle arrives at frontZ
+  // later than the rear axle, so its lateral position should be predicted
+  // ahead by lateralVelocity × travel time over the wheelbase. This keeps
+  // the car body orientation aligned with the actual trajectory instead of
+  // the road centreline chord.
+  const frontTravelTime =
+    DRIVE_WHEELBASE / Math.max(motion.speedMps, 2.5);
+
+  const frontLatOff = clamp(
+    carLatOff + motion.lateralVelocityMps * frontTravelTime,
+    DRIVE_LAT_MIN,
+    DRIVE_LAT_MAX
+  );
+
   // Camera dolly now comes from motion model (acceleration-driven).
   drawDrive.cameraDolly = motion.cameraDolly
 
@@ -3210,7 +3225,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   }
 
   const cameraFront = {
-    x: roadXAt(carZ + DRIVE_WHEELBASE) + carLatOff,
+    x: roadXAt(carZ + DRIVE_WHEELBASE) + frontLatOff,
     y: roadYAt(carZ + DRIVE_WHEELBASE),
     z: carZ + DRIVE_WHEELBASE,
   }
@@ -4224,7 +4239,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const frontZ = carZ + wheelbase
 
     const rearX = roadXAt(rearZ) + carLatOff
-    const frontX = roadXAt(frontZ) + carLatOff
+    const frontX = roadXAt(frontZ) + frontLatOff
 
     const rearY = roadYAt(rearZ)
     const frontY = roadYAt(frontZ)

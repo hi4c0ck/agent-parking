@@ -117,7 +117,9 @@ export function computeDriveMotion(state, input, dt) {
     state.latTarget = Math.min(DRIVE_LAT_MAX, state.latTarget + steerSpeed * safeDt);
   }
   state.latTarget = clamp(state.latTarget, DRIVE_LAT_MIN, DRIVE_LAT_MAX);
+  const previousLatCurrent = state.latCurrent;
   state.latCurrent += (state.latTarget - state.latCurrent) * Math.min(1, steerLerp * safeDt);
+  const lateralVelocityMps = safeDt > 0 ? (state.latCurrent - previousLatCurrent) / safeDt : 0;
 
   const carLatOff = state.latCurrent;
 
@@ -309,6 +311,8 @@ export function computeDriveMotion(state, input, dt) {
 
     // Speed (m/s).
     speedMps,
+    // Lateral velocity from actual smoothed lane movement (m/s).
+    lateralVelocityMps,
     speedN, // backwards-compatible abstract units
 
     // Velocity (m/s).
