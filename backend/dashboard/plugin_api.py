@@ -830,7 +830,34 @@ def _validate(payload):
 
 
 def _entry(profile: str):
-    return _status()["profiles"].get(profile, {})
+    """Read one profile's live state without running the full dashboard
+    status pipeline (LevelDB avatar scan/materialization, fleet
+    aggregation, etc.). Park/wake verification must stay cheap and
+    bounded.
+    """
+    home = _home()
+    host = _gateway_state(home / "gateway_state.json")
+
+    profile_dirs = dict(_profile_dirs(home))
+    profile_dir = profile_dirs.get(profile)
+    if profile_dir is None:
+        return {}
+
+    parked_map = host.get("parked_profiles") or {}
+    parked_keys = (
+        set(parked_map.keys())
+        if isinstance(parked_map, dict)
+        else set(parked_map)
+    )
+
+    return _profile_entry(
+        profile,
+        profile_dir,
+        host.get("pid"),
+        host.get("served_profiles") or [],
+        parked_keys,
+        host.get("platforms") or {},
+    )
 
 
 # ---------------------------------------------------------------- audit log
@@ -939,7 +966,7 @@ def _park_impl(payload: dict = Body(...)):
     # unserve), standalone stop kills the profile's own process.
     result = _run_verb(profile, "stop")
     after = _entry(profile)
-    verified = bool(after.get("parked") or not after.get("served"))
+    verified = bool(after and after.get("parked"))
     return {
         # State is the ground truth: a CLI that wrote the marker but
         # timed out on teardown still parked the profile (host rescan
@@ -964,7 +991,7 @@ def _wake_impl(payload: dict = Body(...)):
         return {"ok": True, "verified": True, "already": True, "profile": entry}
     result = _run_verb(profile, "start")
     after = _entry(profile)
-    verified = bool(after.get("served") or not after.get("parked"))
+    verified = bool(after and after.get("served"))
     return {
         "ok": verified,
         "verified": verified,

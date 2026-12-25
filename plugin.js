@@ -1695,7 +1695,7 @@ function drawCritter(ctx, c, tNow) {
 }
 
 
-function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, creatures, fades, popup, hoverBtn, backendDown, plateFalls, driveUi, gwInfo, zoo, tip, effectsOn) {
+function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, creatures, fades, popup, hoverBtn, backendDown, plateFalls, driveUi, gwInfo, zoo, tip, effectsOn, compactOn = false) {
   const mono = theme.mono
   const activeSlots = slots.filter((s) => s.state === 'active')
   if (hitOut) {
@@ -1766,6 +1766,11 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
   // disk without stopping the render loop (invalidateVisualCaches).
   const btnReloadW = 40
   const btnReload = drawButton(ctx, driveBtnX - 6 - btnReloadW, 4, btnReloadW, 'RLD', theme, false, hoverBtn === 'reload')
+  // CMP/FULL: toggle compact mode — hides lot geometry, keeps header +
+  // metrics + toolbar buttons. Persisted to localStorage.
+  const btnCompactW = 42
+  const btnCompactX = driveBtnX - 6 - btnReloadW - 6 - btnCompactW
+  const btnCompact = drawButton(ctx, btnCompactX, 4, btnCompactW, compactOn ? 'FULL' : 'CMP', theme, compactOn, hoverBtn === 'compact')
   const btnDrive = drawButton(ctx, driveBtnX, 4, driveBtnW, '', theme, false, hoverBtn === 'drive')
   const radioRect = { x: driveBtnX + 2, y: 4.5, w: 16, h: 17 }
   const radioCx = driveBtnX + 10
@@ -1801,10 +1806,11 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
   if (hitOut) {
     // radio rect first: handleClick takes the first hit, so the palette
     // toggle wins inside its sub-rect, the rest of the button drives.
-    hitOut.buttons.push({ id: 'drivePalette', rect: radioRect }, { id: 'drive', rect: btnDrive }, { id: 'reload', rect: btnReload }, { id: 'zoo', rect: btnZoo }, { id: 'fx', rect: btnFx }, { id: 'parkIdle', rect: btnIdle }, { id: 'addCur', rect: btnAdd })
+    hitOut.buttons.push({ id: 'drivePalette', rect: radioRect }, { id: 'drive', rect: btnDrive }, { id: 'reload', rect: btnReload }, { id: 'zoo', rect: btnZoo }, { id: 'fx', rect: btnFx }, { id: 'parkIdle', rect: btnIdle }, { id: 'addCur', rect: btnAdd }, { id: 'compact', rect: btnCompact })
     parkLog('drawParking: buttons registered=', hitOut.buttons.map((b) => b.id + '=' + JSON.stringify(b.rect)))
   }
   ctx.restore()
+  if (compactOn) return 0
 
   // ---- lot geometry (cars scale with the row height; no per-bay UI text)
   const lotY = HEADER_H + 2
@@ -2196,6 +2202,7 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
 // off onto the current profile's paint. Only exit: the small down-arrow
 // in the top-right corner (driveExitRect).
 const DRIVE_STORAGE_KEY = 'drive.v1'
+const COMPACT_STORAGE_KEY = 'compact.v1'
 const DRIVE_SCENE_MS = 16000
 const DRIVE_VARIANT_MS = 20000
 const DRIVE_GOLD = { accent: '#D4AF37', deep: '#D4AF37', ink: '#0F172A', slate: '#0F172A', cream: '#F8F1E1', pale: '#F8F1E1', dark: '#070A12' }
@@ -4570,6 +4577,21 @@ function ParkingPane() {
     } catch (e) { /* default: effects on */ }
     effectsRef.current = { on }
   }
+  // Compact mode: hides lot geometry (cars/columns/creatures/popup),
+  // keeps header + metrics + toolbar buttons. Persisted like zoo/effects.
+  // The pane height is statically registered by Hermes, so this only
+  // hides contents — the reserved strip must be resized manually.
+  const compactRef = useRef(null)
+  if (!compactRef.current) {
+    let on = false
+    try {
+      const saved = ctx_storage_get_key(COMPACT_STORAGE_KEY)
+      on = saved === true || saved === '1'
+    } catch (e) {
+      /* Default: full parking lot. */
+    }
+    compactRef.current = { on }
+  }
 
   const [drivePalette, setDrivePalette] = useState(() => {
     try {
@@ -4701,7 +4723,7 @@ function ParkingPane() {
           mode: p.mode || 'multiplex',
           autoStart: old ? old.autoStart : false,
           rssMB: p.rssMB || 0,
-          lastActive: p.lastActive ? Math.floor(p.lastActive) : old && old.lastActive ? old.lastActive : nowSec(),
+          lastActive: p.lastActive ? Math.floor(p.lastActive) : old && old.lastActive ? old.lastActive : null,
         }
       }
       // keep the owner's bay order for known profiles, append new ones
@@ -4810,10 +4832,10 @@ function ParkingPane() {
       host.notify({ kind: 'warning', message: 'parking: backend down — bulk park blocked' })
       return
     }
-    if (!gwRef.current) {
-      // idle ages come from the backend's state.db read; without a
+    if (!gwRef.current || gwRef.current.staleAt) {
+      // idle ages come from the backend's state.db read; without a fresh
       // status payload they would be seed-stale — refuse, don't guess.
-      host.notify({ kind: 'warning', message: 'parking: backend status unavailable — bulk park blocked (idle data would be stale)' })
+      host.notify({ kind: 'warning', message: 'parking: fresh backend status required — bulk park blocked' })
       return
     }
     const t = nowSec()
@@ -4903,17 +4925,24 @@ function ParkingPane() {
     // popup open: panel clicks act (or swallow), outside click closes it
     if (popupRef.current) {
       parkLog('CLICK: popup open')
+      const popup = popupRef.current
+      const insidePopup = hits.popup && inRect(hits.popup)
+
       popupRef.current = null
-      if (hits.popup && inRect(hits.popup)) {
+
+      if (insidePopup) {
         const btn = hits.popup.btns.find((b) => inRect(b))
         haptic('tap')
         if (btn) {
-          const id = hits.popup.slotId
+          const id = popup.slotId
           if (btn.id === 'toggle') startToggle(id)
           else if (btn.id === 'new') chatNew(id)
           else if (btn.id === 'last') chatLast(id)
         }
       }
+
+      // Outside click only dismisses the popup.
+      // Never forward the same click to underlying controls.
       return
     }
     // (the power icon was removed with the lighting pass: park/wake now
@@ -5009,6 +5038,18 @@ function ParkingPane() {
         } else if (b.id === 'addCur') {
           parkLog('CLICK: addCur')
           addCurrent()
+        } else if (b.id === 'compact') {
+          parkLog('CLICK: compact -> toggle compact mode')
+          compactRef.current.on = !compactRef.current.on
+          try {
+            ctx_storage_set_key(COMPACT_STORAGE_KEY, compactRef.current.on)
+          } catch (e) {
+            parkErr('compact storage failed:', e)
+          }
+          if (compactRef.current.on) {
+            popupRef.current = null
+          }
+          host.notify({ kind: 'info', message: `parking: compact mode ${compactRef.current.on ? 'on (lot hidden)' : 'off (full lot)'}` })
         }
         return
       }
@@ -5111,7 +5152,7 @@ function ParkingPane() {
         }
         cv.title = over ? '' : LOT_TITLE
       }
-      maxScrollRef.current = drawParking(ctx, W, H, slotsRef.current, scrollRef.current, theme, tNow, animsRef.current, hits, creatures, fadesRef.current, popupRef.current, hoverRef.current, gwDown, fallsRef.current, { palette: driveRef.current.palette, profileId: currentProfileRef.current }, gwRef.current ? { ...gwRef.current, pendingIds: pendingRef.current } : null, zoo, tip, effectsRef.current.on)
+      maxScrollRef.current = drawParking(ctx, W, H, slotsRef.current, scrollRef.current, theme, tNow, animsRef.current, hits, creatures, fadesRef.current, popupRef.current, hoverRef.current, gwDown, fallsRef.current, { palette: driveRef.current.palette, profileId: currentProfileRef.current }, gwRef.current ? { ...gwRef.current, pendingIds: pendingRef.current } : null, zoo, tip, effectsRef.current.on, compactRef.current.on)
       // pointer cursor over clickable toolbar buttons (and popup buttons)
       if (cv && !driveRef.current.active && m2) {
         let cur = 'default'
@@ -5343,9 +5384,9 @@ let REST = null
 async function park_rest(path, body) {
   if (!REST) return null
   // park/wake spawn the real CLI in the backend (its own timeout is
-  // 90s) — the transport default is 30s, which can kill a slow but
-  // healthy park/wake client-side. Give POSTs 110s, status polls 30s.
-  const opts = body ? { method: 'POST', body, timeoutMs: 110000 } : { timeoutMs: 30000 }
+  // 45s) — the transport default is 30s, which can kill a slow but
+  // healthy park/wake client-side. Give POSTs 55s, status polls 30s.
+  const opts = body ? { method: 'POST', body, timeoutMs: 55000 } : { timeoutMs: 30000 }
   try {
     const res = await REST(path, opts)
     const data = res && typeof res.json === 'function' ? await res.json() : res
