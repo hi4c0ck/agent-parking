@@ -899,6 +899,7 @@ def _audit_write(verb: str, payload, resp):
         "verified": resp.get("verified") if isinstance(resp, dict) else None,
         "refused": resp.get("refused") if isinstance(resp, dict) else None,
         "already": resp.get("already") if isinstance(resp, dict) else None,
+        "forced": bool((payload or {}).get("interrupt")) if isinstance(payload, dict) else False,
         "rc": resp.get("rc") if isinstance(resp, dict) else None,
         "elapsedSec": resp.get("elapsedSec") if isinstance(resp, dict) else None,
         "error": (resp.get("error") or "")[:160] if isinstance(resp, dict) else "",

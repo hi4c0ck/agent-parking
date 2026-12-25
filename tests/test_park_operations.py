@@ -1,8 +1,10 @@
 """Regression tests for asynchronous park/wake operation handling."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import sys
+import time
 
 import pytest
 from fastapi import BackgroundTasks
@@ -88,3 +90,55 @@ def test_wake_operation_is_polled_and_releases_profile_lock(monkeypatch):
 def test_unknown_operation_returns_a_bounded_error():
     result = api.operation_status("missing-operation")
     assert result == {"ok": False, "error": "operation not found or expired"}
+
+def test_park_interrupt_confirmed_bypasses_recent_guard(monkeypatch):
+    profile = "plugin-studio"
+    entry = {
+        "name": profile,
+        "parked": False,
+        "served": True,
+        "mode": "multiplex",
+        "lastActive": time.time() - 5,
+    }
+
+    calls = {"n": 0}
+
+    def fake_entry(name):
+        if name != profile:
+            return {"parked": False, "served": True, "mode": "multiplex"}
+        calls["n"] += 1
+        if calls["n"] == 1:
+            # pre-operation read: still served, recently active
+            return dict(entry)
+        # post-operation read: the CLI parked it
+        entry["parked"] = True
+        entry["served"] = False
+        return dict(entry)
+
+    monkeypatch.setattr(api, "_entry", fake_entry)
+    monkeypatch.setattr(api, "_run_verb", lambda name, verb: {"rc": 0, "elapsedSec": 0.2, "output": ""})
+
+    refused = api._park_impl({"target": profile})
+    assert refused["refused"] == "recent"
+    assert "interrupt:true" in refused["error"]
+
+    forced = api._park_impl({"target": profile, "interrupt": True})
+    assert forced["ok"] is True
+    assert forced["verified"] is True
+
+
+def test_audit_records_confirmed_forced_override(tmp_path, monkeypatch):
+    monkeypatch.setattr(api, "_AUDIT_PATH", tmp_path / "audit.jsonl")
+    api._audit_write(
+        "park",
+        {"target": "plugin-studio", "interrupt": True},
+        {"ok": True, "verified": True, "rc": 0, "elapsedSec": 1.25, "error": None},
+    )
+    rows = [
+        json.loads(line)
+        for line in (tmp_path / "audit.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert len(rows) == 1
+    assert rows[0]["forced"] is True
+    assert rows[0]["target"] == "plugin-studio"
+    assert rows[0]["verified"] is True

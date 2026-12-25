@@ -1035,6 +1035,12 @@ function drawPopup(ctx, slot, px, py, theme, W, H, hoverBtn, hitOut, backendDown
     { id: 'new', label: 'New Chat' },
     { id: 'last', label: 'Last Chat' },
   ]
+  // Confirmed override: only for a live profile whose last activity is
+  // inside the backend's recent window, and only for park (wake has no
+  // guard). The click is the confirmation; nothing bypasses silently.
+  if (slot.state === 'active' && nowSec() - (slot.lastActive || 0) < 120) {
+    labels.push({ id: 'force', label: 'Force Park (interrupt)' })
+  }
   const pw = 168
   const pad = 8
   const titleH = 30
@@ -3876,6 +3882,7 @@ function ParkingPane() {
       ? [...slots, { id: '__p__', placeholder: true, state: 'parked', autoStart: false, rssMB: 0, lastActive: nowSec() }]
       : slots
   const slotsRef = useRef(slots)
+  const forceRef = useRef(new Map()) // profile -> true when an explicit interrupt was confirmed
   slotsRef.current = displaySlots
   const scrollRef = useRef(0)
   const maxScrollRef = useRef(0)
@@ -4168,7 +4175,14 @@ function ParkingPane() {
     // differs from the ticket's own profile (403 profile_scope_mismatch),
     // and this pane legitimately acts on OTHER profiles. Our route's
     // parameter is a parking target, not a scope selector.
-    const submitted = leaving ? await park_rest('/park', { target: id }) : await park_rest('/wake', { target: id })
+    // `interrupt` is only ever set by an explicit in-pane confirmation
+    // (popup button), never by a plain toggle: the backend's recent-activity
+    // guard stays the default and the UI cannot bypass it silently.
+    const force = forceRef.current.get(id) === true
+    forceRef.current.delete(id)
+    const submitted = leaving
+      ? await park_rest('/park', { target: id, interrupt: force })
+      : await park_rest('/wake', { target: id })
     const res = submitted && submitted.accepted && submitted.operationId
       ? await waitForParkOperation(submitted.operationId)
       : submitted
@@ -4212,7 +4226,7 @@ function ParkingPane() {
     }
   }
 
-  const startToggle = (id) => {
+  const startToggle = (id, opts) => {
     if (!aliveRef.current) return
     const slot = slotsRef.current.find((s) => s.id === id)
     if (!slot || slot.placeholder) return
@@ -4231,8 +4245,10 @@ function ParkingPane() {
       // still waiting (not running): second click cancels the pair
       q.splice(qi, 1)
       pendingRef.current.delete(id)
+      forceRef.current.delete(id)
       return
     }
+    if (opts && opts.interrupt) forceRef.current.set(id, true)
     q.push(id)
     pendingRef.current.add(id)
     pumpQueue()
@@ -4346,6 +4362,7 @@ function ParkingPane() {
           if (btn.id === 'toggle') startToggle(id)
           else if (btn.id === 'new') chatNew(id)
           else if (btn.id === 'last') chatLast(id)
+          else if (btn.id === 'force') startToggle(id, { interrupt: true })
         }
       }
 

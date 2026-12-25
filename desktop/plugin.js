@@ -1857,6 +1857,9 @@ function drawPopup(ctx, slot, px, py, theme, W, H, hoverBtn, hitOut, backendDown
     { id: "new", label: "New Chat" },
     { id: "last", label: "Last Chat" }
   ];
+  if (slot.state === "active" && nowSec() - (slot.lastActive || 0) < 120) {
+    labels.push({ id: "force", label: "Force Park (interrupt)" });
+  }
   const pw = 168;
   const pad = 8;
   const titleH = 30;
@@ -4238,6 +4241,7 @@ function ParkingPane() {
   });
   const displaySlots = slots.length % 2 === 1 ? [...slots, { id: "__p__", placeholder: true, state: "parked", autoStart: false, rssMB: 0, lastActive: nowSec() }] : slots;
   const slotsRef = useRef(slots);
+  const forceRef = useRef(/* @__PURE__ */ new Map());
   slotsRef.current = displaySlots;
   const scrollRef = useRef(0);
   const maxScrollRef = useRef(0);
@@ -4470,7 +4474,9 @@ function ParkingPane() {
       host.notify({ kind: "warning", message: `parking: backend unavailable (ctx.rest missing \u2014 enable the agent-parking backend in plugins.enabled) \u2014 ${id} NOT ${leaving ? "parked" : "woken"}` });
       return;
     }
-    const submitted = leaving ? await park_rest("/park", { target: id }) : await park_rest("/wake", { target: id });
+    const force = forceRef.current.get(id) === true;
+    forceRef.current.delete(id);
+    const submitted = leaving ? await park_rest("/park", { target: id, interrupt: force }) : await park_rest("/wake", { target: id });
     const res = submitted && submitted.accepted && submitted.operationId ? await waitForParkOperation(submitted.operationId) : submitted;
     if (!aliveRef.current) return;
     if (!res || !res.ok) {
@@ -4505,7 +4511,7 @@ function ParkingPane() {
       queueWorkerRef.current = false;
     }
   };
-  const startToggle = (id) => {
+  const startToggle = (id, opts) => {
     if (!aliveRef.current) return;
     const slot = slotsRef.current.find((s) => s.id === id);
     if (!slot || slot.placeholder) return;
@@ -4523,8 +4529,10 @@ function ParkingPane() {
     if (qi >= 0) {
       q.splice(qi, 1);
       pendingRef.current.delete(id);
+      forceRef.current.delete(id);
       return;
     }
+    if (opts && opts.interrupt) forceRef.current.set(id, true);
     q.push(id);
     pendingRef.current.add(id);
     pumpQueue();
@@ -4616,6 +4624,7 @@ function ParkingPane() {
             if (btn.id === "toggle") startToggle(id);
             else if (btn.id === "new") chatNew(id);
             else if (btn.id === "last") chatLast(id);
+            else if (btn.id === "force") startToggle(id, { interrupt: true });
           }
         }
         return;
