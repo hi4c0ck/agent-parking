@@ -5475,6 +5475,7 @@ var plugin_default = {
   }
 };
 export {
-  plugin_default as default
+  plugin_default as default,
+  drawDrive
 };
 //# sourceMappingURL=plugin.js.map

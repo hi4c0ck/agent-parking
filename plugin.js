@@ -5013,3 +5013,7 @@ export default {
     })
   },
 }
+
+// harness/debug: expose the drive renderer so the standalone screenshot
+// harnesses can bundle just the drive code (additive; deploy uses default export)
+export { drawDrive };
