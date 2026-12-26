@@ -2000,10 +2000,24 @@ function drawPopup(ctx, slot, px, py, theme, W, H, hoverBtn, hitOut, backendDown
     ctx.strokeStyle = hov ? pal.btnBordHov : pal.btnBord;
     ctx.lineWidth = 1;
     ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, btnH - 1);
-    ctx.font = "700 10px " + theme.mono;
-    ctx.fillStyle = hov ? pal.btnTextHov : pal.btnText;
-    ctx.textAlign = "center";
-    ctx.fillText(b.label, x + pw / 2, by + btnH / 2 + 3.5);
+    const cx = x + pw / 2;
+    const cy = by + btnH / 2 + 3.5;
+    const pcol = hov ? pal.btnTextHov : pal.btnText;
+    let drew = false;
+    if (b.id === "toggle") {
+      drew = drawIconPixel(ctx, slot.state === "active" ? ICON_UNPARK : ICON_PARK, cx, cy, btnH * 0.66, pcol);
+    } else if (b.id === "new") {
+      drew = drawIconPixel(ctx, ICON_NEW_CHAT, cx, cy, btnH * 0.66, pcol);
+    } else if (b.id === "last") {
+      drew = drawIconPixel(ctx, ICON_LAST_CHAT, cx, cy, btnH * 0.66, pcol);
+    } else if (b.id === "force") {
+      drew = drawIconPixel(ctx, ICON_FORCE_PARK, cx, cy, btnH * 0.66, pcol);
+    }
+    if (!drew) {
+      ctx.font = "700 10px " + theme.mono;
+      ctx.fillStyle = pcol;
+      ctx.fillText(b.label, cx, cy);
+    }
     btns.push({ id: b.id, x: bx, y: by, w: bw, h: btnH });
   });
   ctx.restore();
@@ -2160,7 +2174,176 @@ function drawColumn(ctx, slot, x, y, tNow, theme, colH, alphaMul) {
   ctx.restore();
   return { x: x - 3, y: y - ISO - 2, w: FW + ISO + 16, h: colH + ISO + 6 };
 }
-function drawButton(ctx, x, y, w, label, theme, active, hovered) {
+var ICON_PARK_IDLE = 0;
+var ICON_ADD_CUR = 1;
+var ICON_ZOO = 2;
+var ICON_FX = 3;
+var ICON_RELOAD = 4;
+var ICON_COMPACT = 5;
+var ICON_PARK = 6;
+var ICON_UNPARK = 7;
+var ICON_NEW_CHAT = 8;
+var ICON_LAST_CHAT = 9;
+var ICON_FORCE_PARK = 10;
+function drawIconPixel(ctx, idx, cx, cy, size, color) {
+  const s = size / 24;
+  ctx.save();
+  ctx.translate(cx - 12 * s, cy - 12 * s);
+  ctx.scale(s, s);
+  ctx.fillStyle = color;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  switch (idx) {
+    case 0:
+      ctx.beginPath();
+      ctx.arc(12, 12, 9, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(12, 12);
+      ctx.lineTo(12, 7);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(12, 12);
+      ctx.lineTo(15.5, 14);
+      ctx.stroke();
+      break;
+    case 1:
+      ctx.beginPath();
+      ctx.moveTo(12, 5);
+      ctx.lineTo(12, 19);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(5, 12);
+      ctx.lineTo(19, 12);
+      ctx.stroke();
+      break;
+    case 2:
+      for (const [x, y, r] of [[7, 7, 2.2], [12, 5.5, 2.2], [17, 7, 2.2], [12, 13, 4.5]]) {
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      break;
+    case 3:
+      ctx.beginPath();
+      ctx.moveTo(12, 3);
+      ctx.lineTo(13.5, 10.5);
+      ctx.lineTo(21, 12);
+      ctx.lineTo(13.5, 13.5);
+      ctx.lineTo(12, 21);
+      ctx.lineTo(10.5, 13.5);
+      ctx.lineTo(3, 12);
+      ctx.lineTo(10.5, 10.5);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    case 4:
+      ctx.beginPath();
+      ctx.arc(12, 12, 8, -0.5, Math.PI * 1.6);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(18.5, 5.5);
+      ctx.lineTo(18.5, 10);
+      ctx.lineTo(14, 10);
+      ctx.stroke();
+      break;
+    case 5:
+      ctx.beginPath();
+      ctx.moveTo(9, 6);
+      ctx.lineTo(4, 12);
+      ctx.lineTo(9, 18);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(15, 6);
+      ctx.lineTo(20, 12);
+      ctx.lineTo(15, 18);
+      ctx.stroke();
+      break;
+    case 6:
+      ctx.beginPath();
+      ctx.moveTo(7, 4);
+      ctx.lineTo(7, 20);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(12.5, 9, 5, -Math.PI / 2, Math.PI / 2);
+      ctx.stroke();
+      break;
+    case 7:
+      ctx.beginPath();
+      ctx.moveTo(8, 5);
+      ctx.lineTo(19, 12);
+      ctx.lineTo(8, 19);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    case 8:
+      ctx.beginPath();
+      ctx.moveTo(6, 4);
+      ctx.lineTo(18, 4);
+      ctx.quadraticCurveTo(21, 4, 21, 7);
+      ctx.lineTo(21, 14);
+      ctx.quadraticCurveTo(21, 17, 18, 17);
+      ctx.lineTo(10, 17);
+      ctx.lineTo(7, 21);
+      ctx.lineTo(7, 17);
+      ctx.lineTo(6, 17);
+      ctx.quadraticCurveTo(3, 17, 3, 14);
+      ctx.lineTo(3, 7);
+      ctx.quadraticCurveTo(3, 4, 6, 4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = "rgba(0,0,0,0.6)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(12, 7);
+      ctx.lineTo(12, 14);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(8.5, 10.5);
+      ctx.lineTo(15.5, 10.5);
+      ctx.stroke();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      break;
+    case 9:
+      ctx.beginPath();
+      ctx.arc(12, 12, 9, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(12, 12);
+      ctx.lineTo(12, 7);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(12, 12);
+      ctx.lineTo(16, 12);
+      ctx.stroke();
+      break;
+    case 10:
+      ctx.beginPath();
+      ctx.moveTo(12, 3);
+      ctx.lineTo(21, 20);
+      ctx.lineTo(3, 20);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = "rgba(0,0,0,0.6)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(12, 9);
+      ctx.lineTo(12, 14);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(12, 17, 1.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      break;
+  }
+  ctx.restore();
+  return true;
+}
+function drawButton(ctx, x, y, w, label, theme, active, hovered, icon = -1) {
   const h = 18;
   ctx.save();
   if (active) {
@@ -2171,12 +2354,14 @@ function drawButton(ctx, x, y, w, label, theme, active, hovered) {
     ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
     ctx.fillStyle = theme.asphalt;
   } else {
+    ctx.fillStyle = theme.asphalt;
+    ctx.fillRect(x + 0.5, y + 0.5, w - 1, h - 1);
     ctx.strokeStyle = hovered ? theme.accent : theme.stroke;
     ctx.lineWidth = hovered ? 2 : 1;
     ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
     if (hovered) {
       ctx.fillStyle = theme.accent;
-      ctx.globalAlpha = 0.18;
+      ctx.globalAlpha = 0.25;
       ctx.fillRect(x + 0.5, y + 0.5, w - 1, h - 1);
       ctx.globalAlpha = 1;
     }
@@ -2185,7 +2370,14 @@ function drawButton(ctx, x, y, w, label, theme, active, hovered) {
   ctx.font = "8px " + theme.mono;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText(label, x + w / 2, y + h / 2 + 1);
+  const cx = x + w / 2;
+  const cy = y + h / 2 + 1;
+  const tcol = active ? theme.asphalt : hovered ? theme.asphalt : theme.sec;
+  if (icon >= 0 && drawIconPixel(ctx, icon, cx, cy, h * 0.66, tcol)) {
+  } else {
+    ctx.fillStyle = tcol;
+    ctx.fillText(label, cx, cy);
+  }
   ctx.restore();
   return { x, y, w, h, active };
 }
@@ -2554,26 +2746,29 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
     hx += w + 6;
   };
   const gwVal = gwInfo && (gwInfo.privateMB || gwInfo.rssMB) ? (gwInfo.staleAt ? "\u2248" : "") + fmtMem(gwInfo.privateMB || gwInfo.rssMB) : "\u2014";
-  chip("GW", gwVal);
-  chip("ON", activeSlots.length + "/" + slots.length);
-  const fleet = gwInfo && gwInfo.fleet;
-  if (fleet && fleet.gates && fleet.gates.total > 0) chip("GATE", fleet.gates.up + "/" + fleet.gates.total);
-  if (fleet && fleet.blockedCron > 0) chip("CRON", "\u2715" + fleet.blockedCron);
-  const btnIdle = drawButton(ctx, W - PAD - 104, 4, 104, "PARK IDLE >24H", theme, false, hoverBtn === "parkIdle");
-  const btnAdd = drawButton(ctx, W - PAD - 104 - 56, 4, 50, "+ CUR", theme, false, hoverBtn === "addCur");
+  if (!compactOn) {
+    chip("GW", gwVal);
+    chip("ON", activeSlots.length + "/" + slots.length);
+    const fleet = gwInfo && gwInfo.fleet;
+    if (fleet && fleet.gates && fleet.gates.total > 0) chip("GATE", fleet.gates.up + "/" + fleet.gates.total);
+    if (fleet && fleet.blockedCron > 0) chip("CRON", "\u2715" + fleet.blockedCron);
+  }
+  const S = 22;
+  const btnIdle = drawButton(ctx, W - PAD - S, 4, S, "PARK IDLE >24H", theme, false, hoverBtn === "parkIdle", ICON_PARK_IDLE);
+  const btnAdd = drawButton(ctx, W - PAD - S - 6 - S, 4, S, "+ CUR", theme, false, hoverBtn === "addCur", ICON_ADD_CUR);
   const zooOn = !!(zoo && zoo.on);
-  const btnZooW = 44;
-  const btnZoo = drawButton(ctx, W - PAD - 104 - 56 - 6 - btnZooW, 4, btnZooW, "ZOO", theme, zooOn, hoverBtn === "zoo");
-  const btnFxW = 40;
-  const btnFx = drawButton(ctx, W - PAD - 104 - 56 - 6 - btnZooW - 6 - btnFxW, 4, btnFxW, "FX", theme, effectsOn, hoverBtn === "fx");
+  const btnZooW = S;
+  const btnZoo = drawButton(ctx, W - PAD - S - 6 - S - 6 - btnZooW, 4, btnZooW, "ZOO", theme, zooOn, hoverBtn === "zoo", ICON_ZOO);
+  const btnFxW = S;
+  const btnFx = drawButton(ctx, W - PAD - S - 6 - S - 6 - btnZooW - 6 - btnFxW, 4, btnFxW, "FX", theme, effectsOn, hoverBtn === "fx", ICON_FX);
   const driveUiX = driveUi || { palette: "gold", profileId: "default" };
   const driveBtnW = 76;
-  const driveBtnX = W - PAD - 104 - 56 - 6 - btnZooW - 6 - btnFxW - 6 - driveBtnW;
-  const btnReloadW = 40;
-  const btnReload = drawButton(ctx, driveBtnX - 6 - btnReloadW, 4, btnReloadW, "RLD", theme, false, hoverBtn === "reload");
-  const btnCompactW = 42;
+  const driveBtnX = W - PAD - S - 6 - S - 6 - btnZooW - 6 - btnFxW - 6 - driveBtnW;
+  const btnReloadW = S;
+  const btnReload = drawButton(ctx, driveBtnX - 6 - btnReloadW, 4, btnReloadW, "RLD", theme, false, hoverBtn === "reload", ICON_RELOAD);
+  const btnCompactW = S;
   const btnCompactX = driveBtnX - 6 - btnReloadW - 6 - btnCompactW;
-  const btnCompact = drawButton(ctx, btnCompactX, 4, btnCompactW, compactOn ? "FULL" : "CMP", theme, compactOn, hoverBtn === "compact");
+  const btnCompact = drawButton(ctx, btnCompactX, 4, btnCompactW, compactOn ? "FULL" : "CMP", theme, compactOn, hoverBtn === "compact", ICON_COMPACT);
   const btnDrive = drawButton(ctx, driveBtnX, 4, driveBtnW, "", theme, false, hoverBtn === "drive");
   const radioRect = { x: driveBtnX + 2, y: 4.5, w: 16, h: 17 };
   const radioCx = driveBtnX + 10;
@@ -2606,7 +2801,16 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
   ctx.fillText("DRIVE", driveBtnX + 46, 12.5);
   ctx.restore();
   if (hitOut) {
-    hitOut.buttons.push({ id: "drivePalette", rect: radioRect }, { id: "drive", rect: btnDrive }, { id: "reload", rect: btnReload }, { id: "zoo", rect: btnZoo }, { id: "fx", rect: btnFx }, { id: "parkIdle", rect: btnIdle }, { id: "addCur", rect: btnAdd }, { id: "compact", rect: btnCompact });
+    hitOut.buttons.push(
+      { id: "drivePalette", rect: radioRect, label: "DRIVE palette" },
+      { id: "drive", rect: btnDrive, label: "DRIVE" },
+      { id: "reload", rect: btnReload, label: "Reload caches" },
+      { id: "zoo", rect: btnZoo, label: "ZOO effects" },
+      { id: "fx", rect: btnFx, label: "FX mode" },
+      { id: "parkIdle", rect: btnIdle, label: "PARK IDLE >24H" },
+      { id: "addCur", rect: btnAdd, label: "Add current" },
+      { id: "compact", rect: btnCompact, label: compactOn ? "Full view" : "Compact" }
+    );
   }
   ctx.restore();
   if (compactOn) return 0;
@@ -3239,7 +3443,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     const stw = Math.min(strip, spr.width - sx);
     const u = (sx + stw / 2) / spr.width;
     const cA = contactAt(u);
-    const cv = cA.cv;
+    const cv2 = cA.cv;
     const gy = cA.gy;
     const dy = springDyAt(u);
     const driftT = clamp2((u - rearW.u) / Math.max(0.05, frontW.u - rearW.u), 0, 1);
@@ -3253,7 +3457,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     const driftX = rawDriftX;
     let dh = destH;
     if (u <= rearW.u + 0.17) dh = destH * rearStretch;
-    const drawY = gy + dy - cv * dh + 7 + 11 * clamp2((rearW.u - u) / Math.max(0.05, rearW.u), 0, 1) - yLift;
+    const drawY = gy + dy - cv2 * dh + 7 + 11 * clamp2((rearW.u - u) / Math.max(0.05, rearW.u), 0, 1) - yLift;
     ctx.drawImage(
       spr,
       sx,
@@ -4793,9 +4997,9 @@ function ParkingPane() {
             driveRef.current.active = true;
             driveRef.current.enteredAt = performance.now();
             popupRef.current = null;
-            const cv = canvasRef.current;
-            if (cv) {
-              cv.focus({ preventScroll: true });
+            const cv2 = canvasRef.current;
+            if (cv2) {
+              cv2.focus({ preventScroll: true });
               drawDrive.cameraFocused = true;
             }
           } else if (b.id === "zoo") {
@@ -4871,9 +5075,16 @@ function ParkingPane() {
     const draw = (tNow) => {
       const box = canvas.getBoundingClientRect();
       const W = Math.max(1, box.width);
-      const H = Math.max(1, box.height);
+      const H = compactRef.current && compactRef.current.on ? 26 : Math.max(1, box.height);
       const bw = Math.round(W * dpr);
       const bh = Math.round(H * dpr);
+      if (compactRef.current && compactRef.current.on) {
+        canvas.style.height = "26px";
+        canvas.style.minHeight = "26px";
+      } else {
+        canvas.style.height = "100%";
+        canvas.style.minHeight = "";
+      }
       if (canvas.width !== bw) canvas.width = bw;
       if (canvas.height !== bh) canvas.height = bh;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -4933,8 +5144,8 @@ function ParkingPane() {
           if (tip) break;
         }
       }
-      const cv = canvasRef.current;
-      if (cv) {
+      const cv2 = canvasRef.current;
+      if (cv2) {
         const inR = (r) => !!(m2 && r && m2.x >= r.x && m2.x <= r.x + r.w && m2.y >= r.y && m2.y <= r.y + r.h);
         let over = !!tip || !!hoverRef.current || driveRef.current.active;
         if (!over) {
@@ -4947,17 +5158,19 @@ function ParkingPane() {
             }
           }
           if (!over && inR(hits.popup)) over = true;
-          if (!over) {
-            for (const b of hits.buttons) if (b && inR(b.rect)) {
-              over = true;
-              break;
-            }
+        }
+        let btnLabel = "";
+        if (!over) {
+          for (const b of hits.buttons) if (b && inR(b.rect)) {
+            over = true;
+            btnLabel = b.label || "";
+            break;
           }
         }
-        cv.title = over ? "" : LOT_TITLE;
+        cv2.title = over ? btnLabel : LOT_TITLE;
       }
       maxScrollRef.current = drawParking(ctx, W, H, slotsRef.current, scrollRef.current, theme, tNow, animsRef.current, hits, creatures, fadesRef.current, popupRef.current, hoverRef.current, gwDown, fallsRef.current, { palette: driveRef.current.palette, profileId: currentProfileRef.current }, gwRef.current ? { ...gwRef.current, pendingIds: pendingRef.current } : null, zoo, tip, effectsRef.current.on, compactRef.current.on);
-      if (cv && !driveRef.current.active && m2) {
+      if (cv2 && !driveRef.current.active && m2) {
         let cur = "default";
         for (const b of hits.buttons) {
           const r = b.rect;
@@ -4972,9 +5185,9 @@ function ParkingPane() {
             break;
           }
         }
-        cv.style.cursor = cur;
-      } else if (cv) {
-        cv.style.cursor = "default";
+        cv2.style.cursor = cur;
+      } else if (cv2) {
+        cv2.style.cursor = "default";
       }
     };
     const finalize = (tNow) => {
@@ -5100,11 +5313,19 @@ function ParkingPane() {
     const loop = (ts) => {
       if (!running) return;
       raf = requestAnimationFrame(loop);
-      finalize(ts);
-      const dt = clamp2((ts - lastTs) / 1e3, 0, 0.1);
-      lastTs = ts;
-      updateCritters(dt);
-      draw(ts);
+      try {
+        finalize(ts);
+        const dt = clamp2((ts - lastTs) / 1e3, 0, 0.1);
+        lastTs = ts;
+        updateCritters(dt);
+        draw(ts);
+      } catch (e) {
+        const msg = e && e.stack ? e.stack : String(e);
+        try {
+          if (cv) cv.title = msg.slice(0, 200);
+        } catch (_) {
+        }
+      }
     };
     const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => {
       theme = resolveTheme(canvas);
@@ -5140,9 +5361,9 @@ function ParkingPane() {
         handleClick(ox, oy);
       },
       onPointerDown: (e) => {
-        const cv = canvasRef.current;
-        if (cv) {
-          cv.focus({ preventScroll: true });
+        const cv2 = canvasRef.current;
+        if (cv2) {
+          cv2.focus({ preventScroll: true });
           drawDrive.cameraFocused = true;
         }
       },
