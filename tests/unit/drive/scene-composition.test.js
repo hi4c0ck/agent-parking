@@ -67,13 +67,13 @@ test('Drive composition: stable camera, left-to-right travel, broad road and ful
         rearFar: rearFarWorld,
         args: {
           focal,
-          vp: { x: W * 0.64, y: H * 0.25 },
-          cameraZ: rearZ - cameraGap,
+          vp: { x: W * 0.50, y: H * 0.25 },
+          cameraZ: rearZ - cameraGap - currentMotion.cameraDolly,
           anchor: rear,
-          cameraAnchor: { x: roadXAt(rearZ), y: roadYAt(rearZ), z: rearZ },
+          cameraAnchor: { x: roadXAt(rearZ) + DRIVE_LAT_START, y: roadYAt(rearZ), z: rearZ },
           front,
           rearFar: rearFarWorld,
-          anchorScreen: { x: W * 0.52, y: H * 0.80 },
+          anchorScreen: { x: W * 0.595, y: H * 0.80 },
           contacts: DRIVE_SPRITE_CONTACTS,
           frame: { width: W, height: H },
           seed,
@@ -109,7 +109,7 @@ test('Drive composition: stable camera, left-to-right travel, broad road and ful
         `camera pitch must settle at boundary ${boundaryLat} (${W}px)`);
     }
 
-    const moveFrames = 180;
+    const moveFrames = 12;
     const holdFrames = 120;
     const sweepStart = advanceMotionTo(0);
     const driveState = sweepStart.state;
@@ -177,7 +177,11 @@ test('Drive composition: stable camera, left-to-right travel, broad road and ful
       assert.ok(Math.abs(renderAngle) < 0.24,
         `frame ${frame}: authored car angle should stay within 0.24rad, got ${renderAngle.toFixed(3)}`);
 
-      if (frame === 0) startX = pR.x;
+      if (frame === 0) {
+        startX = pR.x;
+        assert.ok(Math.abs(startX - W * 0.595) <= W * 0.08,
+          `initial car must start with the vehicle centred (${W}px): ${startX.toFixed(1)}px`);
+      }
       if (frame === moveFrames + holdFrames - 1) {
         endX = pR.x;
         endPose = pose;
@@ -189,10 +193,10 @@ test('Drive composition: stable camera, left-to-right travel, broad road and ful
       seed = { yaw: pose.yaw, pitch: pose.pitch };
     }
 
-    assert.ok(driveMotion.carLatOff >= DRIVE_LAT_MAX - 0.01,
-      `holding right steering should reach the right side of the road (${W}px)`);
-    assert.ok(endX - startX > W * 0.25,
-      `car must move left-to-right by at least 25% of ${W}px; got ${(endX - startX).toFixed(1)}px`);
+    assert.ok(driveMotion.carLatOff > DRIVE_LAT_START + 0.20,
+      `real steering input must change world-space lane offset (${W}px): got ${driveMotion.carLatOff.toFixed(2)}`);
+    assert.ok(endX - startX > W * 0.01 && endX - startX < W * 0.10,
+      `only real steering may move the car; no scripted pan (${W}px): ${(endX - startX).toFixed(1)}px`);
     const roadLeft = endPose.project(
       roadXAt(driveMotion.carZW) - DRIVE_ROAD_HALF_W, roadYAt(driveMotion.carZW), driveMotion.carZW,
     );
