@@ -1,5 +1,21 @@
 // src/drive/car.js — car sprite contacts and rigid transform helpers
 
+// Keep the scale produced by the R/F contact fit. Shrinking it after fitting
+// moves the front and far-rear wheel centres off their projected road targets.
+export const DRIVE_SPRITE_SCALE_FACTOR = 1.0;
+
+export function computeUprightSpritePose(baseScale, _roadGradeAngle) {
+  const safeScale = Number.isFinite(baseScale) && baseScale > 0
+    ? baseScale
+    : 1e-3;
+  return {
+    spriteScale: safeScale * DRIVE_SPRITE_SCALE_FACTOR,
+    // FOLLOW camera aligns the projected road contact triangle to the authored
+    // sprite orientation. Do not add a second grade rotation in the renderer.
+    rot: 0,
+  };
+}
+
 export const DRIVE_SPRITE_CONTACTS = {
   width: 512,
   height: 288,

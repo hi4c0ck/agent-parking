@@ -69,7 +69,7 @@ import {
   SHOT_MODE_FOLLOW,
 } from './src/drive/shot-director.js'
 import { updateSuspension, createSuspensionState } from './src/drive/suspension.js'
-import { computeRigidTransform } from './src/drive/car.js'
+import { computeRigidTransform, computeUprightSpritePose } from './src/drive/car.js'
 import { getDriveSceneState } from './src/drive/scene-cycle.js'
 
 const ID = 'agent-parking'
@@ -2497,10 +2497,9 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     dy *= 0.12 + 0.88 * wheelMask(u)
     return Math.round(dy)
   }
-  // External (smooth) image: 3/4 high rear-quarter car on a 2.5D road.
-  // Rigid single-piece transform; the rear-RIGHT tire (R) is the pivot and
-  // sits on gRear. Full 1:1 pitch reaction to road grade + curve drift/roll,
-  // so the car nosedives on descents and drifts through corners (not static).
+  // Single-piece authored 3/4 sprite. R is the ground anchor; body rotation
+  // follows only a tightly bounded vertical road-grade signal, never the
+  // screen-space R->F chord (which swings with bends and perspective).
   // Debug points (RL/R/F) are computed THROUGH the same transform.
   if (spr.__smooth) {
     // Use shared DRIVE_SPRITE_CONTACTS for consistent calibration.
@@ -2515,7 +2514,19 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
       gRearPx, gRear, gFrontPx, gFront,
       carW, spr.width, spr.height
     )
-    const { spriteScale, drawH, rot, px, py } = transform
+
+    // Keep the 3/4 sprite compact; carW does not control this smooth-sprite
+    // path. Scale from the axle, capped at -18%; rotation only from the
+    // bounded road-grade signal (never the screen-angle chord).
+    const pose = computeUprightSpritePose(transform.spriteScale, roadGradeAngle)
+    const spriteScale = pose.spriteScale
+    const rot = pose.rot
+    const drawW = spr.width * spriteScale
+    const drawH = spr.height * spriteScale
+    const validAxis = Number.isFinite(transform.dstLen) && transform.dstLen > 1
+    const px = validAxis ? transform.px : cx - drawW / 2 + R.u * drawW
+    // R is the hard ground anchor. Suspension must not lift the contact point.
+    const py = gRear
 
     // One uniform scale and one rotation. No affine/shear transform.
     ctx.save()

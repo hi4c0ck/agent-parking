@@ -10,10 +10,10 @@ import {
 import { clamp, wrapAngle } from '../../../src/shared/math.js';
 import {
   createDriveMotionState, computeDriveMotion,
-  DRIVE_WHEELBASE, DRIVE_REAR_TRACK_WIDTH,
+  DRIVE_WHEELBASE, DRIVE_REAR_TRACK_WIDTH, DRIVE_LAT_START,
 } from '../../../src/drive/motion.js';
 import { roadXAt, roadYAt } from '../../../src/drive/road.js';
-import { DRIVE_SPRITE_CONTACTS } from '../../../src/drive/car.js';
+import { DRIVE_SPRITE_CONTACTS, computeRearFarPoint } from '../../../src/drive/car.js';
 import { resetShotDirector, SHOT_MODE_FOLLOW, SHOT_MODE_SWEEP } from '../../../src/drive/shot-director.js';
 
 const contacts = { width: 512, height: 288, R: { u: 0.595, vBot: 0.915 }, F: { u: 0.855, vBot: 0.530 }, RL: { u: 0.135, vBot: 0.855 } };
@@ -185,6 +185,64 @@ test('solveDriveCameraPose reports requested offsets', () => {
   // so it must always be within the clamp bounds.
   assert.ok(pose.requestedYaw >= -0.65 && pose.requestedYaw <= 0.65);
   assert.ok(pose.requestedPitch >= -0.55 && pose.requestedPitch <= 0.55);
+});
+
+test('FOLLOW camera recovers the square-canvas seed with smooth bounded steps', () => {
+  const W = 400;
+  const H = 400;
+  const carZ = 1824;
+  const lat = DRIVE_LAT_START;
+  const rearZ = carZ;
+  const frontZ = carZ + DRIVE_WHEELBASE;
+  const rearX = roadXAt(rearZ) + lat;
+  const frontX = roadXAt(frontZ) + lat;
+  const rearFar = computeRearFarPoint(
+    rearX, rearZ, frontX, frontZ, DRIVE_REAR_TRACK_WIDTH
+  );
+  const anchor = { x: rearX, y: roadYAt(rearZ), z: rearZ };
+  const front = { x: frontX, y: roadYAt(frontZ), z: frontZ };
+  const rearFarWorld = {
+    x: rearFar.x,
+    y: roadYAt(rearFar.z),
+    z: rearFar.z,
+  };
+  const args = {
+    focal: H * 1.5,
+    vp: { x: W * 0.69, y: H * 0.31 },
+    cameraZ: carZ - 5.8,
+    anchor,
+    front,
+    rearFar: rearFarWorld,
+    anchorScreen: { x: W * 0.46, y: H * 0.80 },
+    contacts: DRIVE_SPRITE_CONTACTS,
+    frame: { width: W, height: H },
+    seed: { yaw: -0.12, pitch: 0.18 },
+    dt: 1 / 60,
+  };
+
+  let seed = args.seed;
+  let pose = null;
+  for (let frame = 0; frame < 20; frame++) {
+    pose = solveDriveCameraPose({ ...args, seed });
+    assert.ok(Math.abs(pose.appliedYawStep) <= pose.maxYawStep + 1e-8);
+    assert.ok(Math.abs(pose.appliedPitchStep) <= pose.maxPitchStep + 1e-8);
+    assert.equal(pose.rateLimitEmergency, false);
+    seed = { yaw: pose.yaw, pitch: pose.pitch };
+  }
+
+  const pR = pose.project(anchor.x, anchor.y, anchor.z);
+  const pF = pose.project(front.x, front.y, front.z);
+  const sourceAngle = Math.atan2(
+    (DRIVE_SPRITE_CONTACTS.F.vBot - DRIVE_SPRITE_CONTACTS.R.vBot) * DRIVE_SPRITE_CONTACTS.height,
+    (DRIVE_SPRITE_CONTACTS.F.u - DRIVE_SPRITE_CONTACTS.R.u) * DRIVE_SPRITE_CONTACTS.width
+  );
+  const renderRotation = wrapAngle(
+    Math.atan2(pF.y - pR.y, pF.x - pR.x) - sourceAngle
+  );
+  assert.ok(Math.abs(renderRotation) < 0.08,
+    `authored sprite rotation should stay below 0.08rad, got ${renderRotation}`);
+  assert.ok(pose.rlErrorRatio < 0.02,
+    `rear-far contact mismatch should converge below 2%, got ${pose.rlErrorRatio}`);
 });
 
 // ---------------------------------------------------------------------------

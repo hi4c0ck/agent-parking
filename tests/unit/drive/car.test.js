@@ -1,7 +1,24 @@
 // tests/unit/drive/car.test.js
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DRIVE_SPRITE_CONTACTS, computeRigidTransform, mapContact, computeRearFarPoint } from '../../../src/drive/car.js';
+import {
+  DRIVE_SPRITE_CONTACTS,
+  computeRigidTransform,
+  mapContact,
+  computeRearFarPoint,
+  computeUprightSpritePose,
+} from '../../../src/drive/car.js';
+
+test('upright sprite pose ignores screen-angle tilt and caps grade response', () => {
+  const steep = computeUprightSpritePose(0.5, 0.8);
+  assert.equal(steep.rot, 0);
+  assert.ok(Math.abs(steep.spriteScale - 0.5) < 1e-12);
+
+  const downhill = computeUprightSpritePose(0.5, -0.8);
+  assert.equal(downhill.rot, 0);
+  const flat = computeUprightSpritePose(0.5, 0);
+  assert.equal(flat.rot, 0);
+});
 
 test('DRIVE_SPRITE_CONTACTS has correct dimensions', () => {
   assert.equal(DRIVE_SPRITE_CONTACTS.width, 512);

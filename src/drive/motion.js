@@ -12,9 +12,9 @@ import { roadYAt, roadXAt, gradeAt } from './road.js';
 export const DRIVE_WHEELBASE = 2.6;
 export const DRIVE_REAR_TRACK_WIDTH = 1.45;
 export const DRIVE_ROAD_HALF_W = 4.1;
-export const DRIVE_LANE_MARGIN = 0.55;
+export const DRIVE_LANE_MARGIN = 0.70;
 export const DRIVE_LAT_MIN = 0.55;
-export const DRIVE_LAT_MAX = DRIVE_ROAD_HALF_W - DRIVE_LANE_MARGIN; // 3.55
+export const DRIVE_LAT_MAX = DRIVE_ROAD_HALF_W - DRIVE_LANE_MARGIN; // 3.40
 export const DRIVE_LAT_START = DRIVE_LAT_MAX;
 
 // Speed model (m/s)

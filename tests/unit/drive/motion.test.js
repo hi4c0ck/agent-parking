@@ -7,11 +7,20 @@ import {
   DRIVE_WHEELBASE,
   DRIVE_REAR_TRACK_WIDTH,
   DRIVE_LAT_MAX,
+  DRIVE_LAT_START,
+  DRIVE_ROAD_HALF_W,
   LOOKAHEAD_DISTANCES,
   roadHeadingAt,
   roadCurvatureAt,
   wrapAngle,
 } from '../../../src/drive/motion.js';
+
+test('motion: starts in the right lane with the rear wheel 0.7m inside the edge', () => {
+  const state = createDriveMotionState();
+  assert.equal(state.carLatOff, DRIVE_LAT_START);
+  assert.equal(state.latCurrent, DRIVE_LAT_START);
+  assert.ok(Math.abs(DRIVE_ROAD_HALF_W - state.carLatOff - 0.7) < 1e-12);
+});
 
 // ── A. Straight road, constant speed ───────────────────────────────
 

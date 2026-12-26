@@ -20,7 +20,7 @@ var gradeAt = (z) => Math.atan2(
 var DRIVE_WHEELBASE = 2.6;
 var DRIVE_REAR_TRACK_WIDTH = 1.45;
 var DRIVE_ROAD_HALF_W = 4.1;
-var DRIVE_LANE_MARGIN = 0.55;
+var DRIVE_LANE_MARGIN = 0.7;
 var DRIVE_LAT_MIN = 0.55;
 var DRIVE_LAT_MAX = DRIVE_ROAD_HALF_W - DRIVE_LANE_MARGIN;
 var DRIVE_LAT_START = DRIVE_LAT_MAX;
@@ -501,35 +501,48 @@ function solveFollowMode({
     if (!camera) return null;
     return evaluatePose(camera, anchor, front, rearFar, contacts, frame, near);
   };
-  let yaw = Number.isFinite(seed.yaw) ? seed.yaw : -0.12;
-  let pitch = Number.isFinite(seed.pitch) ? seed.pitch : 0.18;
+  const seedYaw = Number.isFinite(seed?.yaw) ? seed.yaw : -0.12;
+  const seedPitch = Number.isFinite(seed?.pitch) ? seed.pitch : 0.18;
+  let yaw = seedYaw;
+  let pitch = seedPitch;
   let best = null;
   const MAX_YAW = 0.65;
   const MAX_PITCH = 0.55;
   const EPS = 1e-4;
   const MAX_ITERATIONS = 12;
+  const MAX_GRADIENT_STEP_RAD = 0.08;
   for (let iteration = 0; iteration < MAX_ITERATIONS; iteration++) {
     const current = evaluate(yaw, pitch);
     if (!current) break;
-    if (!best || current.camera.camX !== void 0 && Math.hypot(
-      (current.camera.camX || 0) - (best.camera ? best.camera.camX : 0),
-      (current.camera.camY || 0) - (best.camera ? best.camera.camY : 0)
-    ) < 1e-6 || !best || current.visibleRlErrorRatio < (best.visibleRlErrorRatio || Infinity)) {
+    if (!best || current.visibleRlErrorRatio < best.visibleRlErrorRatio) {
       best = { yaw, pitch, ...current };
     }
     if (current.visibleRlErrorRatio < 1e-7) break;
-    const yawProbe = evaluate(yaw + EPS, pitch);
-    const pitchProbe = evaluate(yaw, pitch + EPS);
-    if (!yawProbe || !pitchProbe) break;
-    const j00 = wrapAngle(yawProbe.residual ? 0 : 0) / EPS;
-    const yawErr = yawProbe.visibleRlErrorRatio - current.visibleRlErrorRatio;
-    const pitchErr = pitchProbe.visibleRlErrorRatio - current.visibleRlErrorRatio;
+    const yawLo = Math.max(-MAX_YAW, yaw - EPS);
+    const yawHi = Math.min(MAX_YAW, yaw + EPS);
+    const pitchLo = Math.max(-MAX_PITCH, pitch - EPS);
+    const pitchHi = Math.min(MAX_PITCH, pitch + EPS);
+    const yawMinus = yawLo < yaw ? evaluate(yawLo, pitch) : null;
+    const yawPlus = yawHi > yaw ? evaluate(yawHi, pitch) : null;
+    const pitchMinus = pitchLo < pitch ? evaluate(yaw, pitchLo) : null;
+    const pitchPlus = pitchHi > pitch ? evaluate(yaw, pitchHi) : null;
+    const derivative = (minus, plus, lo, centerAngle, hi, centerError) => {
+      if (minus && plus) return (plus.visibleRlErrorRatio - minus.visibleRlErrorRatio) / (hi - lo);
+      if (plus) return (plus.visibleRlErrorRatio - centerError) / (hi - centerAngle);
+      if (minus) return (centerError - minus.visibleRlErrorRatio) / (centerAngle - lo);
+      return NaN;
+    };
+    const gradYaw = derivative(yawMinus, yawPlus, yawLo, yaw, yawHi, current.visibleRlErrorRatio);
+    const gradPitch = derivative(pitchMinus, pitchPlus, pitchLo, pitch, pitchHi, current.visibleRlErrorRatio);
+    const gradLength = Math.hypot(gradYaw, gradPitch);
+    if (!Number.isFinite(gradLength) || gradLength < 1e-8) break;
     let accepted = false;
-    for (const factor of [1, 0.5, 0.25, 0.125]) {
-      const nextYaw = clamp(yaw - yawErr * factor * 0.5, -MAX_YAW, MAX_YAW);
-      const nextPitch = clamp(pitch - pitchErr * factor * 0.5, -MAX_PITCH, MAX_PITCH);
+    for (const factor of [1, 0.5, 0.25, 0.125, 0.0625]) {
+      const step = MAX_GRADIENT_STEP_RAD * factor;
+      const nextYaw = clamp(yaw - gradYaw / gradLength * step, -MAX_YAW, MAX_YAW);
+      const nextPitch = clamp(pitch - gradPitch / gradLength * step, -MAX_PITCH, MAX_PITCH);
       const candidate = evaluate(nextYaw, nextPitch);
-      if (candidate && candidate.visibleRlErrorRatio <= current.visibleRlErrorRatio) {
+      if (candidate && candidate.visibleRlErrorRatio < current.visibleRlErrorRatio - 1e-9) {
         yaw = nextYaw;
         pitch = nextPitch;
         if (!best || candidate.visibleRlErrorRatio < best.visibleRlErrorRatio) {
@@ -575,6 +588,9 @@ function solveFollowMode({
     MAX_PITCH
   );
   const allowedError = Math.max(maxRlErrorRatio, best.visibleRlErrorRatio + 2e-3);
+  const seedEvaluation = evaluate(seedYaw, seedPitch);
+  const seedVisibleError = seedEvaluation && Number.isFinite(seedEvaluation.visibleRlErrorRatio) ? seedEvaluation.visibleRlErrorRatio : best.visibleRlErrorRatio;
+  const rateLimitEnvelope = Math.max(allowedError, seedVisibleError + 2e-3);
   let finalCandidate = best;
   let acceptedFraction = 0;
   let rejectedFraction = null;
@@ -610,9 +626,9 @@ function solveFollowMode({
   }
   const maxYawStep = CAMERA_MAX_YAW_RATE * dt;
   const maxPitchStep = CAMERA_MAX_PITCH_RATE * dt;
-  const clampOk = (cand) => cand != null && Number.isFinite(cand.rlErrorRatio) && cand.visibleRlErrorRatio <= allowedError;
-  const clampedYaw = limitAngularStep(seed.yaw, finalCandidate.yaw, maxYawStep);
-  const clampedPitch = limitAngularStep(seed.pitch, finalCandidate.pitch, maxPitchStep);
+  const clampOk = (cand) => cand != null && Number.isFinite(cand.rlErrorRatio) && cand.visibleRlErrorRatio <= rateLimitEnvelope;
+  const clampedYaw = limitAngularStep(seedYaw, finalCandidate.yaw, maxYawStep);
+  const clampedPitch = limitAngularStep(seedPitch, finalCandidate.pitch, maxPitchStep);
   const rateLimited = clampedYaw !== finalCandidate.yaw || clampedPitch !== finalCandidate.pitch;
   let finalCand;
   let rateLimitBlocked = false;
@@ -624,7 +640,7 @@ function solveFollowMode({
     if (clampOk(clampedCand)) {
       finalCand = clampedCand;
     } else {
-      const holdCand = evaluate(seed.yaw, seed.pitch);
+      const holdCand = evaluate(seedYaw, seedPitch);
       if (clampOk(holdCand)) {
         finalCand = holdCand;
         rateLimitBlocked = true;
@@ -634,8 +650,8 @@ function solveFollowMode({
       }
     }
   }
-  const appliedYawStep = finalCand.yaw - seed.yaw;
-  const appliedPitchStep = finalCand.pitch - seed.pitch;
+  const appliedYawStep = finalCand.yaw - seedYaw;
+  const appliedPitchStep = finalCand.pitch - seedPitch;
   return {
     ...finalCand.camera,
     yaw: finalCand.yaw,
@@ -645,11 +661,14 @@ function solveFollowMode({
     // envelope and not the visibility-discounted variant) — honest in both modes.
     fitOk: finalCand.rlErrorRatio <= maxRlErrorRatio,
     // Movement-envelope validity reported separately (matches CINEMATIC split).
-    withinMovementEnvelope: finalCand.rlErrorRatio <= allowedError,
+    // The final may be a rate-limited step when the seed pose is stale, so it is
+    // judged against the rate-limit envelope (seed error + tolerance), not the
+    // tight fit limit; the tight limit remains in fitOk/maxRlErrorRatio.
+    withinMovementEnvelope: finalCand.rlErrorRatio <= rateLimitEnvelope,
     rlErrorPx: finalCand.rlErrorPx,
     rlErrorRatio: finalCand.rlErrorRatio,
     visibleRlErrorRatio: finalCand.visibleRlErrorRatio,
-    allowedRlErrorRatio: allowedError,
+    allowedRlErrorRatio: rateLimitEnvelope,
     maxRlErrorRatio,
     acceptedFraction,
     requestedYaw,
@@ -962,6 +981,16 @@ function updateSuspension(state, verticalAccelMps2, dt) {
 }
 
 // src/drive/car.js
+var DRIVE_SPRITE_SCALE_FACTOR = 1;
+function computeUprightSpritePose(baseScale, _roadGradeAngle) {
+  const safeScale = Number.isFinite(baseScale) && baseScale > 0 ? baseScale : 1e-3;
+  return {
+    spriteScale: safeScale * DRIVE_SPRITE_SCALE_FACTOR,
+    // FOLLOW camera aligns the projected road contact triangle to the authored
+    // sprite orientation. Do not add a second grade rotation in the renderer.
+    rot: 0
+  };
+}
 function computeRigidTransform(srcR, srcF, _srcRL, gRearPx, gRear, gFrontPx, gFront, carW, sprWidth, sprHeight) {
   const srcDx = srcF.x - srcR.x;
   const srcDy = srcF.y - srcR.y;
@@ -3110,7 +3139,14 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
       spr.width,
       spr.height
     );
-    const { spriteScale, drawH, rot, px, py } = transform;
+    const pose = computeUprightSpritePose(transform.spriteScale, roadGradeAngle);
+    const spriteScale = pose.spriteScale;
+    const rot = pose.rot;
+    const drawW = spr.width * spriteScale;
+    const drawH = spr.height * spriteScale;
+    const validAxis = Number.isFinite(transform.dstLen) && transform.dstLen > 1;
+    const px = validAxis ? transform.px : cx - drawW / 2 + R.u * drawW;
+    const py = gRear;
     ctx.save();
     ctx.translate(px, py);
     ctx.rotate(rot);
