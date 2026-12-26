@@ -7,6 +7,7 @@ import {
   DRIVE_WHEELBASE,
   DRIVE_REAR_TRACK_WIDTH,
   DRIVE_LAT_MAX,
+  DRIVE_LAT_MIN,
   DRIVE_LAT_START,
   DRIVE_ROAD_HALF_W,
   LOOKAHEAD_DISTANCES,
@@ -15,11 +16,14 @@ import {
   wrapAngle,
 } from '../../../src/drive/motion.js';
 
-test('motion: starts in the right lane with the rear wheel 0.7m inside the edge', () => {
+test('motion: starts left of centre with a symmetric steering corridor', () => {
   const state = createDriveMotionState();
   assert.equal(state.carLatOff, DRIVE_LAT_START);
   assert.equal(state.latCurrent, DRIVE_LAT_START);
-  assert.ok(Math.abs(DRIVE_ROAD_HALF_W - state.carLatOff - 0.7) < 1e-12);
+  assert.ok(Math.abs(DRIVE_LAT_MIN + 1.8) < 1e-12);
+  assert.ok(Math.abs(DRIVE_LAT_MAX - 1.8) < 1e-12);
+  assert.ok(DRIVE_LAT_MIN < DRIVE_LAT_START && DRIVE_LAT_START < DRIVE_LAT_MAX);
+  assert.ok(Math.abs(DRIVE_LAT_MIN + DRIVE_LAT_MAX) < 1e-12);
 });
 
 // ── A. Straight road, constant speed ───────────────────────────────
@@ -298,8 +302,8 @@ test('motion: steering right → positive lateralVelocityMps', () => {
   for (let i = 0; i < 20; i++) {
     computeDriveMotion(state, { throttle: 1, brake: 0, steerLeft: false, steerRight: false }, 0.016);
   }
-  // Start at the right edge (DRIVE_LAT_MAX), so first move left to create room,
-  // then steer right — latCurrent should increase (positive lateral velocity).
+  // Step left once to create room, then steer right — lateral velocity must
+  // become positive even though the symmetric start is left of centre.
   computeDriveMotion(state, { throttle: 0, brake: 0, steerLeft: true, steerRight: false }, 0.016);
   const r = computeDriveMotion(state, { throttle: 0, brake: 0, steerLeft: false, steerRight: true }, 0.016);
   assert.ok(r.lateralVelocityMps > 0,
@@ -321,7 +325,7 @@ test('motion: after steering stops, lateralVelocityMps decays toward 0', () => {
   for (let i = 0; i < 20; i++) {
     computeDriveMotion(state, { throttle: 1, brake: 0, steerLeft: false, steerRight: false }, 0.016);
   }
-  // Start at the right edge; steer left to build up lateral velocity (negative).
+  // Start left of centre; steer left to build up negative lateral velocity.
   for (let i = 0; i < 5; i++) {
     computeDriveMotion(state, { throttle: 0, brake: 0, steerLeft: true, steerRight: false }, 0.016);
   }

@@ -2839,9 +2839,9 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
 
   // The actual horizon is the camera's vanishing line. Keep the distant
   // scene attached to the road projection; do not paint a second ground plane.
-  let sceneHorizonY = H * 0.31
-  let VP = { x: W * 0.69, y: sceneHorizonY }
-  let FOCAL = H * 1.5
+  let sceneHorizonY = H * 0.25
+  let VP = { x: W * 0.64, y: sceneHorizonY }
+  let FOCAL = H * (1.7 + 0.9 * wideT)
 
   // Keep the road functions available before calculating speed and grade.
   const roadYAt = (z) =>
@@ -2875,14 +2875,15 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   drawDrive.latTarget = motionState.latTarget
 
   const speedN = motion.speedN
-  const camZ = motion.camZ
   const carZ = motion.carZW
   const carGap = motion.carGap
+  // Match camera distance to the responsive focal length without distorting the car.
+  const cameraGap = clamp(carGap + 5.1 - 7.0 * wideT, 5.0, 10.0)
+  const camZ = carZ - cameraGap
   const roadGradeRad = motion.roadGradeRad
   const roadGradeN = motion.roadGradeN
   const carLatOff = motion.carLatOff
   const carXW = motion.carXW
-  // Fixed camera-to-car spacing; no acceleration-driven dolly in stable FOLLOW.
   const cameraWorldZ = camZ
 
   // Front-axle lateral offset prediction: while the car is drifting laterally
@@ -2905,9 +2906,9 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // Keep the projection reference stable. Current road tangent, elevation
   // and axle direction are represented by the world-space contact points;
   // moving VP with preview heading/grade would steer the camera a second time.
-  VP = { x: W * 0.69, y: H * 0.31 }
+  VP = { x: W * 0.64, y: H * 0.25 }
   sceneHorizonY = VP.y
-  FOCAL = H * 1.5
+  FOCAL = H * (1.7 + 0.9 * wideT)
 
   // --- Suspension from road profile (src/drive/suspension.js) ---
   const susp = updateSuspension(
@@ -2960,6 +2961,14 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     y: roadYAt(rearZ),
     z: rearZ,
   }
+  // Camera follows the road axis; R/F/RL remain the car's true wheel contacts.
+  // This lets the vehicle travel across the road instead of dragging the whole
+  // camera sideways with the rear wheel.
+  const cameraRoadAnchor = {
+    x: roadXAt(rearZ),
+    y: roadYAt(rearZ),
+    z: rearZ,
+  }
 
   const cameraFront = {
     x: frontX,
@@ -2976,8 +2985,8 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // R is the near-side rear wheel, not the vehicle centre. Keep the car
   // in the lower-left foreground; smooth gaze/zoom motion happens in VP and FOCAL.
   const anchorScreen = {
-    x: W * (0.46 - 0.03 * wideT),
-    y: H * (0.80 + 0.015 * wideT),
+    x: W * 0.52,
+    y: H * 0.80,
   }
 
   // FOLLOW is geometry-led. No preview yaw, synthetic pitch or dynamic zoom:
@@ -2989,6 +2998,8 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       vp: VP,
       cameraZ: cameraWorldZ,
       anchor: cameraRear,
+      cameraAnchor: cameraRoadAnchor,
+      snapToFit: drawDrive.cameraNeedsInitialFit === true,
       front: cameraFront,
       rearFar: cameraRearFar,
       anchorScreen: anchorScreen,
@@ -3015,6 +3026,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     })
 
     drawDrive.cameraYaw = cameraPose.yaw
+    drawDrive.cameraNeedsInitialFit = false
     drawDrive.cameraPitch = cameraPose.pitch
     drawDrive.cameraFitError = cameraPose.fitError
     drawDrive.cameraMode = cameraPose.mode
@@ -3790,18 +3802,27 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     baseY: carBaseY,
   }
 
-  // Bottom skirt: fills below the near-plane clip line
-  // as artifact lines at the very bottom when the lagged camera pitches).
+  // Single continuous near-field asphalt extension. The old five overlapping
+  // world quads created parallel dark seams at the bottom of the viewport.
   {
-    const zA = camZ + 0.6
-    const zB = camZ + 3.2
-    const atP = (zz, lat) => [roadXAt(zz) + lat, roadYAt(zz), zz]
-    const latE = clamp(8000 * Math.max(2.2, cameraDepthAt(roadXAt(camZ + 0.6), roadYAt(camZ + 0.6), camZ + 0.6)) / FOCAL - 20, 0, 170)
-    quadW([atP(zB, -roadHalfW - latE), atP(zB, -roadHalfW), atP(zA, -roadHalfW), atP(zA, -roadHalfW - latE)], pal.accent)
-    quadW([atP(zB, roadHalfW), atP(zB, roadHalfW + latE), atP(zA, roadHalfW + latE), atP(zA, roadHalfW)], pal.accent)
-    quadW([atP(zB, -roadHalfW), atP(zB, roadHalfW), atP(zA, roadHalfW), atP(zA, -roadHalfW)], pal.dark)
-    quadW([atP(zB, -roadHalfW), atP(zB, -roadHalfW + 0.18), atP(zA, -roadHalfW + 0.18), atP(zA, -roadHalfW)], pal.accent)
-    quadW([atP(zB, roadHalfW - 0.18), atP(zB, roadHalfW), atP(zA, roadHalfW), atP(zA, roadHalfW - 0.18)], pal.accent)
+    const nearRoadZ = camZ + 3.2
+    const nearRoadY = roadYAt(nearRoadZ)
+    const nearLeft = project(roadXAt(nearRoadZ) - roadHalfW, nearRoadY, nearRoadZ)
+    const nearRight = project(roadXAt(nearRoadZ) + roadHalfW, nearRoadY, nearRoadZ)
+    if (nearLeft && nearRight && nearLeft.cameraDepth > NEAR && nearRight.cameraDepth > NEAR) {
+      const left = nearLeft.x <= nearRight.x ? nearLeft : nearRight
+      const right = nearLeft.x <= nearRight.x ? nearRight : nearLeft
+      ctx.save()
+      ctx.fillStyle = pal.dark
+      ctx.beginPath()
+      ctx.moveTo(left.x, left.y)
+      ctx.lineTo(right.x, right.y)
+      ctx.lineTo(W, H)
+      ctx.lineTo(0, H)
+      ctx.closePath()
+      ctx.fill()
+      ctx.restore()
+    }
   }
 
   drawDriveCar(ctx, pal, variant, carCxAdj, carBaseY, carW,
@@ -4413,13 +4434,17 @@ function ParkingPane() {
               })
             } else if (b.id === 'drive') {
               clearDriveKeys()
-              drawDrive.latTarget = 3.55
-              drawDrive.latCurrent = 3.55
+              // Every Drive entry starts from the same world-space start point.
+              drawDrive.motionState = createDriveMotionState()
+              drawDrive.suspensionState = createSuspensionState()
+              drawDrive.latTarget = DRIVE_LAT_START
+              drawDrive.latCurrent = DRIVE_LAT_START
               drawDrive.lastTs = performance.now()
               drawDrive.speedPhase = 0
               drawDrive.speedN = 1.15
               drawDrive.cameraDolly = 0
               drawDrive.cameraErrorLimit = 0.035
+              drawDrive.cameraNeedsInitialFit = true
               drawDrive.cameraYaw = -0.12
               drawDrive.cameraPitch = 0.18
               if (drawDrive.shotState) resetShotDirector(drawDrive.shotState)

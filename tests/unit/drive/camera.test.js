@@ -222,7 +222,7 @@ test('FOLLOW camera recovers the square-canvas seed with smooth bounded steps', 
 
   let seed = args.seed;
   let pose = null;
-  for (let frame = 0; frame < 20; frame++) {
+  for (let frame = 0; frame < 40; frame++) {
     pose = solveDriveCameraPose({ ...args, seed });
     assert.ok(Math.abs(pose.appliedYawStep) <= pose.maxYawStep + 1e-8);
     assert.ok(Math.abs(pose.appliedPitchStep) <= pose.maxPitchStep + 1e-8);

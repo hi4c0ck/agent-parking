@@ -240,6 +240,8 @@ export function solveDriveCameraPose({
   vp,
   cameraZ,
   anchor,          // R: near-side rear wheel, world XYZ
+  cameraAnchor = anchor, // Optional stable road-relative camera pivot.
+  snapToFit = false,      // One-time fit on entry, before Drive is shown.
   front,           // F: near-side front wheel, world XYZ
   rearFar,         // RL: far-side rear wheel, world XYZ
   anchorScreen,    // screen coordinate where R should land
@@ -274,7 +276,7 @@ export function solveDriveCameraPose({
 
   if (mode === CAMERA_MODE_FOLLOW) {
     return solveFollowMode({
-      focal, vp, cameraZ, anchor, front, rearFar, anchorScreen, contacts,
+      focal, vp, cameraZ, anchor, cameraAnchor, snapToFit, front, rearFar, anchorScreen, contacts,
       seed, desiredYawOffset, desiredPitchOffset, maxRlErrorRatio, frame, near,
       dt,
     });
@@ -295,7 +297,7 @@ export function solveDriveCameraPose({
 // ── FOLLOW mode implementation ─────────────────────────────────────
 
 function solveFollowMode({
-  focal, vp, cameraZ, anchor, front, rearFar, anchorScreen, contacts,
+  focal, vp, cameraZ, anchor, cameraAnchor = anchor, snapToFit = false, front, rearFar, anchorScreen, contacts,
   seed, desiredYawOffset, desiredPitchOffset, maxRlErrorRatio, frame, near,
   dt,
 }) {
@@ -318,7 +320,7 @@ function solveFollowMode({
   const sourceLengthRatio = sourceRRLLength / sourceRFLength;
 
   const buildPose = (yaw, pitch) =>
-    buildPoseAnchored(yaw, pitch, cameraZ, anchor, anchorScreen, focal, vp, near);
+    buildPoseAnchored(yaw, pitch, cameraZ, cameraAnchor, anchorScreen, focal, vp, near);
 
   const evaluate = (yaw, pitch) => {
     const camera = buildPose(yaw, pitch);
@@ -327,11 +329,8 @@ function solveFollowMode({
   };
 
   // Phase 1: bounded finite-difference descent — fit the projected contact
-    // triangle before applying camera intent. The previous implementation
-    // measured an EPS-sized error delta but used it as a full gradient step
-    // without dividing by EPS, so FOLLOW barely corrected its seed pose.
-    // Optimises the visibility-discounted RL error (the same metric the
-    // movement envelope and the existing tests enforce), not the raw ratio.
+    // triangle before applying camera intent. Road-relative Drive uses the RAW
+    // R/F/RL triangle error; legacy R-anchored callers retain visibility weighting.
     const seedYaw = Number.isFinite(seed?.yaw) ? seed.yaw : -0.12;
     const seedPitch = Number.isFinite(seed?.pitch) ? seed.pitch : 0.18;
     let yaw = seedYaw;
@@ -342,17 +341,41 @@ function solveFollowMode({
     const EPS = 1e-4;
     const MAX_ITERATIONS = 12;
           const MAX_GRADIENT_STEP_RAD = 0.08;
+    const roadRelativeCamera = cameraAnchor !== anchor;
+    const cameraObjective = (candidate) => roadRelativeCamera
+      ? candidate.rlErrorRatio
+      : candidate.visibleRlErrorRatio;
+
+    // Recover from a stale/locally trapped seed with a bounded coarse fit scan.
+    // This is only used by Drive's road-relative camera, never legacy callers.
+    if (roadRelativeCamera && snapToFit) {
+      let scanBest = null;
+      for (let yi = 0; yi <= 12; yi++) {
+        const scanYaw = -MAX_YAW + yi * (2 * MAX_YAW / 12);
+        for (let pi = 0; pi <= 10; pi++) {
+          const scanPitch = -MAX_PITCH + pi * (2 * MAX_PITCH / 10);
+          const candidate = evaluate(scanYaw, scanPitch);
+          if (candidate && (!scanBest || candidate.rlErrorRatio < scanBest.rlErrorRatio)) {
+            scanBest = { yaw: scanYaw, pitch: scanPitch, ...candidate };
+          }
+        }
+      }
+      if (scanBest) {
+        yaw = scanBest.yaw;
+        pitch = scanBest.pitch;
+        best = scanBest;
+      }
+    }
 
     for (let iteration = 0; iteration < MAX_ITERATIONS; iteration++) {
       const current = evaluate(yaw, pitch);
       if (!current) break;
-      if (!best || current.visibleRlErrorRatio < best.visibleRlErrorRatio) {
+      if (!best || cameraObjective(current) < cameraObjective(best)) {
         best = { yaw, pitch, ...current };
       }
-      if (current.visibleRlErrorRatio < 1e-7) break;
+      if (cameraObjective(current) < 1e-7) break;
 
-      // Central finite differences. Divide by the actual angular interval;
-      // unlike the old one-sided delta, these are gradients in error/radian.
+      // Central finite differences in error/radian, with a bounded step.
       const yawLo = Math.max(-MAX_YAW, yaw - EPS);
       const yawHi = Math.min(MAX_YAW, yaw + EPS);
       const pitchLo = Math.max(-MAX_PITCH, pitch - EPS);
@@ -361,30 +384,27 @@ function solveFollowMode({
       const yawPlus = yawHi > yaw ? evaluate(yawHi, pitch) : null;
       const pitchMinus = pitchLo < pitch ? evaluate(yaw, pitchLo) : null;
       const pitchPlus = pitchHi > pitch ? evaluate(yaw, pitchHi) : null;
-
       const derivative = (minus, plus, lo, centerAngle, hi, centerError) => {
-        if (minus && plus) return (plus.visibleRlErrorRatio - minus.visibleRlErrorRatio) / (hi - lo);
-        if (plus) return (plus.visibleRlErrorRatio - centerError) / (hi - centerAngle);
-        if (minus) return (centerError - minus.visibleRlErrorRatio) / (centerAngle - lo);
+        if (minus && plus) return (cameraObjective(plus) - cameraObjective(minus)) / (hi - lo);
+        if (plus) return (cameraObjective(plus) - centerError) / (hi - centerAngle);
+        if (minus) return (centerError - cameraObjective(minus)) / (centerAngle - lo);
         return NaN;
       };
-      const gradYaw = derivative(yawMinus, yawPlus, yawLo, yaw, yawHi, current.visibleRlErrorRatio);
-      const gradPitch = derivative(pitchMinus, pitchPlus, pitchLo, pitch, pitchHi, current.visibleRlErrorRatio);
+      const gradYaw = derivative(yawMinus, yawPlus, yawLo, yaw, yawHi, cameraObjective(current));
+      const gradPitch = derivative(pitchMinus, pitchPlus, pitchLo, pitch, pitchHi, cameraObjective(current));
       const gradLength = Math.hypot(gradYaw, gradPitch);
       if (!Number.isFinite(gradLength) || gradLength < 1e-8) break;
 
-      // A bounded normalized-gradient step with backtracking avoids both the
-      // microscopic EPS-step bug and large camera jumps on a bend or crest.
       let accepted = false;
       for (const factor of [1, 0.5, 0.25, 0.125, 0.0625]) {
         const step = MAX_GRADIENT_STEP_RAD * factor;
         const nextYaw = clamp(yaw - (gradYaw / gradLength) * step, -MAX_YAW, MAX_YAW);
         const nextPitch = clamp(pitch - (gradPitch / gradLength) * step, -MAX_PITCH, MAX_PITCH);
         const candidate = evaluate(nextYaw, nextPitch);
-        if (candidate && candidate.visibleRlErrorRatio < current.visibleRlErrorRatio - 1e-9) {
+        if (candidate && cameraObjective(candidate) < cameraObjective(current) - 1e-9) {
           yaw = nextYaw;
           pitch = nextPitch;
-          if (!best || candidate.visibleRlErrorRatio < best.visibleRlErrorRatio) {
+          if (!best || cameraObjective(candidate) < cameraObjective(best)) {
             best = { yaw, pitch, ...candidate };
           }
           accepted = true;
@@ -430,10 +450,11 @@ function solveFollowMode({
   // that mismatch worse; otherwise corrective steps are rejected and the
   // solver jumps to the unrestricted best pose (rateLimitEmergency).
   const seedEvaluation = evaluate(seedYaw, seedPitch);
-  const seedVisibleError = seedEvaluation && Number.isFinite(seedEvaluation.visibleRlErrorRatio)
-    ? seedEvaluation.visibleRlErrorRatio
-    : best.visibleRlErrorRatio;
-  const rateLimitEnvelope = Math.max(allowedError, seedVisibleError + 0.002);
+  const seedMovementError = seedEvaluation &&
+    Number.isFinite(roadRelativeCamera ? seedEvaluation.rlErrorRatio : seedEvaluation.visibleRlErrorRatio)
+    ? (roadRelativeCamera ? seedEvaluation.rlErrorRatio : seedEvaluation.visibleRlErrorRatio)
+    : (roadRelativeCamera ? best.rlErrorRatio : best.visibleRlErrorRatio);
+  const rateLimitEnvelope = Math.max(allowedError, seedMovementError + (roadRelativeCamera ? 0.05 : 0.002));
 
   let finalCandidate = best;
   let acceptedFraction = 0;
@@ -471,70 +492,105 @@ function solveFollowMode({
     acceptedFraction = lo;
   }
 
-  // ── Angular velocity limit (authoritative, Phase 2.5) ──
-  // The rate cap must never be silently bypassed. Preference order:
-  //   1. rate-limited pose (seed -> finalCandidate within maxYaw/PitchStep)
-  //   2. hold the previous seed on the current geometry
-  //   3. nearest structurally-safe pose, flagged rateLimitEmergency
-  // If neither 1 nor 2 is valid we never return the unrestricted best silently.
+  // ── Stable camera tracking ──────────────────────────────────────
   const maxYawStep = CAMERA_MAX_YAW_RATE * dt;
   const maxPitchStep = CAMERA_MAX_PITCH_RATE * dt;
-
-  // evaluate(yaw,pitch) rebuilds the anchored pose from explicit angles, so
-  // project()/cameraDepthAt()/camX/camY always match the returned yaw/pitch.
-  // evaluatePose returns null on near-plane/degenerate; non-null is structurally
-  // safe. rlErrorRatio finite + visible within the envelope = acceptable.
-  const clampOk = (cand) =>
-    cand != null &&
-    Number.isFinite(cand.rlErrorRatio) &&
-    cand.visibleRlErrorRatio <= rateLimitEnvelope;
-
-  const clampedYaw = limitAngularStep(seedYaw, finalCandidate.yaw, maxYawStep);
-  const clampedPitch = limitAngularStep(seedPitch, finalCandidate.pitch, maxPitchStep);
-  const rateLimited = clampedYaw !== finalCandidate.yaw || clampedPitch !== finalCandidate.pitch;
-
-  let finalCand;
+  let finalCand = finalCandidate;
   let rateLimitBlocked = false;
   let rateLimitEmergency = false;
 
-  if (!rateLimited) {
-    // The walk accepted a pose within the per-frame step; valid by construction.
-    finalCand = finalCandidate;
-  } else {
-    const clampedCand = evaluate(clampedYaw, clampedPitch);
-    if (clampOk(clampedCand)) {
-      finalCand = clampedCand; // rate-limited pose valid -> authoritative
-    } else {
-      const holdCand = evaluate(seedYaw, seedPitch); // hold previous seed on current geometry
-      if (clampOk(holdCand)) {
-        finalCand = holdCand;
-        rateLimitBlocked = true; // rate cap respected; move deferred
+  if (snapToFit) {
+    // The first Drive frame is not visible yet; initialise to the solved fit.
+  } else if (roadRelativeCamera) {
+    // A damped follower with a structural safety gate. RL fit may improve over
+    // several frames; treating every temporary mismatch as a veto caused bounce.
+    const trackingAlpha = dt > 0 ? 1 - Math.exp(-dt / 0.12) : 0;
+    const dampedYawTarget = wrapAngle(
+      seedYaw + wrapAngle(finalCandidate.yaw - seedYaw) * trackingAlpha
+    );
+    const dampedPitchTarget =
+      seedPitch + (finalCandidate.pitch - seedPitch) * trackingAlpha;
+    const clampedYaw = limitAngularStep(seedYaw, dampedYawTarget, maxYawStep);
+    const clampedPitch = limitAngularStep(seedPitch, dampedPitchTarget, maxPitchStep);
+    const clampOk = (cand) => cand != null &&
+      Number.isFinite(cand.rlErrorRatio) &&
+      cand.pR.cameraDepth > near && cand.pF.cameraDepth > near && cand.pRL.cameraDepth > near &&
+      (!frame || (cand.pR.x >= -50 && cand.pR.x <= frame.width + 50 &&
+        cand.pR.y >= -50 && cand.pR.y <= frame.height + 50));
+
+    if (clampedYaw !== finalCandidate.yaw || clampedPitch !== finalCandidate.pitch) {
+      const clampedCand = evaluate(clampedYaw, clampedPitch);
+      if (clampOk(clampedCand)) {
+        finalCand = clampedCand;
       } else {
-              finalCand = finalCandidate; // nearest structurally-safe pose
-              rateLimitEmergency = true; // cap unavoidable -> explicit, not silent
+        const holdCand = evaluate(seedYaw, seedPitch);
+        if (!clampOk(holdCand)) {
+          finalCand = finalCandidate;
+          rateLimitEmergency = true;
+        } else {
+          let lo = 0;
+          let hi = 1;
+          finalCand = holdCand;
+          for (let i = 0; i < 10; i++) {
+            const t = (lo + hi) * 0.5;
+            const yaw = wrapAngle(seedYaw + wrapAngle(clampedYaw - seedYaw) * t);
+            const pitch = seedPitch + (clampedPitch - seedPitch) * t;
+            const probe = evaluate(yaw, pitch);
+            if (clampOk(probe)) {
+              lo = t;
+              finalCand = probe;
+            } else {
+              hi = t;
             }
           }
+          rateLimitBlocked = lo < 1e-4;
         }
-        const appliedYawStep = finalCand.yaw - seedYaw;
-        const appliedPitchStep = finalCand.pitch - seedPitch;
+      }
+    }
+  } else {
+    // Preserve the established FOLLOW contract for callers anchored at R.
+    const clampOk = (cand) =>
+      cand != null &&
+      Number.isFinite(cand.rlErrorRatio) &&
+      cand.visibleRlErrorRatio <= rateLimitEnvelope;
+    const clampedYaw = limitAngularStep(seedYaw, finalCandidate.yaw, maxYawStep);
+    const clampedPitch = limitAngularStep(seedPitch, finalCandidate.pitch, maxPitchStep);
+    const rateLimited = clampedYaw !== finalCandidate.yaw || clampedPitch !== finalCandidate.pitch;
+
+    if (rateLimited) {
+      const clampedCand = evaluate(clampedYaw, clampedPitch);
+      if (clampOk(clampedCand)) {
+        finalCand = clampedCand;
+      } else {
+        const holdCand = evaluate(seedYaw, seedPitch);
+        if (clampOk(holdCand)) {
+          finalCand = holdCand;
+          rateLimitBlocked = true;
+        } else {
+          finalCand = finalCandidate;
+          rateLimitEmergency = true;
+        }
+      }
+    }
+  }
+
+  const appliedYawStep = finalCand.yaw - seedYaw;
+  const appliedPitchStep = finalCand.pitch - seedPitch;
 
   return {
     ...finalCand.camera,
+    initialFitApplied: snapToFit,
     yaw: finalCand.yaw,
     pitch: finalCand.pitch,
     fitError: finalCand.visibleRlErrorRatio,
-    // fitOk is RAW geometric quality vs the configured limit (not the movement
-    // envelope and not the visibility-discounted variant) — honest in both modes.
+    // fitOk is RAW geometric quality vs the configured limit.
     fitOk: finalCand.rlErrorRatio <= maxRlErrorRatio,
-    // Movement-envelope validity reported separately (matches CINEMATIC split).
-        // The final may be a rate-limited step when the seed pose is stale, so it is
-        // judged against the rate-limit envelope (seed error + tolerance), not the
-        // tight fit limit; the tight limit remains in fitOk/maxRlErrorRatio.
-        withinMovementEnvelope: finalCand.rlErrorRatio <= rateLimitEnvelope,
-        rlErrorPx: finalCand.rlErrorPx,
-        rlErrorRatio: finalCand.rlErrorRatio,
-        visibleRlErrorRatio: finalCand.visibleRlErrorRatio,
-        allowedRlErrorRatio: rateLimitEnvelope,
+    // Rate-limited recovery is reported independently from strict geometric fit.
+    withinMovementEnvelope: finalCand.rlErrorRatio <= rateLimitEnvelope,
+    rlErrorPx: finalCand.rlErrorPx,
+    rlErrorRatio: finalCand.rlErrorRatio,
+    visibleRlErrorRatio: finalCand.visibleRlErrorRatio,
+    allowedRlErrorRatio: rateLimitEnvelope,
     maxRlErrorRatio,
     acceptedFraction,
     requestedYaw, requestedPitch,
@@ -542,7 +598,6 @@ function solveFollowMode({
     screenCarHeading: finalCand.screenCarHeading,
     rlVisible: finalCand.rlVisibility > 0.5,
     rlOccluded: finalCand.rlVisibility <= 0.5 && finalCand.visibleRlErrorRatio > allowedError,
-    // Angular rate-limit diagnostics (TASK 1).
     rateLimitBlocked,
     rateLimitEmergency,
     appliedYawStep,
