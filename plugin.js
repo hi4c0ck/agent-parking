@@ -2976,7 +2976,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // The actual horizon is the camera's vanishing line. Keep the distant
   // scene attached to the road projection; do not paint a second ground plane.
   let sceneHorizonY = H * 0.25
-  let VP = { x: W * 0.64, y: sceneHorizonY }
+  let VP = { x: W * 0.50, y: sceneHorizonY }
   let FOCAL = H * (1.7 + 0.9 * wideT)
 
   // Keep the road functions available before calculating speed and grade.
@@ -3013,9 +3013,9 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const speedN = motion.speedN
   const carZ = motion.carZW
   const carGap = motion.carGap
-  // Match camera distance to the responsive focal length without distorting the car.
+  // Aspect ratio sets the base chase distance; acceleration adds the live dolly.
   const cameraGap = clamp(carGap + 5.1 - 7.0 * wideT, 5.0, 10.0)
-  const camZ = carZ - cameraGap
+  const camZ = carZ - cameraGap - motion.cameraDolly
   const roadGradeRad = motion.roadGradeRad
   const roadGradeN = motion.roadGradeN
   const carLatOff = motion.carLatOff
@@ -3042,7 +3042,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // Keep the projection reference stable. Current road tangent, elevation
   // and axle direction are represented by the world-space contact points;
   // moving VP with preview heading/grade would steer the camera a second time.
-  VP = { x: W * 0.64, y: H * 0.25 }
+  VP = { x: W * 0.50, y: H * 0.25 }
   sceneHorizonY = VP.y
   FOCAL = H * (1.7 + 0.9 * wideT)
 
@@ -3054,10 +3054,8 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   )
   const heavePx = susp.heavePx
   const pitchPx = susp.suspensionPitchPx
-  // --- road geometry: the road ENTERS FROM THE LEFT BORDER (wide there,
-  // under the car), crosses the centre at half width, and tapers to the
-  // vanishing point (3/4 W, 1/3 H). Drawn as vertical stepped columns,
-  // CONTINUOUS at every phase — hills never cross it.
+  // Road polygons are projected from world-space centreline, elevation and
+  // lane edges; no screen-space replacement for the road is drawn.
     // --- proper pseudo-3D road geometry (like a racing game): analytic
   // centreline + elevation in world metres, pinhole projection with
   // principal point at the vanishing point. Segments are painted
@@ -3101,7 +3099,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // This lets the vehicle travel across the road instead of dragging the whole
   // camera sideways with the rear wheel.
   const cameraRoadAnchor = {
-    x: roadXAt(rearZ),
+    x: roadXAt(rearZ) + DRIVE_LAT_START,
     y: roadYAt(rearZ),
     z: rearZ,
   }
@@ -3121,7 +3119,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   // R is the near-side rear wheel, not the vehicle centre. Keep the car
   // in the lower-left foreground; smooth gaze/zoom motion happens in VP and FOCAL.
   const anchorScreen = {
-    x: W * 0.52,
+    x: W * 0.595,
     y: H * 0.80,
   }
 
@@ -3830,10 +3828,11 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const isNarrow = W < 600
     const carW = clamp(
       2.1 * carScale,
-      W * 0.28,
+      W / 3,
       W * 0.46
     )
-    const narrowFactor = clamp(1.0 - (Math.abs(carLatOff) / 4.1) * 0.35, 0.65, 1.0)
+    // Lateral position changes screen position, not the physical width of the car.
+    const narrowFactor = 1.0
     const carCx = carGroundP ? carGroundP.x : W * (isNarrow ? 0.45 : 0.3)
     const roadPitchDeg = Math.atan((roadYAt(carZ + 3.2) - roadYAt(carZ - 3.2)) / 6.4) * (180 / Math.PI)
     const carBaseY = clamp(carGroundP ? carGroundP.y : H * 0.8, H * 0.55, H * 1.05) - heavePx * 0.12
@@ -3938,27 +3937,37 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     baseY: carBaseY,
   }
 
-  // Single continuous near-field asphalt extension. The old five overlapping
-  // world quads created parallel dark seams at the bottom of the viewport.
+  // Continue the road and shoulders in world space through the near field.
+  // No screen-space trapezoid: foreground remains attached to road X/Y/Z.
   {
-    const nearRoadZ = camZ + 3.2
-    const nearRoadY = roadYAt(nearRoadZ)
-    const nearLeft = project(roadXAt(nearRoadZ) - roadHalfW, nearRoadY, nearRoadZ)
-    const nearRight = project(roadXAt(nearRoadZ) + roadHalfW, nearRoadY, nearRoadZ)
-    if (nearLeft && nearRight && nearLeft.cameraDepth > NEAR && nearRight.cameraDepth > NEAR) {
-      const left = nearLeft.x <= nearRight.x ? nearLeft : nearRight
-      const right = nearLeft.x <= nearRight.x ? nearRight : nearLeft
-      ctx.save()
-      ctx.fillStyle = pal.dark
-      ctx.beginPath()
-      ctx.moveTo(left.x, left.y)
-      ctx.lineTo(right.x, right.y)
-      ctx.lineTo(W, H)
-      ctx.lineTo(0, H)
-      ctx.closePath()
-      ctx.fill()
-      ctx.restore()
-    }
+    const zA = camZ + 0.6
+    const zB = camZ + 3.2
+    const atP = (zz, lat) => [roadXAt(zz) + lat, roadYAt(zz), zz]
+    const nearSampleDepth = Math.max(cameraDepthAt(roadXAt(zA), roadYAt(zA), zA), 2.2)
+    const latExt = clamp(8000 * nearSampleDepth / FOCAL - 20, 0, 170)
+    const seam = 0.02
+
+    // Shoulders first, asphalt overlapping their inner edges to prevent AA gaps.
+    quadW([
+      atP(zB, -roadHalfW - latExt), atP(zB, -roadHalfW + seam),
+      atP(zA, -roadHalfW + seam), atP(zA, -roadHalfW - latExt),
+    ], pal.accent)
+    quadW([
+      atP(zB, roadHalfW - seam), atP(zB, roadHalfW + latExt),
+      atP(zA, roadHalfW + latExt), atP(zA, roadHalfW - seam),
+    ], pal.accent)
+    quadW([
+      atP(zB, -roadHalfW - seam), atP(zB, roadHalfW + seam),
+      atP(zA, roadHalfW + seam), atP(zA, -roadHalfW - seam),
+    ], pal.dark)
+    quadW([
+      atP(zB, -roadHalfW), atP(zB, -roadHalfW + 0.18),
+      atP(zA, -roadHalfW + 0.18), atP(zA, -roadHalfW),
+    ], pal.accent)
+    quadW([
+      atP(zB, roadHalfW - 0.18), atP(zB, roadHalfW),
+      atP(zA, roadHalfW), atP(zA, roadHalfW - 0.18),
+    ], pal.accent)
   }
 
   drawDriveCar(ctx, pal, variant, carCxAdj, carBaseY, carW,
@@ -3994,9 +4003,6 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       if (fract(Math.sin(ex * 12.9898 + ey * 78.233) * 43758.5453) > 0.982) pxRect(ctx, ex, ey, 3, 2, pal.dark, 0.35)
     }
   }
-
-  // --- stepped vignette at the very bottom (tone only for grounding)
-  for (let i = 0; i < 3; i++) pxRect(ctx, 0, H - 3 - i * 4, W, 3, pal.dark, 0.12 + i * 0.1)
 
   // --- the ONLY chrome left in drive mode: small down-arrow, top-right
   const er = driveExitRect(W)

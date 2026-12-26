@@ -20,10 +20,10 @@ var gradeAt = (z) => Math.atan2(
 var DRIVE_WHEELBASE = 2.6;
 var DRIVE_REAR_TRACK_WIDTH = 1.45;
 var DRIVE_ROAD_HALF_W = 4.1;
-var DRIVE_LANE_MARGIN = 2.3;
-var DRIVE_LAT_MIN = -(DRIVE_ROAD_HALF_W - DRIVE_LANE_MARGIN);
+var DRIVE_LANE_MARGIN = 0.7;
+var DRIVE_LAT_MIN = DRIVE_REAR_TRACK_WIDTH + 0.55;
 var DRIVE_LAT_MAX = DRIVE_ROAD_HALF_W - DRIVE_LANE_MARGIN;
-var DRIVE_LAT_START = -1.2;
+var DRIVE_LAT_START = 2.4;
 var DRIVE_CRUISE_SPEED_MPS = 9;
 var DRIVE_MAX_LATERAL_ACCEL = 2.5;
 var DRIVE_SPEED_RESPONSE_ACCEL = 1.65;
@@ -674,8 +674,38 @@ function solveFollowMode({
       } else {
         const holdCand = evaluate(seedYaw, seedPitch);
         if (!clampOk(holdCand)) {
-          finalCand = finalCandidate;
-          rateLimitEmergency = true;
+          let recoveryCand = null;
+          for (let i = 1; i <= 12; i++) {
+            const t = i / 12;
+            const yaw2 = wrapAngle(seedYaw + wrapAngle(clampedYaw - seedYaw) * t);
+            const pitch2 = seedPitch + (clampedPitch - seedPitch) * t;
+            const probe = evaluate(yaw2, pitch2);
+            if (clampOk(probe)) {
+              recoveryCand = probe;
+              break;
+            }
+          }
+          if (recoveryCand) {
+            finalCand = recoveryCand;
+          } else {
+            const holdCamera = buildPose(seedYaw, seedPitch);
+            if (holdCamera) {
+              finalCand = {
+                camera: holdCamera,
+                yaw: seedYaw,
+                pitch: seedPitch,
+                rlErrorPx: Infinity,
+                rlErrorRatio: Infinity,
+                visibleRlErrorRatio: Infinity,
+                screenCarHeading: 0,
+                rlVisibility: 0
+              };
+              rateLimitBlocked = true;
+            } else {
+              finalCand = finalCandidate;
+              rateLimitEmergency = true;
+            }
+          }
         } else {
           let lo = 0;
           let hi = 1;
@@ -3668,7 +3698,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const aspect = clamp2(W / Math.max(1, H), 1, 3);
   const wideT = clamp2((aspect - 1) / 2, 0, 1);
   let sceneHorizonY = H * 0.25;
-  let VP = { x: W * 0.64, y: sceneHorizonY };
+  let VP = { x: W * 0.5, y: sceneHorizonY };
   let FOCAL = H * (1.7 + 0.9 * wideT);
   const roadYAt2 = (z) => 2.1 * Math.sin(z * 0.021) + 1.05 * Math.sin(z * 0.047 + 1.7) + 0.45 * Math.sin(z * 0.11 + 0.6);
   const roadXAt2 = (z) => 5 * Math.sin(z * 85e-4 + 0.4) + 2.2 * Math.sin(z * 0.021 + 2.1);
@@ -3690,7 +3720,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const carZ = motion.carZW;
   const carGap = motion.carGap;
   const cameraGap = clamp2(carGap + 5.1 - 7 * wideT, 5, 10);
-  const camZ = carZ - cameraGap;
+  const camZ = carZ - cameraGap - motion.cameraDolly;
   const roadGradeRad = motion.roadGradeRad;
   const roadGradeN = motion.roadGradeN;
   const carLatOff = motion.carLatOff;
@@ -3702,7 +3732,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     DRIVE_LAT_MIN,
     DRIVE_LAT_MAX
   );
-  VP = { x: W * 0.64, y: H * 0.25 };
+  VP = { x: W * 0.5, y: H * 0.25 };
   sceneHorizonY = VP.y;
   FOCAL = H * (1.7 + 0.9 * wideT);
   const susp = updateSuspension(
@@ -3734,7 +3764,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     z: rearZ
   };
   const cameraRoadAnchor = {
-    x: roadXAt2(rearZ),
+    x: roadXAt2(rearZ) + DRIVE_LAT_START,
     y: roadYAt2(rearZ),
     z: rearZ
   };
@@ -3749,7 +3779,7 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     z: rearFarZ
   };
   const anchorScreen = {
-    x: W * 0.52,
+    x: W * 0.595,
     y: H * 0.8
   };
   const shotIntent = updateShotDirector(shotState, motion);
@@ -4349,10 +4379,10 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const isNarrow = W < 600;
     const carW2 = clamp2(
       2.1 * carScale,
-      W * 0.28,
+      W / 3,
       W * 0.46
     );
-    const narrowFactor2 = clamp2(1 - Math.abs(carLatOff) / 4.1 * 0.35, 0.65, 1);
+    const narrowFactor2 = 1;
     const carCx2 = carGroundP ? carGroundP.x : W * (isNarrow ? 0.45 : 0.3);
     const roadPitchDeg2 = Math.atan((roadYAt2(carZ + 3.2) - roadYAt2(carZ - 3.2)) / 6.4) * (180 / Math.PI);
     const carBaseY2 = clamp2(carGroundP ? carGroundP.y : H * 0.8, H * 0.55, H * 1.05) - heavePx * 0.12;
@@ -4458,24 +4488,42 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     baseY: carBaseY
   };
   {
-    const nearRoadZ = camZ + 3.2;
-    const nearRoadY = roadYAt2(nearRoadZ);
-    const nearLeft = project(roadXAt2(nearRoadZ) - roadHalfW, nearRoadY, nearRoadZ);
-    const nearRight = project(roadXAt2(nearRoadZ) + roadHalfW, nearRoadY, nearRoadZ);
-    if (nearLeft && nearRight && nearLeft.cameraDepth > NEAR && nearRight.cameraDepth > NEAR) {
-      const left = nearLeft.x <= nearRight.x ? nearLeft : nearRight;
-      const right = nearLeft.x <= nearRight.x ? nearRight : nearLeft;
-      ctx.save();
-      ctx.fillStyle = pal.dark;
-      ctx.beginPath();
-      ctx.moveTo(left.x, left.y);
-      ctx.lineTo(right.x, right.y);
-      ctx.lineTo(W, H);
-      ctx.lineTo(0, H);
-      ctx.closePath();
-      ctx.fill();
-      ctx.restore();
-    }
+    const zA = camZ + 0.6;
+    const zB = camZ + 3.2;
+    const atP = (zz, lat) => [roadXAt2(zz) + lat, roadYAt2(zz), zz];
+    const nearSampleDepth = Math.max(cameraDepthAt(roadXAt2(zA), roadYAt2(zA), zA), 2.2);
+    const latExt = clamp2(8e3 * nearSampleDepth / FOCAL - 20, 0, 170);
+    const seam = 0.02;
+    quadW([
+      atP(zB, -roadHalfW - latExt),
+      atP(zB, -roadHalfW + seam),
+      atP(zA, -roadHalfW + seam),
+      atP(zA, -roadHalfW - latExt)
+    ], pal.accent);
+    quadW([
+      atP(zB, roadHalfW - seam),
+      atP(zB, roadHalfW + latExt),
+      atP(zA, roadHalfW + latExt),
+      atP(zA, roadHalfW - seam)
+    ], pal.accent);
+    quadW([
+      atP(zB, -roadHalfW - seam),
+      atP(zB, roadHalfW + seam),
+      atP(zA, roadHalfW + seam),
+      atP(zA, -roadHalfW - seam)
+    ], pal.dark);
+    quadW([
+      atP(zB, -roadHalfW),
+      atP(zB, -roadHalfW + 0.18),
+      atP(zA, -roadHalfW + 0.18),
+      atP(zA, -roadHalfW)
+    ], pal.accent);
+    quadW([
+      atP(zB, roadHalfW - 0.18),
+      atP(zB, roadHalfW),
+      atP(zA, roadHalfW),
+      atP(zA, roadHalfW - 0.18)
+    ], pal.accent);
   }
   drawDriveCar(
     ctx,
@@ -4524,7 +4572,6 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       if (fract(Math.sin(ex * 12.9898 + ey * 78.233) * 43758.5453) > 0.982) pxRect(ctx, ex, ey, 3, 2, pal.dark, 0.35);
     }
   }
-  for (let i = 0; i < 3; i++) pxRect(ctx, 0, H - 3 - i * 4, W, 3, pal.dark, 0.12 + i * 0.1);
   const er = driveExitRect(W);
   const hov = !!o.hoverExit;
   pxRect(ctx, er.x, er.y, er.w, er.h, pal.ink, 0.65);

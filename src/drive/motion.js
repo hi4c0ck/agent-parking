@@ -12,11 +12,12 @@ import { roadYAt, roadXAt, gradeAt } from './road.js';
 export const DRIVE_WHEELBASE = 2.6;
 export const DRIVE_REAR_TRACK_WIDTH = 1.45;
 export const DRIVE_ROAD_HALF_W = 4.1;
-export const DRIVE_LANE_MARGIN = 2.3;
-export const DRIVE_LAT_MIN = -(DRIVE_ROAD_HALF_W - DRIVE_LANE_MARGIN); // -1.8
-export const DRIVE_LAT_MAX = DRIVE_ROAD_HALF_W - DRIVE_LANE_MARGIN; // +1.8
-// Begin left of centre, with room to steer in either direction.
-export const DRIVE_LAT_START = -1.2;
+export const DRIVE_LANE_MARGIN = 0.70;
+// R is the near-side rear contact. Keep RL = R - trackWidth at least 0.55m
+// to the right of the road centre line, even at the left steering limit.
+export const DRIVE_LAT_MIN = DRIVE_REAR_TRACK_WIDTH + 0.55; // +2.00
+export const DRIVE_LAT_MAX = DRIVE_ROAD_HALF_W - DRIVE_LANE_MARGIN; // +3.40
+export const DRIVE_LAT_START = 2.4;
 
 // Speed model (m/s)
 export const DRIVE_CRUISE_SPEED_MPS = 9.0;          // baseline forward speed

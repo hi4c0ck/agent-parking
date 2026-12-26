@@ -30,10 +30,11 @@ function advanceMotionTo(targetZ) {
 }
 
 test('Drive composition: stable camera, left-to-right travel, broad road and full-size car', () => {
-  assert.ok(DRIVE_LAT_MIN < DRIVE_LAT_START && DRIVE_LAT_START < 0);
-  assert.ok(DRIVE_LAT_MAX > 0);
-  assert.ok(Math.abs(DRIVE_LAT_MIN + DRIVE_LAT_MAX) < 1e-12);
-  assert.ok(Math.abs(DRIVE_ROAD_HALF_W - Math.abs(DRIVE_LAT_MAX) - 2.3) < 1e-12);
+  assert.ok(DRIVE_LAT_MIN > 0);
+  assert.ok(DRIVE_LAT_MIN <= DRIVE_LAT_START && DRIVE_LAT_START < DRIVE_LAT_MAX);
+  assert.ok(Math.abs(DRIVE_LAT_MIN - (DRIVE_REAR_TRACK_WIDTH + 0.55)) < 1e-12);
+  assert.ok(Math.abs(DRIVE_LAT_START - 2.4) < 1e-12);
+  assert.ok(Math.abs(DRIVE_ROAD_HALF_W - DRIVE_LAT_MAX - 0.7) < 1e-12);
 
   const dt = 1 / 60;
   const viewports = [

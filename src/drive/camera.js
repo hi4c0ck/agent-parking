@@ -525,8 +525,40 @@ function solveFollowMode({
       } else {
         const holdCand = evaluate(seedYaw, seedPitch);
         if (!clampOk(holdCand)) {
-          finalCand = finalCandidate;
-          rateLimitEmergency = true;
+          // Never teleport to the unrestricted optimum when the seed is stale.
+          // Search only the already rate-limited arc for the first safe pose.
+          let recoveryCand = null;
+          for (let i = 1; i <= 12; i++) {
+            const t = i / 12;
+            const yaw = wrapAngle(seedYaw + wrapAngle(clampedYaw - seedYaw) * t);
+            const pitch = seedPitch + (clampedPitch - seedPitch) * t;
+            const probe = evaluate(yaw, pitch);
+            if (clampOk(probe)) {
+              recoveryCand = probe;
+              break;
+            }
+          }
+          if (recoveryCand) {
+            finalCand = recoveryCand;
+          } else {
+            const holdCamera = buildPose(seedYaw, seedPitch);
+            if (holdCamera) {
+              finalCand = {
+                camera: holdCamera,
+                yaw: seedYaw,
+                pitch: seedPitch,
+                rlErrorPx: Infinity,
+                rlErrorRatio: Infinity,
+                visibleRlErrorRatio: Infinity,
+                screenCarHeading: 0,
+                rlVisibility: 0,
+              };
+              rateLimitBlocked = true;
+            } else {
+              finalCand = finalCandidate;
+              rateLimitEmergency = true;
+            }
+          }
         } else {
           let lo = 0;
           let hi = 1;

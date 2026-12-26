@@ -16,14 +16,14 @@ import {
   wrapAngle,
 } from '../../../src/drive/motion.js';
 
-test('motion: starts left of centre with a symmetric steering corridor', () => {
+test('motion: starts in the right lane with the rear axle clear of the centre line', () => {
   const state = createDriveMotionState();
   assert.equal(state.carLatOff, DRIVE_LAT_START);
   assert.equal(state.latCurrent, DRIVE_LAT_START);
-  assert.ok(Math.abs(DRIVE_LAT_MIN + 1.8) < 1e-12);
-  assert.ok(Math.abs(DRIVE_LAT_MAX - 1.8) < 1e-12);
-  assert.ok(DRIVE_LAT_MIN < DRIVE_LAT_START && DRIVE_LAT_START < DRIVE_LAT_MAX);
-  assert.ok(Math.abs(DRIVE_LAT_MIN + DRIVE_LAT_MAX) < 1e-12);
+  assert.ok(Math.abs(DRIVE_LAT_MIN - (DRIVE_REAR_TRACK_WIDTH + 0.55)) < 1e-12);
+  assert.ok(Math.abs(DRIVE_LAT_START - 2.4) < 1e-12);
+  assert.ok(DRIVE_LAT_MIN <= DRIVE_LAT_START && DRIVE_LAT_START <= DRIVE_LAT_MAX);
+  assert.ok(Math.abs(DRIVE_LAT_MAX - (DRIVE_ROAD_HALF_W - 0.7)) < 1e-12);
 });
 
 // ── A. Straight road, constant speed ───────────────────────────────
