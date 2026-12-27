@@ -1513,6 +1513,14 @@ const avatarCache = new Map()
 // the classic avatar.png when the /status payload lists the profile in
 // appAvatars — the key gets an '@app' suffix so both variants can be
 // cached at once and RLD/re-resolve can switch between them.
+//
+// On-disk Hermes home holding profile avatars (profiles/<id>/assets/ and the
+// classic assets/avatar.png). The Electron host knows the real home; a plain
+// browser tab / a remote backend has none, so this known install default is
+// used and the orb fallback below already degrades when the file is absent.
+// The proper cross-platform value is the host bridge's hermes_home.
+const _AVATAR_HOME = 'C:/Users/user/AppData/Local/hermes'
+
 function avatarImage(id, appAv) {
   const nowMs = Date.now()
   const useApp = !!(appAv && id !== 'default' && (appAv.kind === 'custom' || appAv.kind === 'sheet'))
@@ -1530,12 +1538,12 @@ function avatarImage(id, appAv) {
   }
   try {
     const base = useApp
-      ? 'file:///C:/Users/user/AppData/Local/hermes/profiles/' +
+      ? 'file:///' + _AVATAR_HOME + '/profiles/' +
         encodeURIComponent(id) +
         '/assets/app-avatar.png'
       : id === 'default'
-        ? 'file:///C:/Users/user/AppData/Local/hermes/assets/avatar.png'
-        : 'file:///C:/Users/user/AppData/Local/hermes/profiles/' +
+        ? 'file:///' + _AVATAR_HOME + '/assets/avatar.png'
+        : 'file:///' + _AVATAR_HOME + '/profiles/' +
           encodeURIComponent(id) +
           '/assets/avatar.png'
     const img = new Image()

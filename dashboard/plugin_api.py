@@ -19,7 +19,10 @@ stop genuinely frees it.
 from __future__ import annotations
 
 import ctypes
-import ctypes.wintypes as _wt
+try:
+    import ctypes.wintypes as _wt  # Windows-only; absent on POSIX (RSS uses /proc)
+except (ImportError, AttributeError):
+    _wt = None
 import base64
 import datetime
 import hashlib
@@ -494,11 +497,44 @@ def status(freshAppAvatars: bool = False):
 # profile" — the pane falls back to avatar.png and then the orb. Nothing
 # in this section may raise into /status.
 
-_LDB_DIR = Path.home() / "AppData" / "Roaming" / "Hermes" / "Local Storage" / "leveldb"
-_SHEET_GLOB_DIR = (
-    Path.home()
-    / "AppData" / "Local" / "hermes" / "hermes-agent" / "apps" / "desktop"
-    / "release" / "win-unpacked" / "resources" / "app.asar.unpacked" / "dist" / "assets"
+def _app_data_dir() -> Path:
+    """Desktop app's per-user data dir (holds Electron "Local Storage").
+    Windows %APPDATA%/Hermes, macOS ~/Library/Application Support/Hermes,
+    Linux $XDG_CONFIG_HOME/Hermes — so avatar resources resolve off-Windows."""
+    home = Path.home()
+    if os.name == "nt":
+        return home / "AppData" / "Roaming" / "Hermes"
+    if _sys.platform == "darwin":
+        return home / "Library" / "Application Support" / "Hermes"
+    return Path(os.environ.get("XDG_CONFIG_HOME", str(home / ".config"))) / "Hermes"
+
+
+def _sheet_candidate_dirs() -> list:
+    """Best-effort dirs that may hold the bundled AVIF avatar sheet. The
+    install layout differs per OS; when none contains the sheet the pane
+    already degrades to the orb (see the _LDB/_SHEET guards above)."""
+    home = Path.home()
+    cands = []
+    if os.name == "nt":
+        local = home / "AppData" / "Local"
+        cands += [
+            local / "hermes" / "hermes-agent" / "apps" / "desktop"
+            / "release" / "win-unpacked" / "resources" / "app.asar.unpacked" / "dist" / "assets",
+            local / "hermes" / "hermes-agent" / "apps" / "desktop" / "dist" / "assets",
+        ]
+    elif _sys.platform == "darwin":
+        cands.append(home / "Library" / "Application Support" / "Hermes"
+                     / "hermes-agent" / "apps" / "desktop" / "dist" / "assets")
+    else:
+        cands.append(home / ".local" / "share" / "hermes" / "hermes-agent"
+                     / "apps" / "desktop" / "dist" / "assets")
+    cands.append(_home() / "hermes-agent" / "apps" / "desktop" / "dist" / "assets")
+    return cands
+
+
+_LDB_DIR = _app_data_dir() / "Local Storage" / "leveldb"
+_SHEET_GLOB_DIR = next(
+    (d for d in _sheet_candidate_dirs() if d.is_dir()), _sheet_candidate_dirs()[0]
 )
 _TILE = 160
 _APP_AVT_TTL = 60.0
@@ -668,7 +704,7 @@ def _sheet_png():
     if not avifs:
         return None
     avif = avifs[0]
-    cache_dir = Path.home() / "AppData" / "Local" / "hermes" / "cache" / "agent-parking"
+    cache_dir = _home() / "cache" / "agent-parking"
     png = cache_dir / "agent-avatars-sheet.png"
     try:
         if png.exists() and png.stat().st_mtime >= avif.stat().st_mtime:

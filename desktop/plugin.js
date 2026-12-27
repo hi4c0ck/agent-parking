@@ -2478,6 +2478,7 @@ function drawOrb(ctx, slot, cx, cy, r) {
   ctx.fill();
 }
 var avatarCache = /* @__PURE__ */ new Map();
+var _AVATAR_HOME = "C:/Users/user/AppData/Local/hermes";
 function avatarImage(id, appAv) {
   const nowMs = Date.now();
   const useApp = !!(appAv && id !== "default" && (appAv.kind === "custom" || appAv.kind === "sheet"));
@@ -2493,7 +2494,7 @@ function avatarImage(id, appAv) {
     avatarCache.set(key, e);
   }
   try {
-    const base = useApp ? "file:///C:/Users/user/AppData/Local/hermes/profiles/" + encodeURIComponent(id) + "/assets/app-avatar.png" : id === "default" ? "file:///C:/Users/user/AppData/Local/hermes/assets/avatar.png" : "file:///C:/Users/user/AppData/Local/hermes/profiles/" + encodeURIComponent(id) + "/assets/avatar.png";
+    const base = useApp ? "file:///" + _AVATAR_HOME + "/profiles/" + encodeURIComponent(id) + "/assets/app-avatar.png" : id === "default" ? "file:///" + _AVATAR_HOME + "/assets/avatar.png" : "file:///" + _AVATAR_HOME + "/profiles/" + encodeURIComponent(id) + "/assets/avatar.png";
     const img = new Image();
     e.pending = img;
     img.onload = () => {

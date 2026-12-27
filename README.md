@@ -134,10 +134,12 @@ their full process RSS on stop.
   `memMB > 0`. When memory is cleaned (parked / memMB -> 0) the plate
   detaches and rolls off the bottom of the screen; the fall triggers
   exactly once per loss event.
-- Car/disc identity colors come from `ui_meta` in each
-  `profile.yaml` (`hermes-bots` color) — same color in the chat list,
-  the orb, and the car paint. Real `assets/avatar.png` pictures are
-  drawn into discs when loadable; orb fallback otherwise.
+- Car/disc identity colors come from the hardcoded `ui_meta` color map in
+  `plugin.js` (the `hermes-bots` fallback colors, resolved by `paintFor`) —
+  the pane does **not** parse each `profile.yaml`'s `ui_meta` values. Same
+  color in the chat list, the orb, and the car paint. Real
+  `assets/avatar.png` pictures are drawn into discs when loadable; orb
+  fallback otherwise.
 - Ambient critters (cats/dog/birds) stroll the lot with a
   walk -> sit -> scratch/peck -> walk-elsewhere state machine.
 
@@ -227,3 +229,16 @@ Real backend (`backend/dashboard/plugin_api.py`, mounted at
 - `tools/build-harness.py` slices the real draw code into standalone
   dark/light harness pages under `harness/` (gitignored) for
   screenshot verification at the exact pane size (188px default).
+- **Agent-side loading is intentionally absent.** Agent Parking is a
+  Desktop pane plus a hosted dashboard backend
+  (`dashboard/plugin_api.py`, mounted at `/api/plugins/agent-parking/…`).
+  It registers no agent-side Python surface — no tools, hooks, or skills
+  (the catalogue entry's `caps` are empty) — so there is no `__init__.py`
+  and the agent loader correctly reports nothing to load. That is by
+  design, not a gap.
+- **`dashboard/` and `backend/dashboard/` are kept byte-identical.** The
+  root `dashboard/` is the installable backend layout; `backend/dashboard/`
+  is the copy `tools/deploy.sh` ships into
+  `~/.hermes/plugins/agent-parking/dashboard/`. Both carry the same
+  `plugin_api.py` / `leveldb_reader.py` / `manifest.json`; `deploy.sh` is
+  the source of truth for the deployed copy, so keep them in sync.
