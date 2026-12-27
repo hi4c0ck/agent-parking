@@ -22,28 +22,55 @@ operations until explicitly woken. In multiplex mode parking frees no
 RAM (measured) — its value is *blocking unnecessary operations*, not
 memory.
 
+## Screenshots
+
+The pane as it ships — hero banner, the parking lot, and the bay detail.
+
+![Agent Parking catalogue banner](docs/media/catalogue-banner.jpg)
+
+![The parking lot overview](docs/media/parking-lot-overview.jpg)
+
+![Profile bays detail](docs/media/profile-bays-detail.jpg)
+
 ## Installation disclosures
 
-Everything below is local to the Hermes install: **no third-party network
-calls, no telemetry, no stored credentials, and no separate background
-service.** This is the installation-relevant behavior to review before
-enabling the plugin.
+Everything this plugin reads and writes is **local to this machine** —
+no third-party network calls, no telemetry, no stored credentials, and no
+separate background service. Several reads reach *outside the plugin's own
+data directory* (the desktop app's LevelDB, the installed avatar sheet, and
+OS process memory); all of them stay on-machine, none are remote. This is
+the installation-relevant behavior to review before enabling the plugin.
 
-**Reads (local).**
-- Hermes profile config (`profile.yaml`: `ui_meta` colors, `gateway.standalone`) and the profile tree.
+**Reads.**
+- Hermes profile config: `config.yaml` (`gateway.standalone` declaration,
+  checked per profile dir). The desktop code resolves each car's color from
+  a **hardcoded `ui_meta` color map in `plugin.js`** — it does not parse
+  `profile.yaml`'s `ui_meta` values.
 - Gateway state (`gateway_state.json`) plus the hosted plugin-API state.
 - Read-only session databases (`state.db` → `sessions.last_activity_at`).
 - Each profile's cron-job metadata (jobs, schedule, last-run status).
 - The Hermes **desktop app's Local Storage LevelDB**, read-only
-  (`dashboard/leveldb_reader.py`), to resolve each profile's selected agent
-  avatar — the one read that reaches *outside* the plugin's own files.
+  (`AppData/Roaming/Hermes/Local Storage/leveldb`), to resolve each
+  profile's selected agent avatar.
+- The **desktop-installed AVIF avatar sheet** files
+  (`agent-avatars-sheet-*.avif`), each profile's classic **`assets/avatar.png`**,
+  and — when a profile's avatar spec is a custom upload — that **custom
+  avatar image** read from a local path.
+- **OS process memory** (working-set / private-commit per the gateway pid)
+  to report gateway health + the total footprint.
 
-**Writes (local, inside the plugin's data).**
-- A park/wake **audit log** at `<root>/plugins/agent-parking/audit.jsonl`
-  (who parked/wake what, and when).
-- Resolved avatar image + sidecar: `profiles/<id>/assets/app-avatar.png`
-  and `app-avatar.json`.
-- A converted-avatar cache (the AVIF avatar sheet decoded to PNG).
+**Writes (all local; only the audit log lives in the plugin's own data dir).**
+- **Lifecycle state** — park/wake invoke the local `hermes gateway stop/start`
+  CLI; in multiplex mode that writes the target profile's `gateway.parked`
+  marker and re-serves / un-serves its adapters (a side effect of the CLI
+  verb, not a file the plugin writes directly).
+- **Avatar materialization** — `profiles/<id>/assets/app-avatar.png` +
+  `app-avatar.json`, under the profile's assets, not the plugin dir.
+- **Image cache** — the AVIF sheet decoded to PNG at
+  `AppData/Local/hermes/cache/agent-parking/`, under the Hermes cache, not
+  the plugin dir.
+- **Audit** — the park/wake log at `<root>/plugins/agent-parking/audit.jsonl`
+  (the only write inside the plugin's own data dir).
 
 **Commands (local CLI only).**
 - `hermes -p <profile> gateway stop` / `gateway start` for park/wake
