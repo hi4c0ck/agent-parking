@@ -22,6 +22,50 @@ operations until explicitly woken. In multiplex mode parking frees no
 RAM (measured) — its value is *blocking unnecessary operations*, not
 memory.
 
+## Installation disclosures
+
+Everything below is local to the Hermes install: **no third-party network
+calls, no telemetry, no stored credentials, and no separate background
+service.** This is the installation-relevant behavior to review before
+enabling the plugin.
+
+**Reads (local).**
+- Hermes profile config (`profile.yaml`: `ui_meta` colors, `gateway.standalone`) and the profile tree.
+- Gateway state (`gateway_state.json`) plus the hosted plugin-API state.
+- Read-only session databases (`state.db` → `sessions.last_activity_at`).
+- Each profile's cron-job metadata (jobs, schedule, last-run status).
+- The Hermes **desktop app's Local Storage LevelDB**, read-only
+  (`dashboard/leveldb_reader.py`), to resolve each profile's selected agent
+  avatar — the one read that reaches *outside* the plugin's own files.
+
+**Writes (local, inside the plugin's data).**
+- A park/wake **audit log** at `<root>/plugins/agent-parking/audit.jsonl`
+  (who parked/wake what, and when).
+- Resolved avatar image + sidecar: `profiles/<id>/assets/app-avatar.png`
+  and `app-avatar.json`.
+- A converted-avatar cache (the AVIF avatar sheet decoded to PNG).
+
+**Commands (local CLI only).**
+- `hermes -p <profile> gateway stop` / `gateway start` for park/wake
+  (subprocess, 45 s bounded; a profile active within the last 120 s is
+  refused unless `interrupt` is passed).
+- Optional `ffmpeg` to decode/convert the avatar sheet (AVIF → PNG).
+
+**Network & credentials.** None. The plugin makes no third-party network
+calls, sends no telemetry, and never reads or stores credentials.
+
+**Background work.** Park/wake run on a **bounded, in-process** worker pool
+(`ThreadPoolExecutor(max_workers=2)`); results are kept in memory for 5 min
+then pruned. There is no separate daemon or persistent background service —
+the plugin only runs while the Hermes desktop/gateway is up.
+
+**Operational consequence of parking.** Parking takes that profile's
+adapters out of service and excludes its scheduled cron jobs (its bots +
+cron are offline until explicitly woken). In **multiplex mode this frees no
+measurable RAM** — it is access control, not memory reclamation. Only
+standalone profiles (`gateway.standalone: true`, each its own process) free
+their full process RSS on stop.
+
 ## Interactions
 
 - **Fuel column click** — park/unpark: the car drives out to the right
