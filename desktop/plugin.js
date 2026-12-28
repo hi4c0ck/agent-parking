@@ -4938,6 +4938,7 @@ function ParkingPane() {
       q.splice(qi, 1);
       pendingRef.current.delete(id);
       forceRef.current.delete(id);
+      modeRef.current.delete(id);
       return;
     }
     if (opts && opts.interrupt) forceRef.current.set(id, true);
@@ -4947,23 +4948,7 @@ function ParkingPane() {
     pumpQueue();
   };
   const parkIdle = () => {
-    if (gwDown) {
-      host.notify({ kind: "warning", message: "parking: backend down \u2014 bulk park blocked" });
-      return;
-    }
-    if (!gwRef.current || gwRef.current.staleAt) {
-      host.notify({ kind: "warning", message: "parking: fresh backend status required \u2014 bulk park blocked" });
-      return;
-    }
-    const t = nowSec();
-    const targets = slotsRef.current.filter(
-      (s) => !s.placeholder && s.state === "active" && s.id !== currentProfileRef.current && s.health !== "down" && t - (s.lastActive || t) > IDLE_PARK_SEC && !animsRef.current.has(s.id) && !pendingRef.current.has(s.id)
-    );
-    targets.forEach((s) => startToggle(s.id, { mode: "bulk_idle" }));
-    host.notify({
-      kind: "info",
-      message: targets.length > 0 ? `parking: ${targets.length} idle (>24h) profile(s) queued` : "parking: nothing idle >24h"
-    });
+    host.notify({ kind: "warning", message: "parking: bulk park unavailable \u2014 no authorized fleet lifecycle API" });
   };
   const addCurrent = () => {
   };

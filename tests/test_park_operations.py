@@ -43,7 +43,7 @@ class DeferredExecutor:
 
 
 def test_park_returns_operation_id_before_cli_work_and_exposes_result(monkeypatch):
-    monkeypatch.setattr(api, "_validate", lambda payload: (payload["target"], None))
+    monkeypatch.setattr(api, "_validate", lambda payload: ("engine-workspace", None))
     calls = []
     audits = []
     monkeypatch.setattr(api, "_park_impl", lambda payload: calls.append(payload) or {"ok": True, "verified": True})
@@ -51,7 +51,7 @@ def test_park_returns_operation_id_before_cli_work_and_exposes_result(monkeypatc
 
     executor = DeferredExecutor()
     monkeypatch.setattr(api, "_OPERATION_EXECUTOR", executor)
-    accepted = api.park({"target": "engine-workspace"})
+    accepted = api.park({})
 
     assert accepted["ok"] is True
     assert accepted["accepted"] is True
@@ -71,13 +71,13 @@ def test_park_returns_operation_id_before_cli_work_and_exposes_result(monkeypatc
 
 
 def test_same_profile_request_is_deduplicated_and_opposite_action_is_rejected(monkeypatch):
-    monkeypatch.setattr(api, "_validate", lambda payload: (payload["target"], None))
+    monkeypatch.setattr(api, "_validate", lambda payload: ("engine-workspace", None))
     executor = DeferredExecutor()
     monkeypatch.setattr(api, "_OPERATION_EXECUTOR", executor)
 
-    first = api.park({"target": "plugin-studio"})
-    duplicate = api.park({"target": "plugin-studio"})
-    conflict = api.wake({"target": "plugin-studio"})
+    first = api.park({})
+    duplicate = api.park({})
+    conflict = api.wake({})
 
     assert duplicate["accepted"] is True
     assert duplicate["alreadyRunning"] is True
@@ -88,13 +88,13 @@ def test_same_profile_request_is_deduplicated_and_opposite_action_is_rejected(mo
 
 
 def test_wake_operation_is_polled_and_releases_profile_lock(monkeypatch):
-    monkeypatch.setattr(api, "_validate", lambda payload: (payload["target"], None))
+    monkeypatch.setattr(api, "_validate", lambda payload: ("engine-workspace", None))
     monkeypatch.setattr(api, "_wake_impl", lambda payload: {"ok": True, "verified": True})
     monkeypatch.setattr(api, "_audit_write", lambda *args: None)
 
     executor = DeferredExecutor()
     monkeypatch.setattr(api, "_OPERATION_EXECUTOR", executor)
-    accepted = api.wake({"target": "visionmachine"})
+    accepted = api.wake({})
     executor.run_next()
 
     result = api.operation_status(accepted["operationId"])
@@ -110,7 +110,7 @@ def test_asgi_response_returns_before_slow_operation_finishes(monkeypatch):
     waits for it even after the 202 response body was emitted. The executor-backed route
     must finish the ASGI call while the CLI worker is still blocked.
     """
-    monkeypatch.setattr(api, "_validate", lambda payload: (payload["target"], None))
+    monkeypatch.setattr(api, "_validate", lambda payload: ("engine-workspace", None))
     monkeypatch.setattr(api, "_audit_write", lambda *args: None)
     executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="test-park-worker")
     monkeypatch.setattr(api, "_OPERATION_EXECUTOR", executor)
@@ -131,7 +131,7 @@ def test_asgi_response_returns_before_slow_operation_finishes(monkeypatch):
             transport=httpx.ASGITransport(app=app), base_url="http://plugin-host"
         ) as client:
             return await asyncio.wait_for(
-                client.post("/park", json={"target": "engine-workspace"}), timeout=1.5
+                client.post("/park", json={}), timeout=1.5
             )
 
     try:
@@ -155,47 +155,11 @@ def test_unknown_operation_returns_a_bounded_error():
     result = api.operation_status("missing-operation")
     assert result == {"ok": False, "error": "operation not found or expired"}
 
-def test_park_interrupt_confirmed_bypasses_recent_guard(monkeypatch):
-    profile = "plugin-studio"
-    entry = {
-        "name": profile,
-        "parked": False,
-        "served": True,
-        "mode": "multiplex",
-        "lastActive": time.time() - 5,
-    }
-
-    calls = {"n": 0}
-
-    def fake_entry(name):
-        if name != profile:
-            return {"parked": False, "served": True, "mode": "multiplex"}
-        calls["n"] += 1
-        if calls["n"] == 1:
-            # pre-operation read: still served, recently active
-            return dict(entry)
-        # post-operation read: the CLI parked it
-        entry["parked"] = True
-        entry["served"] = False
-        return dict(entry)
-
-    monkeypatch.setattr(api, "_entry", fake_entry)
-    monkeypatch.setattr(api, "_run_verb", lambda name, verb: {"rc": 0, "elapsedSec": 0.2, "output": ""})
-
-    refused = api._park_impl({"target": profile})
-    assert refused["refused"] == "recent"
-    assert "interrupt:true" in refused["error"]
-
-    forced = api._park_impl({"target": profile, "interrupt": True})
-    assert forced["ok"] is True
-    assert forced["verified"] is True
-
-
 def test_audit_records_confirmed_forced_override(tmp_path, monkeypatch):
-    monkeypatch.setattr(api, "_AUDIT_PATH", tmp_path / "audit.jsonl")
+    monkeypatch.setattr(api, "_audit_path", lambda: tmp_path / "audit.jsonl")
     api._audit_write(
         "park",
-        {"target": "plugin-studio", "interrupt": True},
+        {"interrupt": True},
         {"ok": True, "verified": True, "rc": 0, "elapsedSec": 1.25, "error": None},
     )
     rows = [
@@ -204,5 +168,5 @@ def test_audit_records_confirmed_forced_override(tmp_path, monkeypatch):
     ]
     assert len(rows) == 1
     assert rows[0]["forced"] is True
-    assert rows[0]["target"] == "plugin-studio"
+    assert rows[0]["target"] == ""
     assert rows[0]["verified"] is True

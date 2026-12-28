@@ -4456,6 +4456,7 @@ function ParkingPane() {
       q.splice(qi, 1)
       pendingRef.current.delete(id)
       forceRef.current.delete(id)
+      modeRef.current.delete(id)
       return
     }
     if (opts && opts.interrupt) forceRef.current.set(id, true)
@@ -4466,35 +4467,7 @@ function ParkingPane() {
   }
 
   const parkIdle = () => {
-    if (gwDown) {
-      host.notify({ kind: 'warning', message: 'parking: backend down — bulk park blocked' })
-      return
-    }
-    if (!gwRef.current || gwRef.current.staleAt) {
-      // idle ages come from the backend's state.db read; without a fresh
-      // status payload they would be seed-stale — refuse, don't guess.
-      host.notify({ kind: 'warning', message: 'parking: fresh backend status required — bulk park blocked' })
-      return
-    }
-    const t = nowSec()
-    const targets = slotsRef.current.filter(
-      (s) =>
-        !s.placeholder &&
-        s.state === 'active' &&
-        s.id !== currentProfileRef.current &&
-        s.health !== 'down' &&
-        t - (s.lastActive || t) > IDLE_PARK_SEC &&
-        !animsRef.current.has(s.id) &&
-        !pendingRef.current.has(s.id),
-    )
-    targets.forEach((s) => startToggle(s.id, { mode: 'bulk_idle' }))
-    host.notify({
-      kind: 'info',
-      message:
-        targets.length > 0
-          ? `parking: ${targets.length} idle (>24h) profile(s) queued`
-          : 'parking: nothing idle >24h',
-    })
+    host.notify({ kind: 'warning', message: 'parking: bulk park unavailable — no authorized fleet lifecycle API' })
   }
 
   const addCurrent = () => { /* removed: no fake profiles */ }
