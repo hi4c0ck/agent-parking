@@ -1,5 +1,5 @@
 import sys
-sys.path.insert(0, 'backend/dashboard')
+sys.path.insert(0, 'dashboard')
 import leveldb_reader as L
 DB = r'C:/Users/user/AppData/Roaming/Hermes/Local Storage/leveldb'
 from pathlib import Path

@@ -8,7 +8,7 @@ expected smooth-renderer/HUD blocks are not present exactly once.
 """
 from pathlib import Path
 
-path = Path("plugin.js")
+path = Path("src/desktop/plugin.js")
 if not path.is_file():
     raise SystemExit("plugin.js not found; run this script from the agent-parking repository root")
 

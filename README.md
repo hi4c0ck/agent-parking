@@ -22,6 +22,81 @@ operations until explicitly woken. In multiplex mode parking frees no
 RAM (measured) — its value is *blocking unnecessary operations*, not
 memory.
 
+## Screenshots
+
+The pane as it ships — hero banner, the parking lot, and the bay detail.
+
+![Agent Parking catalogue banner](docs/media/catalogue-banner.jpg)
+
+![The parking lot overview](docs/media/parking-lot-overview.jpg)
+
+![Profile bays detail](docs/media/profile-bays-detail.jpg)
+
+## Installation disclosures
+
+Everything this plugin reads and writes is **local to this machine** —
+no third-party network calls, no telemetry, no stored credentials, and no
+separate background service. Several reads reach *outside the plugin's own
+data directory* (the desktop app's LevelDB, the installed avatar sheet, and
+OS process memory); all of them stay on-machine, none are remote. This is
+the installation-relevant behavior to review before enabling the plugin.
+
+**Reads.**
+- Hermes profile config: `config.yaml` (`gateway.standalone` declaration,
+  checked per profile dir). The desktop code resolves each car's color from
+  a **hardcoded `ui_meta` color map in `src/desktop/plugin.js`** — it does not parse
+  `profile.yaml`'s `ui_meta` values.
+- Gateway state (`gateway_state.json`) plus the hosted plugin-API state.
+- Read-only session databases (`state.db` → `sessions.last_activity_at`).
+- Each profile's cron-job metadata (jobs, schedule, last-run status).
+- The Hermes **desktop app's Local Storage LevelDB**, read-only
+  (`AppData/Roaming/Hermes/Local Storage/leveldb` on Windows; the
+  equivalent Chromium/Electron Local Storage LevelDB under the active
+  Hermes home elsewhere), to resolve each
+  profile's selected agent avatar.
+- The **desktop-installed AVIF avatar sheet** files
+  (`agent-avatars-sheet-*.avif`), each profile's classic **`assets/avatar.png`**,
+  and — when a profile's avatar spec is a custom upload — that **custom
+  avatar image** read from a local path.
+- **OS process memory** (working-set / private-commit per the gateway pid)
+  to report gateway health + the total footprint.
+
+**Writes (all local; only the audit log lives in the plugin's own data dir).**
+- **Lifecycle state** — park/wake invoke the local `hermes gateway stop/start`
+  CLI; in multiplex mode that writes the target profile's `gateway.parked`
+  marker and re-serves / un-serves its adapters (a side effect of the CLI
+  verb, not a file the plugin writes directly).
+- **Avatar materialization** — `profiles/<id>/assets/app-avatar.png` +
+  `app-avatar.json`, under the profile's assets, not the plugin dir.
+- **Image cache** — the AVIF sheet decoded to PNG at
+  `cache/agent-parking/` under the active Hermes home (e.g.
+  `AppData/Local/hermes/cache/agent-parking/` on Windows,
+  `~/.hermes/cache/agent-parking/` elsewhere), under the Hermes cache, not
+  the plugin dir.
+- **Audit** — the park/wake log at `<root>/plugins/agent-parking/audit.jsonl`
+  (the only write inside the plugin's own data dir).
+
+**Commands (local CLI only).**
+- `hermes -p <profile> gateway stop` / `gateway start` for park/wake
+  (subprocess, 45 s bounded; a profile active within the last 120 s is
+  refused unless `interrupt` is passed).
+- Optional `ffmpeg` to decode/convert the avatar sheet (AVIF → PNG).
+
+**Network & credentials.** None. The plugin makes no third-party network
+calls, sends no telemetry, and never reads or stores credentials.
+
+**Background work.** Park/wake run on a **bounded, in-process** worker pool
+(`ThreadPoolExecutor(max_workers=2)`); results are kept in memory for 5 min
+then pruned. There is no separate daemon or persistent background service —
+the plugin only runs while the Hermes desktop/gateway is up.
+
+**Operational consequence of parking.** Parking takes that profile's
+adapters out of service and excludes its scheduled cron jobs (its bots +
+cron are offline until explicitly woken). In **multiplex mode this frees no
+measurable RAM** — it is access control, not memory reclamation. Only
+standalone profiles (`gateway.standalone: true`, each its own process) free
+their full process RSS on stop.
+
 ## Interactions
 
 - **Fuel column click** — park/unpark: the car drives out to the right
@@ -63,10 +138,12 @@ memory.
   `memMB > 0`. When memory is cleaned (parked / memMB -> 0) the plate
   detaches and rolls off the bottom of the screen; the fall triggers
   exactly once per loss event.
-- Car/disc identity colors come from `ui_meta` in each
-  `profile.yaml` (`hermes-bots` color) — same color in the chat list,
-  the orb, and the car paint. Real `assets/avatar.png` pictures are
-  drawn into discs when loadable; orb fallback otherwise.
+- Car/disc identity colors come from the hardcoded `ui_meta` color map in
+  `src/desktop/plugin.js` (the `hermes-bots` fallback colors, resolved by `paintFor`) —
+  the pane does **not** parse each `profile.yaml`'s `ui_meta` values. Same
+  color in the chat list, the orb, and the car paint. Real
+  `assets/avatar.png` pictures are drawn into discs when loadable; orb
+  fallback otherwise.
 - Ambient critters (cats/dog/birds) stroll the lot with a
   walk -> sit -> scratch/peck -> walk-elsewhere state machine.
 
@@ -117,7 +194,7 @@ and only imports when `agent-parking` is in `plugins.enabled`.
 
 ## Status / honesty
 
-Real backend (`backend/dashboard/plugin_api.py`, mounted at
+Real backend (`dashboard/plugin_api.py`, mounted at
 `/api/plugins/agent-parking/`, reached via `ctx.rest`, polled every
 15 s):
 
@@ -148,11 +225,26 @@ Real backend (`backend/dashboard/plugin_api.py`, mounted at
 
 ## Develop
 
-- Canonical source is this repo (`plugin.js`).
-- `tools/deploy.sh` copies `plugin.js` into
-  `~/.hermes/desktop-plugins/agent-parking/` and refreshes its
-  `.hermes-package.json` manifest; the app hot-reloads it
-  (fallback: ⌘K -> Reload desktop plugins).
+- Canonical authoring source is `src/desktop/plugin.js` in this repo;
+  `tools/build.mjs` bundles it into `desktop/plugin.js` (the generated
+  runtime artifact — never edit it by hand; rebuild after source changes).
+- `tools/deploy.sh` copies the bundle into
+  `~/.hermes/desktop-plugins/agent-parking/` (as `plugin.js`) and
+  removes any `.hermes-package.json` marker on purpose — a plain
+  standalone folder activates on every load/reload (the app hot-reloads
+  it; fallback: ⌘K -> Reload desktop plugins).
 - `tools/build-harness.py` slices the real draw code into standalone
   dark/light harness pages under `harness/` (gitignored) for
   screenshot verification at the exact pane size (188px default).
+- **Agent-side loading is intentionally absent.** Agent Parking is a
+  Desktop pane plus a hosted dashboard backend
+  (`dashboard/plugin_api.py`, mounted at `/api/plugins/agent-parking/…`).
+  It registers no agent-side Python surface — no tools, hooks, or skills
+  (the catalogue entry's `caps` are empty) — so there is no `__init__.py`
+  and the agent loader correctly reports nothing to load. That is by
+  design, not a gap.
+- **`dashboard/` is the single canonical backend source.** `tools/deploy.sh`
+  copies `dashboard/plugin_api.py`, `dashboard/leveldb_reader.py` and
+  `dashboard/manifest.json` into the deployed plugin layout
+  (`~/.hermes/plugins/agent-parking/dashboard/` and per-profile copies).
+  There is no second hand-maintained copy of the dashboard source.

@@ -1,5 +1,5 @@
 import sys, json, re
-sys.path.insert(0, 'backend/dashboard')
+sys.path.insert(0, 'dashboard')
 import leveldb_reader as L
 
 # 1) crc32c check value

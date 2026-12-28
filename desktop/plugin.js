@@ -1,4 +1,7 @@
-// plugin.js
+/* GENERATED FILE — DO NOT EDIT. Authoring source: src/desktop/plugin.js. Rebuild with `node tools/build.mjs` (npm run build). */
+
+
+// src/desktop/plugin.js
 import { useEffect, useRef, useState, useCallback } from "react";
 import { haptic, host, useValue } from "@hermes/plugin-sdk";
 import { jsx } from "react/jsx-runtime";
@@ -20,10 +23,10 @@ var gradeAt = (z) => Math.atan2(
 var DRIVE_WHEELBASE = 2.6;
 var DRIVE_REAR_TRACK_WIDTH = 1.45;
 var DRIVE_ROAD_HALF_W = 4.1;
-var DRIVE_LANE_MARGIN = 0.55;
-var DRIVE_LAT_MIN = 0.55;
+var DRIVE_LANE_MARGIN = 0.7;
+var DRIVE_LAT_MIN = DRIVE_REAR_TRACK_WIDTH + 0.55;
 var DRIVE_LAT_MAX = DRIVE_ROAD_HALF_W - DRIVE_LANE_MARGIN;
-var DRIVE_LAT_START = DRIVE_LAT_MAX;
+var DRIVE_LAT_START = 2.4;
 var DRIVE_CRUISE_SPEED_MPS = 9;
 var DRIVE_MAX_LATERAL_ACCEL = 2.5;
 var DRIVE_SPEED_RESPONSE_ACCEL = 1.65;
@@ -187,7 +190,7 @@ function computeDriveMotion(state, input, dt) {
   const previewGradeRad = lookahead[lookahead.length - 1].grade;
   const speedN = speedMps / 6.5;
   state.speedPhase = (state.speedPhase || 0) + speedN * safeDt;
-  const carGap = clamp(5.8 - 0.18 * clamp(gradeN, -1, 1), 4.7, 7.6);
+  const carGap = clamp(4.9 - 0.12 * clamp(gradeN, -1, 1), 4.7, 5.1);
   const carZ = state.carZ;
   const camZ = carZ - carGap;
   const dollyTarget = clamp(
@@ -385,6 +388,10 @@ function solveDriveCameraPose({
   cameraZ,
   anchor,
   // R: near-side rear wheel, world XYZ
+  cameraAnchor = anchor,
+  // Optional stable road-relative camera pivot.
+  snapToFit = false,
+  // One-time fit on entry, before Drive is shown.
   front,
   // F: near-side front wheel, world XYZ
   rearFar,
@@ -431,6 +438,8 @@ function solveDriveCameraPose({
       vp,
       cameraZ,
       anchor,
+      cameraAnchor,
+      snapToFit,
       front,
       rearFar,
       anchorScreen,
@@ -469,6 +478,8 @@ function solveFollowMode({
   vp,
   cameraZ,
   anchor,
+  cameraAnchor = anchor,
+  snapToFit = false,
   front,
   rearFar,
   anchorScreen,
@@ -495,44 +506,77 @@ function solveFollowMode({
     Math.atan2(vSourceRRL.y, vSourceRRL.x) - Math.atan2(vSourceRF.y, vSourceRF.x)
   );
   const sourceLengthRatio = sourceRRLLength / sourceRFLength;
-  const buildPose = (yaw2, pitch2) => buildPoseAnchored(yaw2, pitch2, cameraZ, anchor, anchorScreen, focal, vp, near);
+  const buildPose = (yaw2, pitch2) => buildPoseAnchored(yaw2, pitch2, cameraZ, cameraAnchor, anchorScreen, focal, vp, near);
   const evaluate = (yaw2, pitch2) => {
     const camera = buildPose(yaw2, pitch2);
     if (!camera) return null;
     return evaluatePose(camera, anchor, front, rearFar, contacts, frame, near);
   };
-  let yaw = Number.isFinite(seed.yaw) ? seed.yaw : -0.12;
-  let pitch = Number.isFinite(seed.pitch) ? seed.pitch : 0.18;
+  const seedYaw = Number.isFinite(seed?.yaw) ? seed.yaw : -0.12;
+  const seedPitch = Number.isFinite(seed?.pitch) ? seed.pitch : 0.18;
+  let yaw = seedYaw;
+  let pitch = seedPitch;
   let best = null;
   const MAX_YAW = 0.65;
   const MAX_PITCH = 0.55;
   const EPS = 1e-4;
   const MAX_ITERATIONS = 12;
+  const MAX_GRADIENT_STEP_RAD = 0.08;
+  const roadRelativeCamera = cameraAnchor !== anchor;
+  const cameraObjective = (candidate) => roadRelativeCamera ? candidate.rlErrorRatio : candidate.visibleRlErrorRatio;
+  if (roadRelativeCamera && snapToFit) {
+    let scanBest = null;
+    for (let yi = 0; yi <= 12; yi++) {
+      const scanYaw = -MAX_YAW + yi * (2 * MAX_YAW / 12);
+      for (let pi = 0; pi <= 10; pi++) {
+        const scanPitch = -MAX_PITCH + pi * (2 * MAX_PITCH / 10);
+        const candidate = evaluate(scanYaw, scanPitch);
+        if (candidate && (!scanBest || candidate.rlErrorRatio < scanBest.rlErrorRatio)) {
+          scanBest = { yaw: scanYaw, pitch: scanPitch, ...candidate };
+        }
+      }
+    }
+    if (scanBest) {
+      yaw = scanBest.yaw;
+      pitch = scanBest.pitch;
+      best = scanBest;
+    }
+  }
   for (let iteration = 0; iteration < MAX_ITERATIONS; iteration++) {
     const current = evaluate(yaw, pitch);
     if (!current) break;
-    if (!best || current.camera.camX !== void 0 && Math.hypot(
-      (current.camera.camX || 0) - (best.camera ? best.camera.camX : 0),
-      (current.camera.camY || 0) - (best.camera ? best.camera.camY : 0)
-    ) < 1e-6 || !best || current.visibleRlErrorRatio < (best.visibleRlErrorRatio || Infinity)) {
+    if (!best || cameraObjective(current) < cameraObjective(best)) {
       best = { yaw, pitch, ...current };
     }
-    if (current.visibleRlErrorRatio < 1e-7) break;
-    const yawProbe = evaluate(yaw + EPS, pitch);
-    const pitchProbe = evaluate(yaw, pitch + EPS);
-    if (!yawProbe || !pitchProbe) break;
-    const j00 = wrapAngle(yawProbe.residual ? 0 : 0) / EPS;
-    const yawErr = yawProbe.visibleRlErrorRatio - current.visibleRlErrorRatio;
-    const pitchErr = pitchProbe.visibleRlErrorRatio - current.visibleRlErrorRatio;
+    if (cameraObjective(current) < 1e-7) break;
+    const yawLo = Math.max(-MAX_YAW, yaw - EPS);
+    const yawHi = Math.min(MAX_YAW, yaw + EPS);
+    const pitchLo = Math.max(-MAX_PITCH, pitch - EPS);
+    const pitchHi = Math.min(MAX_PITCH, pitch + EPS);
+    const yawMinus = yawLo < yaw ? evaluate(yawLo, pitch) : null;
+    const yawPlus = yawHi > yaw ? evaluate(yawHi, pitch) : null;
+    const pitchMinus = pitchLo < pitch ? evaluate(yaw, pitchLo) : null;
+    const pitchPlus = pitchHi > pitch ? evaluate(yaw, pitchHi) : null;
+    const derivative = (minus, plus, lo, centerAngle, hi, centerError) => {
+      if (minus && plus) return (cameraObjective(plus) - cameraObjective(minus)) / (hi - lo);
+      if (plus) return (cameraObjective(plus) - centerError) / (hi - centerAngle);
+      if (minus) return (centerError - cameraObjective(minus)) / (centerAngle - lo);
+      return NaN;
+    };
+    const gradYaw = derivative(yawMinus, yawPlus, yawLo, yaw, yawHi, cameraObjective(current));
+    const gradPitch = derivative(pitchMinus, pitchPlus, pitchLo, pitch, pitchHi, cameraObjective(current));
+    const gradLength = Math.hypot(gradYaw, gradPitch);
+    if (!Number.isFinite(gradLength) || gradLength < 1e-8) break;
     let accepted = false;
-    for (const factor of [1, 0.5, 0.25, 0.125]) {
-      const nextYaw = clamp(yaw - yawErr * factor * 0.5, -MAX_YAW, MAX_YAW);
-      const nextPitch = clamp(pitch - pitchErr * factor * 0.5, -MAX_PITCH, MAX_PITCH);
+    for (const factor of [1, 0.5, 0.25, 0.125, 0.0625]) {
+      const step = MAX_GRADIENT_STEP_RAD * factor;
+      const nextYaw = clamp(yaw - gradYaw / gradLength * step, -MAX_YAW, MAX_YAW);
+      const nextPitch = clamp(pitch - gradPitch / gradLength * step, -MAX_PITCH, MAX_PITCH);
       const candidate = evaluate(nextYaw, nextPitch);
-      if (candidate && candidate.visibleRlErrorRatio <= current.visibleRlErrorRatio) {
+      if (candidate && cameraObjective(candidate) < cameraObjective(current) - 1e-9) {
         yaw = nextYaw;
         pitch = nextPitch;
-        if (!best || candidate.visibleRlErrorRatio < best.visibleRlErrorRatio) {
+        if (!best || cameraObjective(candidate) < cameraObjective(best)) {
           best = { yaw, pitch, ...candidate };
         }
         accepted = true;
@@ -575,6 +619,9 @@ function solveFollowMode({
     MAX_PITCH
   );
   const allowedError = Math.max(maxRlErrorRatio, best.visibleRlErrorRatio + 2e-3);
+  const seedEvaluation = evaluate(seedYaw, seedPitch);
+  const seedMovementError = seedEvaluation && Number.isFinite(roadRelativeCamera ? seedEvaluation.rlErrorRatio : seedEvaluation.visibleRlErrorRatio) ? roadRelativeCamera ? seedEvaluation.rlErrorRatio : seedEvaluation.visibleRlErrorRatio : roadRelativeCamera ? best.rlErrorRatio : best.visibleRlErrorRatio;
+  const rateLimitEnvelope = Math.max(allowedError, seedMovementError + (roadRelativeCamera ? 0.05 : 2e-3));
   let finalCandidate = best;
   let acceptedFraction = 0;
   let rejectedFraction = null;
@@ -610,46 +657,115 @@ function solveFollowMode({
   }
   const maxYawStep = CAMERA_MAX_YAW_RATE * dt;
   const maxPitchStep = CAMERA_MAX_PITCH_RATE * dt;
-  const clampOk = (cand) => cand != null && Number.isFinite(cand.rlErrorRatio) && cand.visibleRlErrorRatio <= allowedError;
-  const clampedYaw = limitAngularStep(seed.yaw, finalCandidate.yaw, maxYawStep);
-  const clampedPitch = limitAngularStep(seed.pitch, finalCandidate.pitch, maxPitchStep);
-  const rateLimited = clampedYaw !== finalCandidate.yaw || clampedPitch !== finalCandidate.pitch;
-  let finalCand;
+  let finalCand = finalCandidate;
   let rateLimitBlocked = false;
   let rateLimitEmergency = false;
-  if (!rateLimited) {
-    finalCand = finalCandidate;
-  } else {
-    const clampedCand = evaluate(clampedYaw, clampedPitch);
-    if (clampOk(clampedCand)) {
-      finalCand = clampedCand;
-    } else {
-      const holdCand = evaluate(seed.yaw, seed.pitch);
-      if (clampOk(holdCand)) {
-        finalCand = holdCand;
-        rateLimitBlocked = true;
+  if (snapToFit) {
+  } else if (roadRelativeCamera) {
+    const trackingAlpha = dt > 0 ? 1 - Math.exp(-dt / 0.12) : 0;
+    const dampedYawTarget = wrapAngle(
+      seedYaw + wrapAngle(finalCandidate.yaw - seedYaw) * trackingAlpha
+    );
+    const dampedPitchTarget = seedPitch + (finalCandidate.pitch - seedPitch) * trackingAlpha;
+    const clampedYaw = limitAngularStep(seedYaw, dampedYawTarget, maxYawStep);
+    const clampedPitch = limitAngularStep(seedPitch, dampedPitchTarget, maxPitchStep);
+    const clampOk = (cand) => cand != null && Number.isFinite(cand.rlErrorRatio) && cand.pR.cameraDepth > near && cand.pF.cameraDepth > near && cand.pRL.cameraDepth > near && (!frame || cand.pR.x >= -50 && cand.pR.x <= frame.width + 50 && cand.pR.y >= -50 && cand.pR.y <= frame.height + 50);
+    if (clampedYaw !== finalCandidate.yaw || clampedPitch !== finalCandidate.pitch) {
+      const clampedCand = evaluate(clampedYaw, clampedPitch);
+      if (clampOk(clampedCand)) {
+        finalCand = clampedCand;
       } else {
-        finalCand = finalCandidate;
-        rateLimitEmergency = true;
+        const holdCand = evaluate(seedYaw, seedPitch);
+        if (!clampOk(holdCand)) {
+          let recoveryCand = null;
+          for (let i = 1; i <= 12; i++) {
+            const t = i / 12;
+            const yaw2 = wrapAngle(seedYaw + wrapAngle(clampedYaw - seedYaw) * t);
+            const pitch2 = seedPitch + (clampedPitch - seedPitch) * t;
+            const probe = evaluate(yaw2, pitch2);
+            if (clampOk(probe)) {
+              recoveryCand = probe;
+              break;
+            }
+          }
+          if (recoveryCand) {
+            finalCand = recoveryCand;
+          } else {
+            const holdCamera = buildPose(seedYaw, seedPitch);
+            if (holdCamera) {
+              finalCand = {
+                camera: holdCamera,
+                yaw: seedYaw,
+                pitch: seedPitch,
+                rlErrorPx: Infinity,
+                rlErrorRatio: Infinity,
+                visibleRlErrorRatio: Infinity,
+                screenCarHeading: 0,
+                rlVisibility: 0
+              };
+              rateLimitBlocked = true;
+            } else {
+              finalCand = finalCandidate;
+              rateLimitEmergency = true;
+            }
+          }
+        } else {
+          let lo = 0;
+          let hi = 1;
+          finalCand = holdCand;
+          for (let i = 0; i < 10; i++) {
+            const t = (lo + hi) * 0.5;
+            const yaw2 = wrapAngle(seedYaw + wrapAngle(clampedYaw - seedYaw) * t);
+            const pitch2 = seedPitch + (clampedPitch - seedPitch) * t;
+            const probe = evaluate(yaw2, pitch2);
+            if (clampOk(probe)) {
+              lo = t;
+              finalCand = probe;
+            } else {
+              hi = t;
+            }
+          }
+          rateLimitBlocked = lo < 1e-4;
+        }
+      }
+    }
+  } else {
+    const clampOk = (cand) => cand != null && Number.isFinite(cand.rlErrorRatio) && cand.visibleRlErrorRatio <= rateLimitEnvelope;
+    const clampedYaw = limitAngularStep(seedYaw, finalCandidate.yaw, maxYawStep);
+    const clampedPitch = limitAngularStep(seedPitch, finalCandidate.pitch, maxPitchStep);
+    const rateLimited = clampedYaw !== finalCandidate.yaw || clampedPitch !== finalCandidate.pitch;
+    if (rateLimited) {
+      const clampedCand = evaluate(clampedYaw, clampedPitch);
+      if (clampOk(clampedCand)) {
+        finalCand = clampedCand;
+      } else {
+        const holdCand = evaluate(seedYaw, seedPitch);
+        if (clampOk(holdCand)) {
+          finalCand = holdCand;
+          rateLimitBlocked = true;
+        } else {
+          finalCand = finalCandidate;
+          rateLimitEmergency = true;
+        }
       }
     }
   }
-  const appliedYawStep = finalCand.yaw - seed.yaw;
-  const appliedPitchStep = finalCand.pitch - seed.pitch;
+  const appliedYawStep = finalCand.yaw - seedYaw;
+  const appliedPitchStep = finalCand.pitch - seedPitch;
   return {
     ...finalCand.camera,
+    initialFitApplied: snapToFit,
     yaw: finalCand.yaw,
     pitch: finalCand.pitch,
     fitError: finalCand.visibleRlErrorRatio,
-    // fitOk is RAW geometric quality vs the configured limit (not the movement
-    // envelope and not the visibility-discounted variant) — honest in both modes.
+    // fitOk is RAW geometric quality vs the configured limit.
     fitOk: finalCand.rlErrorRatio <= maxRlErrorRatio,
-    // Movement-envelope validity reported separately (matches CINEMATIC split).
-    withinMovementEnvelope: finalCand.rlErrorRatio <= allowedError,
+    // Rate-limited recovery is reported independently from strict geometric fit.
+    withinMovementEnvelope: finalCand.rlErrorRatio <= rateLimitEnvelope,
     rlErrorPx: finalCand.rlErrorPx,
     rlErrorRatio: finalCand.rlErrorRatio,
     visibleRlErrorRatio: finalCand.visibleRlErrorRatio,
-    allowedRlErrorRatio: allowedError,
+    allowedRlErrorRatio: rateLimitEnvelope,
     maxRlErrorRatio,
     acceptedFraction,
     requestedYaw,
@@ -658,7 +774,6 @@ function solveFollowMode({
     screenCarHeading: finalCand.screenCarHeading,
     rlVisible: finalCand.rlVisibility > 0.5,
     rlOccluded: finalCand.rlVisibility <= 0.5 && finalCand.visibleRlErrorRatio > allowedError,
-    // Angular rate-limit diagnostics (TASK 1).
     rateLimitBlocked,
     rateLimitEmergency,
     appliedYawStep,
@@ -880,173 +995,43 @@ function solveCinematicMode({
 
 // src/drive/shot-director.js
 var SHOT_MODE_FOLLOW = "FOLLOW";
-var SHOT_MODE_APPROACH = "APPROACH";
-var SHOT_MODE_SWEEP = "SWEEP";
-var SHOT_MODE_HOLD = "HOLD";
-var SHOT_MODE_RECOVER = "RECOVER";
-function smoothstep01(value) {
-  const t = clamp(value, 0, 1);
-  return t * t * (3 - 2 * t);
-}
-var SIDE_LOOK_YAW_DEG_MIN = 50;
-var SIDE_LOOK_YAW_DEG_MAX = 60;
-var SIDE_LOOK_YAW_RAD_MIN = SIDE_LOOK_YAW_DEG_MIN * Math.PI / 180;
-var SIDE_LOOK_YAW_RAD_MAX = SIDE_LOOK_YAW_DEG_MAX * Math.PI / 180;
-var APPROACH_DIST_M = 12;
-var HOLD_DIST_M = 7;
-var RECOVER_DIST_M = 14;
-var SHOT_WINDOWS = [
-  // First left side-look early in the route.
-  { zStart: 60, zEnd: 110, side: -1, lookYawDeg: 55 },
-  // First right side-look.
-  { zStart: 220, zEnd: 270, side: 1, lookYawDeg: 55 },
-  // Second left side-look.
-  { zStart: 420, zEnd: 470, side: -1, lookYawDeg: 58 },
-  // Second right side-look.
-  { zStart: 620, zEnd: 670, side: 1, lookYawDeg: 52 },
-  // Third left side-look.
-  { zStart: 860, zEnd: 910, side: -1, lookYawDeg: 60 },
-  // Third right side-look.
-  { zStart: 1060, zEnd: 1110, side: 1, lookYawDeg: 56 }
-];
-var SHOT_CYCLE_LENGTH = 1200;
 function createShotDirectorState() {
   return {
     mode: SHOT_MODE_FOLLOW,
     phase: 0,
-    // 0..1 within current state
     side: 0,
-    // -1 left, +1 right, 0 none
+    sideLookYaw: 0,
     sideLookYawTarget: 0,
-    // radians relative to path heading
     shotProgress: 0,
-    // 0..1 through the entire shot sequence
     cameraRangeTarget: 1,
-    // relative range multiplier
-    compositionTarget: 0,
-    // lateral framing offset
-    lastTriggerZ: -Infinity,
-    activeWindow: null,
-    stateEnterZ: 0
+    pitchOffset: 0,
+    compositionTarget: 0
   };
 }
-function updateShotDirector(state, carZ, lookahead) {
-  const cycleIndex = Math.floor(carZ / SHOT_CYCLE_LENGTH);
-  const cycleZ = carZ - cycleIndex * SHOT_CYCLE_LENGTH;
-  const cycleOffset = cycleIndex * SHOT_CYCLE_LENGTH;
-  const sideSign = cycleIndex % 2 === 0 ? 1 : -1;
-  let activeWindow = null;
-  for (const w of SHOT_WINDOWS) {
-    if (cycleZ >= w.zStart && cycleZ <= w.zEnd) {
-      activeWindow = {
-        ...w,
-        side: w.side * sideSign,
-        zStart: w.zStart + cycleOffset,
-        zEnd: w.zEnd + cycleOffset
-      };
-      break;
-    }
-  }
-  if (state.mode === SHOT_MODE_FOLLOW) {
-    if (activeWindow && carZ > state.lastTriggerZ + 30) {
-      state.mode = SHOT_MODE_APPROACH;
-      state.phase = 0;
-      state.side = activeWindow.side;
-      const lookYawDeg = activeWindow.lookYawDeg !== void 0 ? activeWindow.lookYawDeg : (SIDE_LOOK_YAW_DEG_MIN + SIDE_LOOK_YAW_DEG_MAX) / 2;
-      state.sideLookYawTarget = lookYawDeg * Math.PI / 180 * state.side;
-      state.stateEnterZ = carZ;
-      state.lastTriggerZ = carZ;
-      state.activeWindow = activeWindow;
-    }
-  }
-  if (state.mode === SHOT_MODE_APPROACH) {
-    state.phase = clamp((carZ - state.stateEnterZ) / APPROACH_DIST_M, 0, 1);
-    if (state.phase >= 1) {
-      state.mode = SHOT_MODE_SWEEP;
-      state.phase = 0;
-      state.stateEnterZ = carZ;
-    }
-  }
-  if (state.mode === SHOT_MODE_SWEEP) {
-    state.phase = clamp((carZ - state.stateEnterZ) / APPROACH_DIST_M, 0, 1);
-    if (state.phase >= 1) {
-      state.mode = SHOT_MODE_HOLD;
-      state.phase = 0;
-      state.stateEnterZ = carZ;
-    }
-  }
-  if (state.mode === SHOT_MODE_HOLD) {
-    state.phase = clamp((carZ - state.stateEnterZ) / HOLD_DIST_M, 0, 1);
-    if (state.phase >= 1) {
-      state.mode = SHOT_MODE_RECOVER;
-      state.phase = 0;
-      state.stateEnterZ = carZ;
-    }
-  }
-  if (state.mode === SHOT_MODE_RECOVER) {
-    state.phase = clamp((carZ - state.stateEnterZ) / RECOVER_DIST_M, 0, 1);
-    if (state.phase >= 1) {
-      const prevWindow = state.activeWindow;
-      state.mode = SHOT_MODE_FOLLOW;
-      state.phase = 0;
-      state.side = 0;
-      state.sideLookYawTarget = 0;
-      state.stateEnterZ = carZ;
-      state.activeWindow = null;
-      if (prevWindow) {
-        state.lastTriggerZ = prevWindow.zEnd;
-      }
-    }
-  }
-  let sideLookYaw = 0;
-  if (state.mode === SHOT_MODE_APPROACH) {
-    sideLookYaw = state.sideLookYawTarget * smoothstep01(state.phase);
-  } else if (state.mode === SHOT_MODE_SWEEP || state.mode === SHOT_MODE_HOLD) {
-    sideLookYaw = state.sideLookYawTarget;
-  } else if (state.mode === SHOT_MODE_RECOVER) {
-    sideLookYaw = state.sideLookYawTarget * (1 - smoothstep01(state.phase));
-  }
-  let shotProgress = 0;
-  if (state.mode === SHOT_MODE_APPROACH) shotProgress = state.phase * 0.25;
-  if (state.mode === SHOT_MODE_SWEEP) shotProgress = 0.25 + state.phase * 0.25;
-  if (state.mode === SHOT_MODE_HOLD) shotProgress = 0.5 + state.phase * 0.25;
-  if (state.mode === SHOT_MODE_RECOVER) shotProgress = 0.75 + state.phase * 0.25;
-  let cameraRangeTarget = 1;
-  if (state.mode === SHOT_MODE_APPROACH) {
-    cameraRangeTarget = 1 - 0.1 * smoothstep01(state.phase);
-  } else if (state.mode === SHOT_MODE_SWEEP || state.mode === SHOT_MODE_HOLD) {
-    cameraRangeTarget = 0.9;
-  } else if (state.mode === SHOT_MODE_RECOVER) {
-    cameraRangeTarget = 0.9 + 0.1 * smoothstep01(state.phase);
-  }
-  let compositionTarget = 0;
-  if (state.side !== 0 && (state.mode === SHOT_MODE_SWEEP || state.mode === SHOT_MODE_HOLD)) {
-    compositionTarget = state.side * 0.3 * Math.sin(state.phase * Math.PI);
-  }
-  return {
-    mode: state.mode,
-    phase: state.phase,
-    side: state.side,
-    sideLookYaw,
-    // effective current angle
-    sideLookYawTarget: state.sideLookYawTarget,
-    // peak requested angle
-    shotProgress,
-    cameraRangeTarget,
-    compositionTarget
-  };
-}
-function resetShotDirector(state) {
+function updateShotDirector(state, _motion = {}) {
   state.mode = SHOT_MODE_FOLLOW;
   state.phase = 0;
   state.side = 0;
+  state.sideLookYaw = 0;
   state.sideLookYawTarget = 0;
   state.shotProgress = 0;
   state.cameraRangeTarget = 1;
+  state.pitchOffset = 0;
   state.compositionTarget = 0;
-  state.lastTriggerZ = -Infinity;
-  state.activeWindow = null;
-  state.stateEnterZ = 0;
+  return {
+    mode: SHOT_MODE_FOLLOW,
+    phase: 0,
+    side: 0,
+    sideLookYaw: 0,
+    sideLookYawTarget: 0,
+    shotProgress: 0,
+    cameraRangeTarget: 1,
+    pitchOffset: 0,
+    compositionTarget: 0
+  };
+}
+function resetShotDirector(state) {
+  Object.assign(state, createShotDirectorState());
 }
 
 // src/drive/suspension.js
@@ -1091,23 +1076,74 @@ function updateSuspension(state, verticalAccelMps2, dt) {
   return { heavePx, suspensionPitchPx };
 }
 
-// plugin.js
-var PARK_LOG = true;
-function parkLog(...args) {
-  if (PARK_LOG && typeof console !== "undefined") console.log("[agent-parking]", ...args);
+// src/drive/car.js
+var DRIVE_SPRITE_SCALE_FACTOR = 1;
+function computeUprightSpritePose(baseScale, _roadGradeAngle) {
+  const safeScale = Number.isFinite(baseScale) && baseScale > 0 ? baseScale : 1e-3;
+  return {
+    spriteScale: safeScale * DRIVE_SPRITE_SCALE_FACTOR,
+    // FOLLOW camera aligns the projected road contact triangle to the authored
+    // sprite orientation. Do not add a second grade rotation in the renderer.
+    rot: 0
+  };
 }
+function computeRigidTransform(srcR, srcF, _srcRL, gRearPx, gRear, gFrontPx, gFront, carW, sprWidth, sprHeight) {
+  const srcDx = srcF.x - srcR.x;
+  const srcDy = srcF.y - srcR.y;
+  const srcLen = Math.hypot(srcDx, srcDy);
+  const dstDx = gFrontPx - gRearPx;
+  const dstDy = gFront - gRear;
+  const dstLen = Number.isFinite(dstDx) && Number.isFinite(dstDy) ? Math.hypot(dstDx, dstDy) : 0;
+  const validSource = Number.isFinite(srcLen) && srcLen > 1;
+  const validAxis = validSource && Number.isFinite(dstLen) && dstLen > 1;
+  const safeWidth = Number.isFinite(carW) && carW > 0 ? carW : sprWidth;
+  const spriteScale = validAxis ? dstLen / srcLen : safeWidth / Math.max(1, sprWidth);
+  const drawW = sprWidth * spriteScale;
+  const drawH = sprHeight * spriteScale;
+  const sourceAngle = validSource ? Math.atan2(srcDy, srcDx) : 0;
+  const targetAngle = validAxis ? Math.atan2(dstDy, dstDx) : sourceAngle;
+  const rot = Math.atan2(
+    Math.sin(targetAngle - sourceAngle),
+    Math.cos(targetAngle - sourceAngle)
+  );
+  return {
+    spriteScale,
+    rot,
+    px: Number.isFinite(gRearPx) ? gRearPx : 0,
+    py: Number.isFinite(gRear) ? gRear : 0,
+    drawW,
+    drawH,
+    validAxis,
+    srcLen,
+    dstLen
+  };
+}
+
+// src/drive/scene-cycle.js
+var DRIVE_SCENE_DISTANCE_M = 720;
+var DRIVE_SCENE_TRANSITION_START = 0.92;
+var clamp01 = (value) => Math.max(0, Math.min(1, value));
+var smoothstep = (a, b, value) => {
+  const t = clamp01((value - a) / (b - a));
+  return t * t * (3 - 2 * t);
+};
+function getDriveSceneState(worldZ) {
+  const z = Number.isFinite(worldZ) ? Math.max(0, worldZ) : 0;
+  const sceneClock = z / DRIVE_SCENE_DISTANCE_M;
+  const cycle = Math.floor(sceneClock);
+  const phase = sceneClock - cycle;
+  return {
+    cycle,
+    phase,
+    sceneIndex: cycle % 4,
+    nextSceneIndex: (cycle + 1) % 4,
+    blend: smoothstep(DRIVE_SCENE_TRANSITION_START, 1, phase)
+  };
+}
+
+// src/desktop/plugin.js
 function parkErr(...args) {
   if (typeof console !== "undefined") console.error("[agent-parking]", ...args);
-}
-parkLog("plugin loaded with camera diagnostic v2");
-if (typeof window !== "undefined" && !window.__parkErrorLogged) {
-  window.__parkErrorLogged = true;
-  window.addEventListener("error", (ev) => {
-    parkErr("UNHANDLED ERROR:", ev.message, "at", ev.filename, ":", ev.lineno, ":", ev.colno);
-  });
-  window.addEventListener("unhandledrejection", (ev) => {
-    parkErr("UNHANDLED REJECTION:", ev.reason && ev.reason ? String(ev.reason) : ev.reason);
-  });
 }
 var driveKeys = {
   left: false,
@@ -1121,12 +1157,6 @@ var clearDriveKeys = () => {
   driveKeys.accel = false;
   driveKeys.brake = false;
 };
-if (typeof window !== "undefined") {
-  window.addEventListener("blur", clearDriveKeys);
-  document.addEventListener("visibilitychange", () => {
-    if (document.hidden) clearDriveKeys();
-  });
-}
 var ID = "agent-parking";
 var STORAGE_KEY = "slots.v1";
 var IDLE_PARK_SEC = 24 * 3600;
@@ -1273,7 +1303,7 @@ var nowSec = () => Math.floor(Date.now() / 1e3);
 var clamp2 = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 var easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
 var easeInQuad = (t) => t * t;
-var smoothstep = (a, b, t) => {
+var smoothstep2 = (a, b, t) => {
   const x = clamp2((t - a) / (b - a), 0, 1);
   return x * x * (3 - 2 * x);
 };
@@ -1952,6 +1982,9 @@ function drawPopup(ctx, slot, px, py, theme, W, H, hoverBtn, hitOut, backendDown
     { id: "new", label: "New Chat" },
     { id: "last", label: "Last Chat" }
   ];
+  if (slot.state === "active" && nowSec() - (slot.lastActive || 0) < 120) {
+    labels.push({ id: "force", label: "Force Park (interrupt)" });
+  }
   const pw = 168;
   const pad = 8;
   const titleH = 30;
@@ -2000,10 +2033,24 @@ function drawPopup(ctx, slot, px, py, theme, W, H, hoverBtn, hitOut, backendDown
     ctx.strokeStyle = hov ? pal.btnBordHov : pal.btnBord;
     ctx.lineWidth = 1;
     ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, btnH - 1);
-    ctx.font = "700 10px " + theme.mono;
-    ctx.fillStyle = hov ? pal.btnTextHov : pal.btnText;
-    ctx.textAlign = "center";
-    ctx.fillText(b.label, x + pw / 2, by + btnH / 2 + 3.5);
+    const cx = x + pw / 2;
+    const cy = by + btnH / 2 + 3.5;
+    const pcol = hov ? pal.btnTextHov : pal.btnText;
+    let drew = false;
+    if (b.id === "toggle") {
+      drew = drawIconPixel(ctx, slot.state === "active" ? ICON_UNPARK : ICON_PARK, cx, cy, btnH * 0.66, pcol);
+    } else if (b.id === "new") {
+      drew = drawIconPixel(ctx, ICON_NEW_CHAT, cx, cy, btnH * 0.66, pcol);
+    } else if (b.id === "last") {
+      drew = drawIconPixel(ctx, ICON_LAST_CHAT, cx, cy, btnH * 0.66, pcol);
+    } else if (b.id === "force") {
+      drew = drawIconPixel(ctx, ICON_FORCE_PARK, cx, cy, btnH * 0.66, pcol);
+    }
+    if (!drew) {
+      ctx.font = "700 10px " + theme.mono;
+      ctx.fillStyle = pcol;
+      ctx.fillText(b.label, cx, cy);
+    }
     btns.push({ id: b.id, x: bx, y: by, w: bw, h: btnH });
   });
   ctx.restore();
@@ -2160,7 +2207,176 @@ function drawColumn(ctx, slot, x, y, tNow, theme, colH, alphaMul) {
   ctx.restore();
   return { x: x - 3, y: y - ISO - 2, w: FW + ISO + 16, h: colH + ISO + 6 };
 }
-function drawButton(ctx, x, y, w, label, theme, active, hovered) {
+var ICON_PARK_IDLE = 0;
+var ICON_ADD_CUR = 1;
+var ICON_ZOO = 2;
+var ICON_FX = 3;
+var ICON_RELOAD = 4;
+var ICON_COMPACT = 5;
+var ICON_PARK = 6;
+var ICON_UNPARK = 7;
+var ICON_NEW_CHAT = 8;
+var ICON_LAST_CHAT = 9;
+var ICON_FORCE_PARK = 10;
+function drawIconPixel(ctx, idx, cx, cy, size, color) {
+  const s = size / 24;
+  ctx.save();
+  ctx.translate(cx - 12 * s, cy - 12 * s);
+  ctx.scale(s, s);
+  ctx.fillStyle = color;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  switch (idx) {
+    case 0:
+      ctx.beginPath();
+      ctx.arc(12, 12, 9, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(12, 12);
+      ctx.lineTo(12, 7);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(12, 12);
+      ctx.lineTo(15.5, 14);
+      ctx.stroke();
+      break;
+    case 1:
+      ctx.beginPath();
+      ctx.moveTo(12, 5);
+      ctx.lineTo(12, 19);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(5, 12);
+      ctx.lineTo(19, 12);
+      ctx.stroke();
+      break;
+    case 2:
+      for (const [x, y, r] of [[7, 7, 2.2], [12, 5.5, 2.2], [17, 7, 2.2], [12, 13, 4.5]]) {
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      break;
+    case 3:
+      ctx.beginPath();
+      ctx.moveTo(12, 3);
+      ctx.lineTo(13.5, 10.5);
+      ctx.lineTo(21, 12);
+      ctx.lineTo(13.5, 13.5);
+      ctx.lineTo(12, 21);
+      ctx.lineTo(10.5, 13.5);
+      ctx.lineTo(3, 12);
+      ctx.lineTo(10.5, 10.5);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    case 4:
+      ctx.beginPath();
+      ctx.arc(12, 12, 8, -0.5, Math.PI * 1.6);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(18.5, 5.5);
+      ctx.lineTo(18.5, 10);
+      ctx.lineTo(14, 10);
+      ctx.stroke();
+      break;
+    case 5:
+      ctx.beginPath();
+      ctx.moveTo(9, 6);
+      ctx.lineTo(4, 12);
+      ctx.lineTo(9, 18);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(15, 6);
+      ctx.lineTo(20, 12);
+      ctx.lineTo(15, 18);
+      ctx.stroke();
+      break;
+    case 6:
+      ctx.beginPath();
+      ctx.moveTo(7, 4);
+      ctx.lineTo(7, 20);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(12.5, 9, 5, -Math.PI / 2, Math.PI / 2);
+      ctx.stroke();
+      break;
+    case 7:
+      ctx.beginPath();
+      ctx.moveTo(8, 5);
+      ctx.lineTo(19, 12);
+      ctx.lineTo(8, 19);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    case 8:
+      ctx.beginPath();
+      ctx.moveTo(6, 4);
+      ctx.lineTo(18, 4);
+      ctx.quadraticCurveTo(21, 4, 21, 7);
+      ctx.lineTo(21, 14);
+      ctx.quadraticCurveTo(21, 17, 18, 17);
+      ctx.lineTo(10, 17);
+      ctx.lineTo(7, 21);
+      ctx.lineTo(7, 17);
+      ctx.lineTo(6, 17);
+      ctx.quadraticCurveTo(3, 17, 3, 14);
+      ctx.lineTo(3, 7);
+      ctx.quadraticCurveTo(3, 4, 6, 4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = "rgba(0,0,0,0.6)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(12, 7);
+      ctx.lineTo(12, 14);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(8.5, 10.5);
+      ctx.lineTo(15.5, 10.5);
+      ctx.stroke();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      break;
+    case 9:
+      ctx.beginPath();
+      ctx.arc(12, 12, 9, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(12, 12);
+      ctx.lineTo(12, 7);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(12, 12);
+      ctx.lineTo(16, 12);
+      ctx.stroke();
+      break;
+    case 10:
+      ctx.beginPath();
+      ctx.moveTo(12, 3);
+      ctx.lineTo(21, 20);
+      ctx.lineTo(3, 20);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = "rgba(0,0,0,0.6)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(12, 9);
+      ctx.lineTo(12, 14);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(12, 17, 1.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      break;
+  }
+  ctx.restore();
+  return true;
+}
+function drawButton(ctx, x, y, w, label, theme, active, hovered, icon = -1) {
   const h = 18;
   ctx.save();
   if (active) {
@@ -2171,12 +2387,14 @@ function drawButton(ctx, x, y, w, label, theme, active, hovered) {
     ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
     ctx.fillStyle = theme.asphalt;
   } else {
+    ctx.fillStyle = theme.asphalt;
+    ctx.fillRect(x + 0.5, y + 0.5, w - 1, h - 1);
     ctx.strokeStyle = hovered ? theme.accent : theme.stroke;
     ctx.lineWidth = hovered ? 2 : 1;
     ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
     if (hovered) {
       ctx.fillStyle = theme.accent;
-      ctx.globalAlpha = 0.18;
+      ctx.globalAlpha = 0.25;
       ctx.fillRect(x + 0.5, y + 0.5, w - 1, h - 1);
       ctx.globalAlpha = 1;
     }
@@ -2185,7 +2403,14 @@ function drawButton(ctx, x, y, w, label, theme, active, hovered) {
   ctx.font = "8px " + theme.mono;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText(label, x + w / 2, y + h / 2 + 1);
+  const cx = x + w / 2;
+  const cy = y + h / 2 + 1;
+  const tcol = active ? theme.asphalt : hovered ? theme.asphalt : theme.sec;
+  if (icon >= 0 && drawIconPixel(ctx, icon, cx, cy, h * 0.66, tcol)) {
+  } else {
+    ctx.fillStyle = tcol;
+    ctx.fillText(label, cx, cy);
+  }
   ctx.restore();
   return { x, y, w, h, active };
 }
@@ -2270,12 +2495,29 @@ function avatarImage(id, appAv) {
     e = { img: null, pending: null, ready: false, failed: false, retryAt: 0, logged: false };
     avatarCache.set(key, e);
   }
-  try {
-    const base = useApp ? "file:///C:/Users/user/AppData/Local/hermes/profiles/" + encodeURIComponent(id) + "/assets/app-avatar.png" : id === "default" ? "file:///C:/Users/user/AppData/Local/hermes/assets/avatar.png" : "file:///C:/Users/user/AppData/Local/hermes/profiles/" + encodeURIComponent(id) + "/assets/avatar.png";
-    const img = new Image();
-    e.pending = img;
-    img.onload = () => {
-      try {
+  if (!e.pending) {
+    e.pending = true;
+    fetchAvatarDataUrl(id, useApp).then((dataUrl) => {
+      if (avatarCache.get(key) !== e) return;
+      e.pending = null;
+      if (!dataUrl) {
+        e.failed = true;
+        e.retryAt = Date.now() + 4e3;
+        if (!e.logged) {
+          e.logged = true;
+          parkErr("avatar load failed:", id);
+        }
+        return;
+      }
+      const img = new Image();
+      e.pending = img;
+      img.onload = () => {
+        if (avatarCache.get(key) !== e) {
+          img.onload = null;
+          img.onerror = null;
+          img.removeAttribute("src");
+          return;
+        }
         const iw = img.naturalWidth || img.width || 1;
         const ih = img.naturalHeight || img.height || 1;
         const scale = Math.min(1, 128 / Math.max(iw, ih));
@@ -2283,37 +2525,53 @@ function avatarImage(id, appAv) {
         thumb.width = Math.max(1, Math.round(iw * scale));
         thumb.height = Math.max(1, Math.round(ih * scale));
         const tctx = thumb.getContext("2d");
-        if (!tctx) throw new Error("avatar thumbnail context unavailable");
+        if (!tctx) {
+          e.failed = true;
+          e.pending = null;
+          return;
+        }
         tctx.drawImage(img, 0, 0, thumb.width, thumb.height);
         e.img = thumb;
         e.ready = true;
-      } catch (err) {
+        img.onload = null;
+        img.onerror = null;
+        img.removeAttribute("src");
+        e.pending = null;
+      };
+      img.onerror = () => {
+        if (avatarCache.get(key) !== e) {
+          img.onload = null;
+          img.onerror = null;
+          img.removeAttribute("src");
+          return;
+        }
         e.failed = true;
-      }
-      img.onload = null;
-      img.onerror = null;
-      img.removeAttribute("src");
+        e.retryAt = Date.now() + 4e3;
+        if (!e.logged) {
+          e.logged = true;
+          parkErr("avatar load failed:", id);
+        }
+        img.onload = null;
+        img.onerror = null;
+        img.removeAttribute("src");
+        e.pending = null;
+      };
+      img.src = dataUrl;
+    }).catch(() => {
+      if (avatarCache.get(key) !== e) return;
       e.pending = null;
-    };
-    img.onerror = () => {
       e.failed = true;
       e.retryAt = Date.now() + 4e3;
-      if (!e.logged) {
-        e.logged = true;
-        parkErr("avatar load failed:", base);
-      }
-      img.onload = null;
-      img.onerror = null;
-      img.removeAttribute("src");
-      e.pending = null;
-    };
-    img.src = base;
-  } catch (err) {
-    e.failed = true;
-    e.retryAt = Date.now() + 4e3;
+    });
   }
   trimCache(avatarCache, MAX_PROFILE_VISUAL_CACHE, releaseAvatarResource);
   return null;
+}
+async function fetchAvatarDataUrl(id, useApp) {
+  if (!REST) return null;
+  const data = await park_rest("/avatar/" + encodeURIComponent(id) + (useApp ? "?app=1" : ""));
+  if (!data || data.ok !== true || !data.dataUrl) return null;
+  return data.dataUrl;
 }
 function pruneProfileVisualCaches(slots) {
   const keep = /* @__PURE__ */ new Set();
@@ -2542,26 +2800,29 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
     hx += w + 6;
   };
   const gwVal = gwInfo && (gwInfo.privateMB || gwInfo.rssMB) ? (gwInfo.staleAt ? "\u2248" : "") + fmtMem(gwInfo.privateMB || gwInfo.rssMB) : "\u2014";
-  chip("GW", gwVal);
-  chip("ON", activeSlots.length + "/" + slots.length);
-  const fleet = gwInfo && gwInfo.fleet;
-  if (fleet && fleet.gates && fleet.gates.total > 0) chip("GATE", fleet.gates.up + "/" + fleet.gates.total);
-  if (fleet && fleet.blockedCron > 0) chip("CRON", "\u2715" + fleet.blockedCron);
-  const btnIdle = drawButton(ctx, W - PAD - 104, 4, 104, "PARK IDLE >24H", theme, false, hoverBtn === "parkIdle");
-  const btnAdd = drawButton(ctx, W - PAD - 104 - 56, 4, 50, "+ CUR", theme, false, hoverBtn === "addCur");
+  if (!compactOn) {
+    chip("GW", gwVal);
+    chip("ON", activeSlots.length + "/" + slots.length);
+    const fleet = gwInfo && gwInfo.fleet;
+    if (fleet && fleet.gates && fleet.gates.total > 0) chip("GATE", fleet.gates.up + "/" + fleet.gates.total);
+    if (fleet && fleet.blockedCron > 0) chip("CRON", "\u2715" + fleet.blockedCron);
+  }
+  const S = 22;
+  const btnIdle = drawButton(ctx, W - PAD - S, 4, S, "PARK IDLE >24H", theme, false, hoverBtn === "parkIdle", ICON_PARK_IDLE);
+  const btnAdd = drawButton(ctx, W - PAD - S - 6 - S, 4, S, "+ CUR", theme, false, hoverBtn === "addCur", ICON_ADD_CUR);
   const zooOn = !!(zoo && zoo.on);
-  const btnZooW = 44;
-  const btnZoo = drawButton(ctx, W - PAD - 104 - 56 - 6 - btnZooW, 4, btnZooW, "ZOO", theme, zooOn, hoverBtn === "zoo");
-  const btnFxW = 40;
-  const btnFx = drawButton(ctx, W - PAD - 104 - 56 - 6 - btnZooW - 6 - btnFxW, 4, btnFxW, "FX", theme, effectsOn, hoverBtn === "fx");
+  const btnZooW = S;
+  const btnZoo = drawButton(ctx, W - PAD - S - 6 - S - 6 - btnZooW, 4, btnZooW, "ZOO", theme, zooOn, hoverBtn === "zoo", ICON_ZOO);
+  const btnFxW = S;
+  const btnFx = drawButton(ctx, W - PAD - S - 6 - S - 6 - btnZooW - 6 - btnFxW, 4, btnFxW, "FX", theme, effectsOn, hoverBtn === "fx", ICON_FX);
   const driveUiX = driveUi || { palette: "gold", profileId: "default" };
   const driveBtnW = 76;
-  const driveBtnX = W - PAD - 104 - 56 - 6 - btnZooW - 6 - btnFxW - 6 - driveBtnW;
-  const btnReloadW = 40;
-  const btnReload = drawButton(ctx, driveBtnX - 6 - btnReloadW, 4, btnReloadW, "RLD", theme, false, hoverBtn === "reload");
-  const btnCompactW = 42;
+  const driveBtnX = W - PAD - S - 6 - S - 6 - btnZooW - 6 - btnFxW - 6 - driveBtnW;
+  const btnReloadW = S;
+  const btnReload = drawButton(ctx, driveBtnX - 6 - btnReloadW, 4, btnReloadW, "RLD", theme, false, hoverBtn === "reload", ICON_RELOAD);
+  const btnCompactW = S;
   const btnCompactX = driveBtnX - 6 - btnReloadW - 6 - btnCompactW;
-  const btnCompact = drawButton(ctx, btnCompactX, 4, btnCompactW, compactOn ? "FULL" : "CMP", theme, compactOn, hoverBtn === "compact");
+  const btnCompact = drawButton(ctx, btnCompactX, 4, btnCompactW, compactOn ? "FULL" : "CMP", theme, compactOn, hoverBtn === "compact", ICON_COMPACT);
   const btnDrive = drawButton(ctx, driveBtnX, 4, driveBtnW, "", theme, false, hoverBtn === "drive");
   const radioRect = { x: driveBtnX + 2, y: 4.5, w: 16, h: 17 };
   const radioCx = driveBtnX + 10;
@@ -2594,8 +2855,16 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
   ctx.fillText("DRIVE", driveBtnX + 46, 12.5);
   ctx.restore();
   if (hitOut) {
-    hitOut.buttons.push({ id: "drivePalette", rect: radioRect }, { id: "drive", rect: btnDrive }, { id: "reload", rect: btnReload }, { id: "zoo", rect: btnZoo }, { id: "fx", rect: btnFx }, { id: "parkIdle", rect: btnIdle }, { id: "addCur", rect: btnAdd }, { id: "compact", rect: btnCompact });
-    parkLog("drawParking: buttons registered=", hitOut.buttons.map((b) => b.id + "=" + JSON.stringify(b.rect)));
+    hitOut.buttons.push(
+      { id: "drivePalette", rect: radioRect, label: "DRIVE palette" },
+      { id: "drive", rect: btnDrive, label: "DRIVE" },
+      { id: "reload", rect: btnReload, label: "Reload caches" },
+      { id: "zoo", rect: btnZoo, label: "ZOO effects" },
+      { id: "fx", rect: btnFx, label: "FX mode" },
+      { id: "parkIdle", rect: btnIdle, label: "PARK IDLE >24H" },
+      { id: "addCur", rect: btnAdd, label: "Add current" },
+      { id: "compact", rect: btnCompact, label: compactOn ? "Full view" : "Compact" }
+    );
   }
   ctx.restore();
   if (compactOn) return 0;
@@ -2716,7 +2985,7 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
     return {
       x: lerp2(g.bayCx, g.W + 90, easeInQuad(u)),
       y: g.laneY,
-      rot: g.rotPark * (1 - smoothstep(0, 0.45, u)),
+      rot: g.rotPark * (1 - smoothstep2(0, 0.45, u)),
       visible: true
     };
   };
@@ -2892,7 +3161,6 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
 }
 var DRIVE_STORAGE_KEY = "drive.v1";
 var COMPACT_STORAGE_KEY = "compact.v1";
-var DRIVE_SCENE_MS = 16e3;
 var DRIVE_VARIANT_MS = 2e4;
 var DRIVE_GOLD = { accent: "#D4AF37", deep: "#D4AF37", ink: "#0F172A", slate: "#0F172A", cream: "#F8F1E1", pale: "#F8F1E1", dark: "#070A12" };
 function hexShade(hex, f) {
@@ -3139,7 +3407,6 @@ function buildDriveCarSprite(pal, variant, tiltDeg) {
 }
 function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx, speedN, tiltDeg, groundAtX, el, frontEdgeSeek, rearEdgeSeek, gRear, gFront, narrowFactor = 1, gRearPx = 0, gFrontPx = 0, curveX = 0, roadGradeAngle = 0, gRearFarPx = 0, gRearFarPy = 0, cameraYaw = 0, cameraPitch = 0, cameraFitError = NaN) {
   const spr = buildDriveCarSprite(pal, variant, tiltDeg);
-  drawDriveCar.lastRenderStats = null;
   const carWn = carW * narrowFactor;
   const scale = carWn / spr.width;
   const carH = carW * (spr.height / spr.width);
@@ -3169,16 +3436,6 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
   ));
   const rearEdgeDist = pivotEdgeDist(pivotRearX);
   const frontEdgeDist = pivotEdgeDist(pivotFrontX);
-  spr.__pivot = {
-    rearX: pivotRearX,
-    frontX: pivotFrontX,
-    rearY: gRear,
-    frontY: gFront,
-    rearEdgeDist,
-    frontEdgeDist,
-    pitch,
-    driftLat
-  };
   const wheelMask = (u) => clamp2(Math.min(Math.abs(u - rearW.u), Math.abs(u - frontW.u)) / 0.14, 0, 1);
   const rearStretch = spr.__smooth ? 1 : pitchClamped > 0 ? 1 + Math.abs(pitchClamped) * 3 : 1 - Math.abs(pitchClamped) * 0.6;
   const destH = carH;
@@ -3188,29 +3445,28 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     return Math.round(dy);
   };
   if (spr.__smooth) {
-    const { RL, R, F } = DRIVE_SPRITE_CONTACTS;
-    let debugOn = false;
-    try {
-      debugOn = localStorage.getItem("ap_drive_debug") === "1";
-    } catch (e) {
-    }
+    const { R, F } = DRIVE_SPRITE_CONTACTS;
     const srcR = { x: R.u * spr.width, y: R.vBot * spr.height };
     const srcF = { x: F.u * spr.width, y: F.vBot * spr.height };
-    const srcRL = { x: RL.u * spr.width, y: RL.vBot * spr.height };
-    const srcDx = srcF.x - srcR.x;
-    const srcDy = srcF.y - srcR.y;
-    const srcLen = Math.hypot(srcDx, srcDy);
-    const dstDx = gFrontPx - gRearPx;
-    const dstDy = gFront - gRear;
-    const dstLen = Math.hypot(dstDx, dstDy);
-    const validAxis = Number.isFinite(dstDx) && Number.isFinite(dstDy) && dstDx > 1 && dstLen > 1 && srcLen > 1;
-    const spriteScale = validAxis ? dstLen / srcLen : carW / spr.width;
+    const transform = computeRigidTransform(
+      srcR,
+      srcF,
+      null,
+      gRearPx,
+      gRear,
+      gFrontPx,
+      gFront,
+      carW,
+      spr.width,
+      spr.height
+    );
+    const pose = computeUprightSpritePose(transform.spriteScale, roadGradeAngle);
+    const spriteScale = pose.spriteScale;
+    const rot = pose.rot;
     const drawW = spr.width * spriteScale;
     const drawH = spr.height * spriteScale;
-    const sourceAngle = Math.atan2(srcDy, srcDx);
-    const targetAngle = validAxis ? Math.atan2(dstDy, dstDx) : sourceAngle;
-    const rot = Math.atan2(Math.sin(targetAngle - sourceAngle), Math.cos(targetAngle - sourceAngle));
-    const px = validAxis ? gRearPx : cx - drawW / 2 + R.u * drawW;
+    const validAxis = Number.isFinite(transform.dstLen) && transform.dstLen > 1;
+    const px = validAxis ? transform.px : cx - drawW / 2 + R.u * drawW;
     const py = gRear;
     ctx.save();
     ctx.translate(px, py);
@@ -3218,102 +3474,6 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     ctx.scale(spriteScale, spriteScale);
     ctx.drawImage(spr, -srcR.x, -srcR.y);
     ctx.restore();
-    const cA = Math.cos(rot);
-    const sA = Math.sin(rot);
-    const mapContact = (pt) => {
-      const dx = (pt.x - srcR.x) * spriteScale;
-      const dy = (pt.y - srcR.y) * spriteScale;
-      return {
-        x: px + dx * cA - dy * sA,
-        y: py + dx * sA + dy * cA
-      };
-    };
-    const pRL = mapContact(srcRL);
-    const pF = mapContact(srcF);
-    const hasRearFarTarget = Number.isFinite(gRearFarPx) && Number.isFinite(gRearFarPy) && (gRearFarPx !== 0 || gRearFarPy !== 0);
-    const rlError = hasRearFarTarget ? {
-      dx: gRearFarPx - pRL.x,
-      dy: gRearFarPy - pRL.y,
-      distance: Math.hypot(gRearFarPx - pRL.x, gRearFarPy - pRL.y)
-    } : null;
-    const axleError = validAxis ? Math.hypot(pF.x - gFrontPx, pF.y - gFront) : NaN;
-    drawDriveCar.lastRenderStats = {
-      rotationRad: rot,
-      scale: spriteScale,
-      scaleX: spriteScale,
-      scaleY: spriteScale,
-      drawW,
-      drawH,
-      axleError,
-      rlError: rlError ? rlError.distance : NaN,
-      rlErrorX: rlError ? rlError.dx : NaN,
-      rlErrorY: rlError ? rlError.dy : NaN,
-      transformMode: "rigid",
-      cameraYaw,
-      cameraPitch,
-      cameraFitError,
-      roadGradeAngle
-    };
-    if (debugOn) {
-      const label = (x, y, text, col) => {
-        ctx.font = "10px monospace";
-        const w = ctx.measureText(text).width;
-        ctx.fillStyle = "rgba(0,0,0,0.75)";
-        ctx.fillRect(x - 2, y - 10, w + 4, 12);
-        ctx.fillStyle = col;
-        ctx.fillText(text, x, y);
-      };
-      ctx.fillStyle = "#00a2ff";
-      ctx.beginPath();
-      ctx.arc(pRL.x, pRL.y, 4, 0, 6.2832);
-      ctx.fill();
-      ctx.fillStyle = "#00ff00";
-      ctx.beginPath();
-      ctx.arc(px, py, 4, 0, 6.2832);
-      ctx.fill();
-      ctx.fillStyle = "#ff0000";
-      ctx.beginPath();
-      ctx.arc(pF.x, pF.y, 4, 0, 6.2832);
-      ctx.fill();
-      if (validAxis) {
-        ctx.strokeStyle = "#ffff00";
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.arc(gFrontPx, gFront, 7, 0, 6.2832);
-        ctx.stroke();
-      }
-      if (hasRearFarTarget) {
-        ctx.strokeStyle = "#ffff00";
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.arc(gRearFarPx, gRearFarPy, 7, 0, 6.2832);
-        ctx.stroke();
-        ctx.fillStyle = "#ffff00";
-        ctx.font = "10px monospace";
-        ctx.fillText("RL tgt", gRearFarPx + 10, gRearFarPy - 4);
-      }
-      if (rlError) {
-        ctx.save();
-        ctx.strokeStyle = "#ff00ff";
-        ctx.lineWidth = 1.5;
-        ctx.setLineDash([4, 3]);
-        ctx.beginPath();
-        ctx.moveTo(pRL.x, pRL.y);
-        ctx.lineTo(gRearFarPx, gRearFarPy);
-        ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.restore();
-      }
-      label(pRL.x - 24, pRL.y + 4, "RL", "#00a2ff");
-      label(px + 8, py - 14, "R", "#00ff00");
-      label(pF.x + 8, pF.y - 4, "F", "#ff0000");
-      label(
-        12,
-        ctx.canvas.height - 10,
-        `mode=RIGID rot=${(rot * 57.3).toFixed(2)}\xB0 scale=${spriteScale.toFixed(3)} drawW=${drawW.toFixed(0)} axleErr=${Number.isFinite(axleError) ? axleError.toFixed(3) : "n/a"}px rlErr=${Number.isFinite(rlError?.distance) ? rlError.distance.toFixed(3) : "n/a"}px`,
-        "#ffffff"
-      );
-    }
     ctx.restore();
     return drawH;
   }
@@ -3337,7 +3497,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     const stw = Math.min(strip, spr.width - sx);
     const u = (sx + stw / 2) / spr.width;
     const cA = contactAt(u);
-    const cv = cA.cv;
+    const cv2 = cA.cv;
     const gy = cA.gy;
     const dy = springDyAt(u);
     const driftT = clamp2((u - rearW.u) / Math.max(0.05, frontW.u - rearW.u), 0, 1);
@@ -3351,7 +3511,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     const driftX = rawDriftX;
     let dh = destH;
     if (u <= rearW.u + 0.17) dh = destH * rearStretch;
-    const drawY = gy + dy - cv * dh + 7 + 11 * clamp2((rearW.u - u) / Math.max(0.05, rearW.u), 0, 1) - yLift;
+    const drawY = gy + dy - cv2 * dh + 7 + 11 * clamp2((rearW.u - u) / Math.max(0.05, rearW.u), 0, 1) - yLift;
     ctx.drawImage(
       spr,
       sx,
@@ -3538,10 +3698,6 @@ var ROAD_OBJECT_MAX_HEIGHT = Object.freeze({ gas: 0.4, motel: 0.36, truck: 0.25,
 var ROAD_OBJECT_EVENT_SPACING = 128;
 var ROAD_OBJECT_SPAWN_CHANCE = 0.45;
 function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
-  if (!drawDrive.__diagLogged) {
-    drawDrive.__diagLogged = true;
-    parkLog("[agent-parking] drawDrive active, camera diagnostic v2 enabled");
-  }
   const o = opts || {};
   const pal = drivePaletteFor(o.palette || "gold", o.profileId || "default");
   const tSec = tNow / 1e3;
@@ -3554,162 +3710,20 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   const shotState = drawDrive.shotState;
   const suspensionState = drawDrive.suspensionState;
   if (hitOut) {
-    hitOut.cols = /* @__PURE__ */ new Map();
-    hitOut.buttons = [];
-    hitOut.cars = /* @__PURE__ */ new Map();
+    hitOut.cols ??= /* @__PURE__ */ new Map();
+    hitOut.buttons ??= [];
+    hitOut.cars ??= /* @__PURE__ */ new Map();
+    hitOut.cols.clear();
+    hitOut.cars.clear();
+    hitOut.buttons.length = 0;
     hitOut.popup = null;
     hitOut.driveExit = driveExitRect(W);
   }
-  const DIAG_RING_SIZE = 21;
-  const DIAG_FRAMES_AFTER_TRIGGER = 10;
-  let diagRing = [];
-  let diagRingIdx = 0;
-  let diagTriggered = false;
-  let diagFramesAfterTrigger = 0;
-  let diagTriggerFrameIdx = -1;
-  function diagBuildPoseAnchored(yaw, pitch, cameraZ, anchor, anchorScreen2, focal, vp, near) {
-    const sy = Math.sin(yaw);
-    const cy = Math.cos(yaw);
-    const sp = Math.sin(pitch);
-    const cp = Math.cos(pitch);
-    const qx = (anchorScreen2.x - vp.x) / focal;
-    const qy = (vp.y - anchorScreen2.y) / focal;
-    const dzWorld = anchor.z - cameraZ;
-    const a11 = cy - qx * sy * cp;
-    const a12 = qx * sp;
-    const a21 = sy * sp - qy * sy * cp;
-    const a22 = cp + qy * sp;
-    const b1 = dzWorld * (sy + qx * cy * cp);
-    const b2 = dzWorld * (qy * cy * cp - cy * sp);
-    const det = a11 * a22 - a12 * a21;
-    if (!Number.isFinite(det) || Math.abs(det) < 1e-8) {
-      return { ok: false, reason: "INVALID_DETERMINANT", det };
-    }
-    const relCameraX = (b1 * a22 - a12 * b2) / det;
-    const relCameraY = (a11 * b2 - b1 * a21) / det;
-    const cameraX = anchor.x - relCameraX;
-    const cameraY = anchor.y - relCameraY;
-    const cameraDepthAt2 = (X, Y, Z) => {
-      const dx = X - cameraX;
-      const dy = Y - cameraY;
-      const dz = Z - cameraZ;
-      return sy * cp * dx - sp * dy + cy * cp * dz;
-    };
-    const project2 = (X, Y, Z) => {
-      const dx = X - cameraX;
-      const dy = Y - cameraY;
-      const dz = Z - cameraZ;
-      const cameraXCoord = cy * dx - sy * dz;
-      const cameraYCoord = sy * sp * dx + cp * dy + cy * sp * dz;
-      const cameraZCoord = cameraDepthAt2(X, Y, Z);
-      const safeDepth = Math.max(cameraZCoord, near);
-      const scale = focal / safeDepth;
-      return { x: vp.x + cameraXCoord * scale, y: vp.y - cameraYCoord * scale, s: scale, z: Z, cameraDepth: cameraZCoord };
-    };
-    return { ok: true, reason: null, yaw, pitch, camX: cameraX, camY: cameraY, cameraDepthAt: cameraDepthAt2, project: project2 };
-  }
-  function diagWrapAngle(a) {
-    return Math.atan2(Math.sin(a), Math.cos(a));
-  }
-  function diagEvaluatePose(camera, anchor, front, rearFar, contacts, frame, near) {
-    const pR = camera.project(anchor.x, anchor.y, anchor.z);
-    const pF = camera.project(front.x, front.y, front.z);
-    const pRL = camera.project(rearFar.x, rearFar.y, rearFar.z);
-    if (pR.cameraDepth <= near) return { ok: false, reason: "R_BEHIND_NEAR", pR, pF, pRL };
-    if (pF.cameraDepth <= near) return { ok: false, reason: "F_BEHIND_NEAR", pR, pF, pRL };
-    if (pRL.cameraDepth <= near) return { ok: false, reason: "RL_BEHIND_NEAR", pR, pF, pRL };
-    const vRF = { x: pF.x - pR.x, y: pF.y - pR.y };
-    const vRRL = { x: pRL.x - pR.x, y: pRL.y - pR.y };
-    const lenRF = Math.hypot(vRF.x, vRF.y);
-    const lenRRL = Math.hypot(vRRL.x, vRRL.y);
-    if (!Number.isFinite(lenRF) || !Number.isFinite(lenRRL) || lenRF < 1e-6 || lenRRL < 1e-6) {
-      return { ok: false, reason: "DEGENERATE_RF", pR, pF, pRL, lenRF, lenRRL };
-    }
-    const sourceAngle = Math.atan2(
-      contacts.F.vBot * contacts.height - contacts.R.vBot * contacts.height,
-      contacts.F.u * contacts.width - contacts.R.u * contacts.width
-    );
-    const projectedAngle = Math.atan2(vRF.y, vRF.x);
-    const rotation = diagWrapAngle(projectedAngle - sourceAngle);
-    const scale = lenRF / Math.hypot(
-      (contacts.F.u - contacts.R.u) * contacts.width,
-      (contacts.F.vBot - contacts.R.vBot) * contacts.height
-    );
-    if (!Number.isFinite(scale) || scale <= 0) {
-      return { ok: false, reason: "INVALID_SCALE", pR, pF, pRL, scale };
-    }
-    const c = Math.cos(rotation);
-    const s = Math.sin(rotation);
-    const srcRRLx = (contacts.RL.u - contacts.R.u) * contacts.width;
-    const srcRRLy = (contacts.RL.vBot - contacts.R.vBot) * contacts.height;
-    const farDx = srcRRLx * scale;
-    const farDy = srcRRLy * scale;
-    const predictedRL = { x: pR.x + farDx * c - farDy * s, y: pR.y + farDx * s + farDy * c };
-    const rlErrorPx = Math.hypot(pRL.x - predictedRL.x, pRL.y - predictedRL.y);
-    const rlErrorRatio = rlErrorPx / Math.max(1, lenRF);
-    const pointVisibility = (p) => {
-      if (!frame) return 1;
-      const mx = Math.max(1, frame.width * 0.045);
-      const my = Math.max(1, frame.height * 0.045);
-      const vx = clamp2(Math.min(p.x, frame.width - p.x) / mx, 0, 1);
-      const vy = clamp2(Math.min(p.y, frame.height - p.y) / my, 0, 1);
-      return vx * vy;
-    };
-    const rlVisibility = Math.max(pointVisibility(predictedRL), pointVisibility(pRL));
-    const visibleRlErrorRatio = rlErrorRatio * rlVisibility;
-    const screenCarHeading = Math.atan2(pF.y - pR.y, pF.x - pR.x);
-    return {
-      ok: true,
-      reason: null,
-      pR,
-      pF,
-      pRL,
-      rlErrorPx,
-      rlErrorRatio,
-      visibleRlErrorRatio,
-      screenCarHeading,
-      rlVisibility,
-      projectedAngle,
-      sourceAngle,
-      rotation,
-      scale
-    };
-  }
-  function diagRecord(entry) {
-    if (diagTriggered && diagFramesAfterTrigger >= DIAG_FRAMES_AFTER_TRIGGER) return;
-    diagRing[diagRingIdx] = entry;
-    diagRingIdx = (diagRingIdx + 1) % DIAG_RING_SIZE;
-    if (!diagTriggered && entry.fitError === Infinity) {
-      diagTriggered = true;
-      diagTriggerFrameIdx = (diagRingIdx - 1 + DIAG_RING_SIZE) % DIAG_RING_SIZE;
-      diagFramesAfterTrigger = 0;
-    } else if (diagTriggered) {
-      diagFramesAfterTrigger++;
-      if (diagFramesAfterTrigger >= DIAG_FRAMES_AFTER_TRIGGER) diagDump();
-    }
-  }
-  function diagDump() {
-    parkErr("[DRIVE DIAG] ============ FOLLOW fitError=Infinity SNAPSHOT ============");
-    const startIdx = (diagTriggerFrameIdx - 10 + DIAG_RING_SIZE) % DIAG_RING_SIZE;
-    for (let i = 0; i < DIAG_RING_SIZE; i++) {
-      const idx = (startIdx + i) % DIAG_RING_SIZE;
-      const e = diagRing[idx];
-      if (!e) continue;
-      const m = idx === diagTriggerFrameIdx ? " >>> TRIGGER <<<" : "";
-      parkErr(`[DRIVE DIAG] frame ${i}${m}: carZ=${e.carZ.toFixed(2)} camZ=${e.camZ.toFixed(2)} cameraWorldZ=${e.cameraWorldZ.toFixed(2)} dzWorld=${e.dzWorld.toFixed(3)} carGap=${e.carGap.toFixed(3)} cameraDolly=${e.cameraDolly.toFixed(3)} fitError=${e.fitError} mode=${e.mode} seedYaw=${e.seedYaw.toFixed(3)} seedPitch=${e.seedPitch.toFixed(3)}`);
-    }
-    const te = diagRing[diagTriggerFrameIdx];
-    if (te) {
-      parkErr("[DRIVE DIAG] ============ TRIGGER FRAME DETAIL ============");
-      parkErr(JSON.stringify(te, null, 2));
-    }
-    parkErr("[DRIVE DIAG] =========================================================");
-  }
   const aspect = clamp2(W / Math.max(1, H), 1, 3);
   const wideT = clamp2((aspect - 1) / 2, 0, 1);
-  let sceneHorizonY = H * 0.31;
-  let VP = { x: W * 0.69, y: sceneHorizonY };
-  let FOCAL = H * 1.5;
+  let sceneHorizonY = H * 0.25;
+  let VP = { x: W * 0.5, y: sceneHorizonY };
+  let FOCAL = H * (1.7 + 0.9 * wideT);
   const roadYAt2 = (z) => 2.1 * Math.sin(z * 0.021) + 1.05 * Math.sin(z * 0.047 + 1.7) + 0.45 * Math.sin(z * 0.11 + 0.6);
   const roadXAt2 = (z) => 5 * Math.sin(z * 85e-4 + 0.4) + 2.2 * Math.sin(z * 0.021 + 2.1);
   const nowTs = tNow;
@@ -3727,43 +3741,24 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   drawDrive.latCurrent = motionState.latCurrent;
   drawDrive.latTarget = motionState.latTarget;
   const speedN = motion.speedN;
-  const camZ = motion.camZ;
   const carZ = motion.carZW;
   const carGap = motion.carGap;
+  const cameraGap = clamp2(carGap + 5.1 - 7 * wideT, 5, 10);
+  const camZ = carZ - cameraGap - motion.cameraDolly;
   const roadGradeRad = motion.roadGradeRad;
   const roadGradeN = motion.roadGradeN;
   const carLatOff = motion.carLatOff;
   const carXW = motion.carXW;
-  const cameraWorldZ = camZ - motion.cameraDolly;
+  const cameraWorldZ = camZ;
   const frontTravelTime = DRIVE_WHEELBASE / Math.max(motion.speedMps, 2.5);
   const frontLatOff = clamp2(
     carLatOff + motion.lateralVelocityMps * frontTravelTime,
     DRIVE_LAT_MIN,
     DRIVE_LAT_MAX
   );
-  drawDrive.cameraDolly = motion.cameraDolly;
-  const lookHeading = motion.previewHeadingDelta;
-  const lookGrade = motion.previewGradeRad;
-  const turnIntensity = clamp2(
-    Math.abs(motion.previewCurvatureInvM) / 0.16,
-    0,
-    1
-  );
-  const turnLead = clamp2(
-    lookHeading * 0.12,
-    -0.025,
-    0.025
-  );
-  VP = {
-    x: W * clamp2(0.69 + turnLead, 0.64, 0.74),
-    y: H * clamp2(
-      0.31 - lookGrade * 0.16,
-      0.27,
-      0.36
-    )
-  };
+  VP = { x: W * 0.5, y: H * 0.25 };
   sceneHorizonY = VP.y;
-  FOCAL = H * 1.5;
+  FOCAL = H * (1.7 + 0.9 * wideT);
   const susp = updateSuspension(
     suspensionState,
     motion.verticalAccelMps2,
@@ -3792,6 +3787,11 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     y: roadYAt2(rearZ),
     z: rearZ
   };
+  const cameraRoadAnchor = {
+    x: roadXAt2(rearZ) + DRIVE_LAT_START,
+    y: roadYAt2(rearZ),
+    z: rearZ
+  };
   const cameraFront = {
     x: frontX,
     y: roadYAt2(frontZ),
@@ -3803,94 +3803,26 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     z: rearFarZ
   };
   const anchorScreen = {
-    x: W * (0.46 - 0.03 * wideT),
-    y: H * (0.8 + 0.015 * wideT)
+    x: W * 0.595,
+    y: H * 0.8
   };
-  const shotIntent = updateShotDirector(shotState, motion.carZW, motion.lookahead);
-  const isCinematic = shotIntent.mode === SHOT_MODE_APPROACH || shotIntent.mode === SHOT_MODE_SWEEP || shotIntent.mode === SHOT_MODE_HOLD || shotIntent.mode === SHOT_MODE_RECOVER;
-  const cameraMode = isCinematic ? CAMERA_MODE_CINEMATIC : CAMERA_MODE_FOLLOW;
-  const motionYawOffset = clamp2(
-    motion.yawRateRadS * 0.3,
-    -0.15,
-    0.15
-  );
-  const yawOffsetTarget = clamp2(
-    lookHeading * 0.88,
-    -0.18,
-    0.18
-  );
-  const pitchOffsetTarget = clamp2(
-    (driveKeys.brake ? 1 : 0) * 0.055 - (driveKeys.accel && !driveKeys.brake ? 1 : 0) * 0.035 - lookGrade * 0.04,
-    -0.075,
-    0.085
-  );
-  const intentAlpha = dtDrive > 0 ? 1 - Math.exp(-dtDrive / 0.45) : 0;
-  drawDrive.cameraIntentYaw = (drawDrive.cameraIntentYaw || 0) + (yawOffsetTarget - (drawDrive.cameraIntentYaw || 0)) * intentAlpha;
-  drawDrive.cameraIntentPitch = (drawDrive.cameraIntentPitch || 0) + (pitchOffsetTarget - (drawDrive.cameraIntentPitch || 0)) * intentAlpha;
-  const previousShotMode = drawDrive.shotMode || SHOT_MODE_FOLLOW;
-  const diagSnapshot = {
-    carZ: motion.carZW,
-    camZ,
-    cameraWorldZ,
-    cameraDolly: motion.cameraDolly,
-    carGap: motion.carGap,
-    dzWorld: motion.carZW - cameraWorldZ,
-    speedMps: motion.speedMps,
-    dtDrive,
-    latCurrent: motionState.latCurrent,
-    latTarget: motionState.latTarget,
-    focal: FOCAL,
-    vp: { x: VP.x, y: VP.y },
-    anchorScreen: { x: anchorScreen.x, y: anchorScreen.y },
-    near: 2.2,
-    seedYaw: Number.isFinite(drawDrive.cameraYaw) ? drawDrive.cameraYaw : -0.12,
-    seedPitch: Number.isFinite(drawDrive.cameraPitch) ? drawDrive.cameraPitch : 0.18,
-    R: { x: cameraRear.x, y: cameraRear.y, z: cameraRear.z },
-    F: { x: cameraFront.x, y: cameraFront.y, z: cameraFront.z },
-    RL: { x: cameraRearFar.x, y: cameraRearFar.y, z: cameraRearFar.z },
-    fitError: null,
-    mode: null,
-    yaw: null,
-    pitch: null,
-    visibleRlErrorRatio: null,
-    acceptedFraction: null,
-    diag: null
-  };
-  if (isCinematic && previousShotMode === SHOT_MODE_FOLLOW) {
-    const seedYaw = Number.isFinite(drawDrive.cameraYaw) ? drawDrive.cameraYaw : -0.12;
-    const seedPitch = Number.isFinite(drawDrive.cameraPitch) ? drawDrive.cameraPitch : 0.18;
-    const relativeYaw = seedYaw - motion.pathHeadingRad;
-    drawDrive.cinematicBaseRelativeYaw = Math.atan2(
-      Math.sin(relativeYaw),
-      Math.cos(relativeYaw)
-    );
-    drawDrive.cinematicBasePitch = seedPitch;
-  } else if (!isCinematic) {
-    drawDrive.cinematicBaseRelativeYaw = null;
-    drawDrive.cinematicBasePitch = null;
-  }
-  const effectiveFocal = FOCAL / (shotIntent.cameraRangeTarget || 1);
+  const shotIntent = updateShotDirector(shotState, motion);
   const cameraPose = solveDriveCameraPose({
-    focal: effectiveFocal,
+    focal: FOCAL,
     vp: VP,
     cameraZ: cameraWorldZ,
     anchor: cameraRear,
+    cameraAnchor: cameraRoadAnchor,
+    snapToFit: drawDrive.cameraNeedsInitialFit === true,
     front: cameraFront,
     rearFar: cameraRearFar,
     anchorScreen,
     contacts: DRIVE_SPRITE_CONTACTS,
-    mode: cameraMode,
-    pathHeading: motion.pathHeadingRad,
-    sideLookYaw: shotIntent.sideLookYaw,
-    cameraRange: shotIntent.cameraRangeTarget * 7,
-    // kept for API compat (unused)
-    cameraHeight: 1.6,
-    motionYawOffset,
-    cinematicBaseRelativeYaw: drawDrive.cinematicBaseRelativeYaw,
-    cinematicBasePitch: drawDrive.cinematicBasePitch,
-    // FOLLOW-mode desired offsets (only used in FOLLOW mode).
-    desiredYawOffset: drawDrive.cameraIntentYaw,
-    desiredPitchOffset: drawDrive.cameraIntentPitch,
+    mode: CAMERA_MODE_FOLLOW,
+    desiredYawOffset: 0,
+    // ~1.15° less downward pitch. FOLLOW still clips this against its
+    // existing R/F/RL movement envelope; no contact point is moved.
+    desiredPitchOffset: -0.02,
     maxRlErrorRatio: drawDrive.cameraErrorLimit,
     frame: { width: W, height: H },
     dt: dtDrive,
@@ -3899,112 +3831,10 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       pitch: Number.isFinite(drawDrive.cameraPitch) ? drawDrive.cameraPitch : 0.18
     }
   });
-  diagSnapshot.fitError = cameraPose.fitError;
-  diagSnapshot.mode = cameraPose.mode;
-  diagSnapshot.yaw = cameraPose.yaw;
-  diagSnapshot.pitch = cameraPose.pitch;
-  diagSnapshot.visibleRlErrorRatio = cameraPose.visibleRlErrorRatio;
-  diagSnapshot.acceptedFraction = cameraPose.acceptedFraction;
-  if (cameraPose.fitError === Infinity && !diagTriggered) {
-    const diagCam = diagBuildPoseAnchored(
-      diagSnapshot.seedYaw,
-      diagSnapshot.seedPitch,
-      diagSnapshot.cameraWorldZ,
-      diagSnapshot.R,
-      diagSnapshot.F,
-      diagSnapshot.RL,
-      diagSnapshot.focal,
-      diagSnapshot.vp,
-      diagSnapshot.near
-    );
-    if (diagCam.ok) {
-      const diagEv = diagEvaluatePose(
-        diagCam,
-        diagSnapshot.R,
-        diagSnapshot.F,
-        diagSnapshot.RL,
-        DRIVE_SPRITE_CONTACTS,
-        { width: W, height: H },
-        diagSnapshot.near
-      );
-      diagSnapshot.diag = {
-        buildPoseOk: true,
-        evaluateReason: diagEv.ok ? null : diagEv.reason,
-        camX: diagCam.camX,
-        camY: diagCam.camY,
-        depthR: diagEv.ok ? diagEv.pR.cameraDepth : null,
-        depthF: diagEv.ok ? diagEv.pF.cameraDepth : null,
-        depthRL: diagEv.ok ? diagEv.pRL.cameraDepth : null,
-        projR: diagEv.ok ? { x: diagEv.pR.x, y: diagEv.pR.y } : null,
-        projF: diagEv.ok ? { x: diagEv.pF.x, y: diagEv.pF.y } : null,
-        projRL: diagEv.ok ? { x: diagEv.pRL.x, y: diagEv.pRL.y } : null,
-        ...diagEv.ok ? {} : { reason: diagEv.reason }
-      };
-    } else {
-      diagSnapshot.diag = {
-        buildPoseOk: false,
-        evaluateReason: diagCam.reason,
-        det: diagCam.det
-      };
-    }
-    const yawProbeCam = diagBuildPoseAnchored(
-      diagSnapshot.seedYaw + 1e-4,
-      diagSnapshot.seedPitch,
-      diagSnapshot.cameraWorldZ,
-      diagSnapshot.R,
-      diagSnapshot.F,
-      diagSnapshot.RL,
-      diagSnapshot.focal,
-      diagSnapshot.vp,
-      diagSnapshot.near
-    );
-    const pitchProbeCam = diagBuildPoseAnchored(
-      diagSnapshot.seedYaw,
-      diagSnapshot.seedPitch + 1e-4,
-      diagSnapshot.cameraWorldZ,
-      diagSnapshot.R,
-      diagSnapshot.F,
-      diagSnapshot.RL,
-      diagSnapshot.focal,
-      diagSnapshot.vp,
-      diagSnapshot.near
-    );
-    diagSnapshot.diag.yawProbeOk = yawProbeCam.ok;
-    diagSnapshot.diag.pitchProbeOk = pitchProbeCam.ok;
-    if (yawProbeCam.ok) {
-      const yp = diagEvaluatePose(yawProbeCam, diagSnapshot.R, diagSnapshot.F, diagSnapshot.RL, DRIVE_SPRITE_CONTACTS, { width: W, height: H }, diagSnapshot.near);
-      diagSnapshot.diag.yawProbeReason = yp.ok ? null : yp.reason;
-      diagSnapshot.diag.yawProbeDepthR = yp.ok ? yp.pR.cameraDepth : null;
-    }
-    if (pitchProbeCam.ok) {
-      const pp = diagEvaluatePose(pitchProbeCam, diagSnapshot.R, diagSnapshot.F, diagSnapshot.RL, DRIVE_SPRITE_CONTACTS, { width: W, height: H }, diagSnapshot.near);
-      diagSnapshot.diag.pitchProbeReason = pp.ok ? null : pp.reason;
-      diagSnapshot.diag.pitchProbeDepthR = pp.ok ? pp.pR.cameraDepth : null;
-    }
-  }
-  diagRecord(diagSnapshot);
-  const shotSnapshot = [
-    shotIntent.mode,
-    cameraPose.mode,
-    shotIntent.side
-  ].join(":");
-  if (drawDrive.lastShotSnapshot !== shotSnapshot) {
-    drawDrive.lastShotSnapshot = shotSnapshot;
-    parkLog(
-      `[SHOT] z=${motion.carZW.toFixed(2)} director=${shotIntent.mode} phase=${shotIntent.phase.toFixed(2)} side=${shotIntent.side} targetYaw=${(shotIntent.sideLookYaw * 180 / Math.PI).toFixed(1)}\xB0 camera=${cameraPose.mode} actualYaw=${(cameraPose.yaw * 180 / Math.PI).toFixed(1)}\xB0 accepted=${cameraPose.acceptedFraction?.toFixed(3)} fit=${cameraPose.fitError} baseRl=${cameraPose.baselineRlErrorRatio != null ? cameraPose.baselineRlErrorRatio.toFixed(4) : "-"} allowRl=${cameraPose.allowedRlErrorRatio != null ? cameraPose.allowedRlErrorRatio.toFixed(4) : "-"} env=${cameraPose.withinCinematicEnvelope ?? "-"} fb=${cameraPose.fallbackReason || "-"} rlb=${cameraPose.rateLimitBlocked ? "B" : "-"} rle=${cameraPose.rateLimitEmergency ? "E" : "-"} ay=${((cameraPose.appliedYawStep ?? 0) * 180 / Math.PI).toFixed(1)}\xB0 ap=${((cameraPose.appliedPitchStep ?? 0) * 180 / Math.PI).toFixed(1)}\xB0`
-    );
-  }
-  if (motion.carZW >= 220 && !drawDrive.shot220Logged) {
-    drawDrive.shot220Logged = true;
-    parkLog(
-      `[SHOT PROBE 220] z=${motion.carZW.toFixed(2)} director=${shotIntent.mode} camera=${cameraPose.mode}`
-    );
-  }
   drawDrive.cameraYaw = cameraPose.yaw;
+  drawDrive.cameraNeedsInitialFit = false;
   drawDrive.cameraPitch = cameraPose.pitch;
   drawDrive.cameraFitError = cameraPose.fitError;
-  drawDrive.cameraRlError = cameraPose.rlErrorRatio;
-  drawDrive.cameraAcceptedFraction = cameraPose.acceptedFraction;
   drawDrive.cameraMode = cameraPose.mode;
   drawDrive.shotMode = shotIntent.mode;
   drawDrive.shotPhase = shotIntent.phase;
@@ -4023,14 +3853,13 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
   drawDrive.cameraRelativeYaw = cameraPose.cameraRelativeYaw ? cameraPose.cameraRelativeYaw : actualCameraRelativeYaw;
   const screenCarHeadingDeg = (cameraPose.screenCarHeading || 0) * 180 / Math.PI;
   const skyDarkAmt = [0.72, 0.58, 0.82, 0.66];
-  const sceneDurS = DRIVE_SCENE_MS / 1e3;
-  const sceneClock = el / sceneDurS;
-  const procCycle = Math.floor(sceneClock);
-  const scenePhase = fract(sceneClock);
+  const sceneState = getDriveSceneState(carZ);
+  const procCycle = sceneState.cycle;
+  const scenePhase = sceneState.phase;
   const hasManualScene = Number.isInteger(o.sceneIndex) && o.sceneIndex >= 0;
-  const sceneIdx = hasManualScene ? o.sceneIndex % 4 : procCycle % 4;
+  const sceneIdx = hasManualScene ? o.sceneIndex % 4 : sceneState.sceneIndex;
   const nextScene = (sceneIdx + 1) % 4;
-  const sceneBlend = hasManualScene ? 0 : smoothstep(0.78, 1, scenePhase);
+  const sceneBlend = hasManualScene ? 0 : sceneState.blend;
   const skyCol = mixHex(pal.accent, pal.dark, skyDarkAmt[sceneIdx]);
   const nextSkyCol = mixHex(pal.accent, pal.dark, skyDarkAmt[nextScene]);
   pxRect(ctx, 0, 0, W, H, pal.accent);
@@ -4049,27 +3878,6 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     pxRect(ctx, 0, 0, W, sceneHorizonY + 2, nextSkyCol);
     ctx.restore();
   }
-  for (let i = 0; i < 22; i++) {
-    const sx = driveRnd(i, 31) * W;
-    const sy = driveRnd(i, 32) * sceneHorizonY * 0.75;
-    const tw = 0.35 + 0.4 * Math.abs(
-      Math.sin(tSec * (0.7 + driveRnd(i, 33)) + i)
-    );
-    pxRect(
-      ctx,
-      sx,
-      sy,
-      driveRnd(i, 34) > 0.8 ? 3 : 2,
-      2,
-      pal.cream,
-      tw * 0.7
-    );
-  }
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(0, 0, W, sceneHorizonY + 2);
-  ctx.clip();
-  const transitionTravel = H * 0.72;
   if (sceneBlend <= 1e-3) {
     drawDriveScene(
       ctx,
@@ -4091,10 +3899,10 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       pal,
       sceneIdx,
       tSec,
-      1,
+      1 - sceneBlend,
       procCycle,
       sceneHorizonY,
-      sceneBlend * transitionTravel
+      0
     );
     drawDriveScene(
       ctx,
@@ -4103,10 +3911,10 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       pal,
       nextScene,
       tSec,
-      1,
+      sceneBlend,
       procCycle + 1,
       sceneHorizonY,
-      (1 - sceneBlend) * transitionTravel
+      0
     );
   }
   ctx.restore();
@@ -4595,10 +4403,10 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const isNarrow = W < 600;
     const carW2 = clamp2(
       2.1 * carScale,
-      W * 0.28,
+      W / 3,
       W * 0.46
     );
-    const narrowFactor2 = clamp2(1 - Math.abs(carLatOff) / 4.1 * 0.35, 0.65, 1);
+    const narrowFactor2 = 1;
     const carCx2 = carGroundP ? carGroundP.x : W * (isNarrow ? 0.45 : 0.3);
     const roadPitchDeg2 = Math.atan((roadYAt2(carZ + 3.2) - roadYAt2(carZ - 3.2)) / 6.4) * (180 / Math.PI);
     const carBaseY2 = clamp2(carGroundP ? carGroundP.y : H * 0.8, H * 0.55, H * 1.05) - heavePx * 0.12;
@@ -4707,12 +4515,39 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     const zA = camZ + 0.6;
     const zB = camZ + 3.2;
     const atP = (zz, lat) => [roadXAt2(zz) + lat, roadYAt2(zz), zz];
-    const latE = clamp2(8e3 * Math.max(2.2, cameraDepthAt(roadXAt2(camZ + 0.6), roadYAt2(camZ + 0.6), camZ + 0.6)) / FOCAL - 20, 0, 170);
-    quadW([atP(zB, -roadHalfW - latE), atP(zB, -roadHalfW), atP(zA, -roadHalfW), atP(zA, -roadHalfW - latE)], pal.accent);
-    quadW([atP(zB, roadHalfW), atP(zB, roadHalfW + latE), atP(zA, roadHalfW + latE), atP(zA, roadHalfW)], pal.accent);
-    quadW([atP(zB, -roadHalfW), atP(zB, roadHalfW), atP(zA, roadHalfW), atP(zA, -roadHalfW)], pal.dark);
-    quadW([atP(zB, -roadHalfW), atP(zB, -roadHalfW + 0.18), atP(zA, -roadHalfW + 0.18), atP(zA, -roadHalfW)], pal.accent);
-    quadW([atP(zB, roadHalfW - 0.18), atP(zB, roadHalfW), atP(zA, roadHalfW), atP(zA, roadHalfW - 0.18)], pal.accent);
+    const nearSampleDepth = Math.max(cameraDepthAt(roadXAt2(zA), roadYAt2(zA), zA), 2.2);
+    const latExt = clamp2(8e3 * nearSampleDepth / FOCAL - 20, 0, 170);
+    const seam = 0.02;
+    quadW([
+      atP(zB, -roadHalfW - latExt),
+      atP(zB, -roadHalfW + seam),
+      atP(zA, -roadHalfW + seam),
+      atP(zA, -roadHalfW - latExt)
+    ], pal.accent);
+    quadW([
+      atP(zB, roadHalfW - seam),
+      atP(zB, roadHalfW + latExt),
+      atP(zA, roadHalfW + latExt),
+      atP(zA, roadHalfW - seam)
+    ], pal.accent);
+    quadW([
+      atP(zB, -roadHalfW - seam),
+      atP(zB, roadHalfW + seam),
+      atP(zA, roadHalfW + seam),
+      atP(zA, -roadHalfW - seam)
+    ], pal.dark);
+    quadW([
+      atP(zB, -roadHalfW),
+      atP(zB, -roadHalfW + 0.18),
+      atP(zA, -roadHalfW + 0.18),
+      atP(zA, -roadHalfW)
+    ], pal.accent);
+    quadW([
+      atP(zB, roadHalfW - 0.18),
+      atP(zB, roadHalfW),
+      atP(zA, roadHalfW),
+      atP(zA, roadHalfW - 0.18)
+    ], pal.accent);
   }
   drawDriveCar(
     ctx,
@@ -4743,116 +4578,6 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     cameraPitch,
     cameraFitError
   );
-  const debug = (() => {
-    try {
-      return localStorage.getItem("ap_drive_debug") === "1";
-    } catch (e) {
-      return false;
-    }
-  })();
-  if (debug) {
-    const drawDot = (x, y, col, r = 5, label) => {
-      ctx.fillStyle = col;
-      ctx.beginPath();
-      ctx.arc(x, y, r, 0, Math.PI * 2);
-      ctx.fill();
-      if (label) {
-        ctx.fillStyle = "#fff";
-        ctx.font = "12px monospace";
-        ctx.fillText(label, x + r + 2, y + 4);
-      }
-    };
-    ctx.strokeStyle = "#00ffff";
-    ctx.lineWidth = 1;
-    ctx.setLineDash([6, 4]);
-    ctx.beginPath();
-    ctx.moveTo(roadRightEdgeX, carBaseY - carH);
-    ctx.lineTo(roadRightEdgeX, carBaseY + carH * 0.6);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    drawDot(carCx, carBaseY, "#ffff00", 5, "carCx (raw)");
-    drawDot(carCxAdj, carBaseY, "#ffffff", 6, "carCxAdj");
-    ctx.fillStyle = "#fff";
-    ctx.font = "12px monospace";
-    ctx.fillText(`carZ=${carZ.toFixed(1)} camY=${camY.toFixed(2)}`, 10, 24);
-    ctx.fillText(`rearEdgeSeek=${rearEdgeSeek.toFixed(1)} frontEdgeSeek=${frontEdgeSeek.toFixed(1)}`, 10, 40);
-    ctx.fillText(`lat=${carLatOff.toFixed(2)} target=${drawDrive.latTarget.toFixed(2)} carW=${carW.toFixed(0)}`, 10, 56);
-    const renderStats = drawDriveCar.lastRenderStats;
-    const renderRot = renderStats && Number.isFinite(renderStats.rotationRad) ? `${(renderStats.rotationRad * 57.2958).toFixed(2)}\xB0` : "--";
-    const renderWidth = renderStats && Number.isFinite(renderStats.drawW) ? renderStats.drawW.toFixed(0) : "--";
-    const renderRlErr = renderStats && Number.isFinite(renderStats.rlError) ? renderStats.rlError.toFixed(1) : "--";
-    const renderRlDx = renderStats && Number.isFinite(renderStats.rlErrorX) ? renderStats.rlErrorX.toFixed(1) : "--";
-    const renderRlDy = renderStats && Number.isFinite(renderStats.rlErrorY) ? renderStats.rlErrorY.toFixed(1) : "--";
-    ctx.fillText(
-      `grade=${(roadGradeAngle * 57.2958).toFixed(2)}\xB0 pose=${renderRot} drawW=${renderWidth}px`,
-      10,
-      72
-    );
-    ctx.fillText(
-      `RL rigid dx=${renderRlDx} dy=${renderRlDy} err=${renderRlErr}px fit=${renderStats?.transformMode ?? "--"}`,
-      10,
-      104
-    );
-    ctx.fillText(`camY=${camY.toFixed(2)} clearance=${(camY - roadYAt2(carZ - 6)).toFixed(2)}`, 10, 88);
-    ctx.fillText(`visual cache: cars=${carSpriteCache.size} shades=${carShadeCache.size} avatars=${avatarCache.size} gates=${gateTints.size}`, 10, 136);
-    ctx.fillText(
-      `yaw=${(cameraYaw * 57.2958).toFixed(2)}\xB0 pitch=${(cameraPitch * 57.2958).toFixed(2)}\xB0 camFit=${cameraFitError.toExponential(2)}`,
-      10,
-      120
-    );
-    ctx.fillText(
-      `RL ${(cameraPose.rlErrorRatio * 100).toFixed(1)}% / ${(cameraPose.allowedRlErrorRatio * 100).toFixed(1)}% envelope ${(cameraPose.acceptedFraction * 100).toFixed(0)}%`,
-      10,
-      152
-    );
-    const focusOk = drawDrive.cameraFocused !== false;
-    const keyChars = (driveKeys.left ? "L" : "-") + (driveKeys.right ? "R" : "-") + (driveKeys.accel ? "G" : "-") + (driveKeys.brake ? "B" : "-");
-    const relYawDeg = (drawDrive.cameraRelativeYaw || 0) * 180 / Math.PI;
-    const sideLookDeg = (shotIntent?.sideLookYawTarget || 0) * 180 / Math.PI;
-    ctx.fillText(
-      `keys=${keyChars} speedN=${drawDrive.speedN ? drawDrive.speedN.toFixed(2) : "--"} dolly=${(drawDrive.cameraDolly || 0).toFixed(2)} lat=${drawDrive.latCurrent ? drawDrive.latCurrent.toFixed(2) : "--"}/${drawDrive.latTarget ? drawDrive.latTarget.toFixed(2) : "--"}`,
-      10,
-      168
-    );
-    ctx.fillText(
-      `MOTION: speedMps=${(motion.speedMps || 0).toFixed(1)} lonAcc=${(motion.longitudinalAccelMps2 || 0).toFixed(1)} latAcc=${(motion.lateralAccelMps2 || 0).toFixed(1)} vertAcc=${(motion.verticalAccelMps2 || 0).toFixed(1)} yawRate=${(motion.yawRateRadS || 0).toFixed(2)}`,
-      10,
-      184
-    );
-    ctx.fillText(
-      `MOTION: roadCurv=${(motion.roadCurvatureInvM || 0).toFixed(3)} roadGrade=${(motion.roadGradeRad * 57.2958).toFixed(1)}\xB0 previewHdg=${(motion.previewHeadingDelta * 57.2958).toFixed(1)}\xB0 previewCurv=${(motion.previewCurvatureInvM || 0).toFixed(3)}`,
-      10,
-      200
-    );
-    ctx.fillText(
-      `CAMERA: mode=${drawDrive.cameraMode} shot=${drawDrive.shotMode || "FOLLOW"} phase=${drawDrive.shotPhase || "---"} side=${drawDrive.shotSide || "---"}`,
-      10,
-      216
-    );
-    ctx.fillText(
-      `CAMERA: targetRelYaw=${sideLookDeg.toFixed(0)}\xB0 actualRelYaw=${relYawDeg.toFixed(0)}\xB0 camRange=${(shotIntent?.cameraRangeTarget || 0).toFixed(2)} accFrac=${(cameraPose.acceptedFraction || 0).toFixed(2)}`,
-      10,
-      232
-    );
-    ctx.fillText(
-      `PROJ: screenHeading=${(screenCarHeadingDeg || 0).toFixed(0)}\xB0 RLerr=${(cameraPose.rlErrorRatio || 0).toFixed(3)} RLvis=${cameraPose.rlVisible ? "VIS" : cameraPose.rlOccluded ? "OCC" : "OFF"} fitErr=${cameraFitError.toExponential(2)}`,
-      10,
-      248
-    );
-    if (!focusOk) {
-      ctx.fillStyle = "#ffff00";
-      ctx.fillText("CLICK SCENE TO CONTROL", 10, 264);
-      ctx.fillStyle = "#ffffff";
-      ctx.fillText("\u2190 \u2192 STEER \xB7 \u2191 ACCELERATE \xB7 \u2193 BRAKE", 10, 280);
-    } else {
-      ctx.fillStyle = "#00ff00";
-      ctx.fillText("SCENE FOCUSED \u2190 \u2192 STEER \xB7 \u2191 ACCELERATE \xB7 \u2193 BRAKE", 10, 264);
-      ctx.fillStyle = "#ffffff";
-    }
-    const centerP = project(roadXAt2(carZ), roadYAt2(carZ), carZ);
-    drawDot(centerP.x, centerP.y, "#ffffff", 4, "ROAD CENTER");
-  }
-  for (const t of tufts) if (t.afterCar) t.draw(true, tuftCarGuard);
   for (const obj of roadObjs) {
     if (!obj.afterCar) continue;
     const P = project(
@@ -4871,7 +4596,6 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       if (fract(Math.sin(ex * 12.9898 + ey * 78.233) * 43758.5453) > 0.982) pxRect(ctx, ex, ey, 3, 2, pal.dark, 0.35);
     }
   }
-  for (let i = 0; i < 3; i++) pxRect(ctx, 0, H - 3 - i * 4, W, 3, pal.dark, 0.12 + i * 0.1);
   const er = driveExitRect(W);
   const hov = !!o.hoverExit;
   pxRect(ctx, er.x, er.y, er.w, er.h, pal.ink, 0.65);
@@ -4911,6 +4635,7 @@ function ParkingPane() {
   });
   const displaySlots = slots.length % 2 === 1 ? [...slots, { id: "__p__", placeholder: true, state: "parked", autoStart: false, rssMB: 0, lastActive: nowSec() }] : slots;
   const slotsRef = useRef(slots);
+  const forceRef = useRef(/* @__PURE__ */ new Map());
   slotsRef.current = displaySlots;
   const scrollRef = useRef(0);
   const maxScrollRef = useRef(0);
@@ -5001,9 +4726,17 @@ function ParkingPane() {
     if (typeof window === "undefined") return void 0;
     window.addEventListener("keydown", driveKeyDown, true);
     window.addEventListener("keyup", driveKeyUp, true);
+    const onBlur = () => clearDriveKeys();
+    const onVisibility = () => {
+      if (document.hidden) clearDriveKeys();
+    };
+    window.addEventListener("blur", onBlur);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       window.removeEventListener("keydown", driveKeyDown, true);
       window.removeEventListener("keyup", driveKeyUp, true);
+      window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [driveKeyDown, driveKeyUp]);
   useEffect(() => {
@@ -5024,6 +4757,44 @@ function ParkingPane() {
   }, [slots]);
   const gwRef = useRef(null);
   const pendingRef = useRef(/* @__PURE__ */ new Set());
+  const aliveRef = useRef(true);
+  const timersRef = useRef(/* @__PURE__ */ new Set());
+  const sleeperResolversRef = useRef(/* @__PURE__ */ new Set());
+  const later = (fn, ms) => {
+    const id = setTimeout(() => {
+      timersRef.current.delete(id);
+      fn();
+    }, ms);
+    timersRef.current.add(id);
+    return id;
+  };
+  const sleep = (ms) => new Promise((resolve) => {
+    if (!aliveRef.current) {
+      resolve();
+      return;
+    }
+    const id = setTimeout(() => {
+      timersRef.current.delete(id);
+      sleeperResolversRef.current.delete(resolve);
+      resolve();
+    }, ms);
+    timersRef.current.add(id);
+    sleeperResolversRef.current.add(resolve);
+  });
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      for (const id of timersRef.current) clearTimeout(id);
+      timersRef.current.clear();
+      for (const resolve of sleeperResolversRef.current) resolve();
+      sleeperResolversRef.current.clear();
+      toggleQueueRef.current = [];
+      queueWorkerRef.current = false;
+      for (const [, resolve] of animWaitersRef.current) resolve();
+      animWaitersRef.current.clear();
+    };
+  }, []);
   const toggleQueueRef = useRef([]);
   const queueWorkerRef = useRef(false);
   const animWaitersRef = useRef(/* @__PURE__ */ new Map());
@@ -5031,10 +4802,12 @@ function ParkingPane() {
     let st = null;
     const path = freshAppAvatars ? "/status?freshAppAvatars=1" : "/status";
     for (let attempt = 0; attempt < 3; attempt++) {
+      if (!aliveRef.current) return null;
       st = await park_rest(path);
       if (st && st.profiles) break;
-      await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
+      await sleep(1200 * (attempt + 1));
     }
+    if (!aliveRef.current) return null;
     if (!st || !st.profiles) {
       if (gwRef.current) gwRef.current = { ...gwRef.current, staleAt: nowSec() };
       return null;
@@ -5067,6 +4840,22 @@ function ParkingPane() {
     const iv = setInterval(refreshStatus, 15e3);
     return () => clearInterval(iv);
   }, []);
+  const waitForParkOperation = async (operationId) => {
+    const deadline = Date.now() + 7e4;
+    while (aliveRef.current && Date.now() < deadline) {
+      const snapshot = await park_rest(`/operations/${encodeURIComponent(operationId)}`);
+      if (!aliveRef.current) return null;
+      if (!snapshot || !snapshot.ok || !snapshot.operation) {
+        return { ok: false, error: snapshot && snapshot.error ? snapshot.error : "operation status unavailable" };
+      }
+      const operation = snapshot.operation;
+      if (operation.status === "completed" || operation.status === "failed") {
+        return operation.result || { ok: false, error: "operation finished without a result" };
+      }
+      await sleep(650);
+    }
+    return aliveRef.current ? { ok: false, error: "park/wake is still running; refresh status before retrying" } : null;
+  };
   const runToggle = async (id) => {
     const slot = slotsRef.current.find((s) => s.id === id);
     if (!slot || slot.placeholder) return;
@@ -5079,7 +4868,11 @@ function ParkingPane() {
       host.notify({ kind: "warning", message: `parking: backend unavailable (ctx.rest missing \u2014 enable the agent-parking backend in plugins.enabled) \u2014 ${id} NOT ${leaving ? "parked" : "woken"}` });
       return;
     }
-    const res = leaving ? await park_rest("/park", { target: id }) : await park_rest("/wake", { target: id });
+    const force = forceRef.current.get(id) === true;
+    forceRef.current.delete(id);
+    const submitted = leaving ? await park_rest("/park", { target: id, interrupt: force }) : await park_rest("/wake", { target: id });
+    const res = submitted && submitted.accepted && submitted.operationId ? await waitForParkOperation(submitted.operationId) : submitted;
+    if (!aliveRef.current) return;
     if (!res || !res.ok) {
       const why = res && (res.error || res.refused) || "backend unreachable";
       host.notify({ kind: "warning", message: `parking: ${leaving ? "park" : "wake"} ${id} failed \u2014 ${why}` });
@@ -5090,15 +4883,17 @@ function ParkingPane() {
     const dur = leaving ? LEAVE_MS : ARRIVE_MS;
     const landed = new Promise((resolve) => animWaitersRef.current.set(id, resolve));
     animsRef.current.set(id, { phase, t0: performance.now(), dur, delay: 0 });
-    await Promise.race([landed, new Promise((r) => setTimeout(r, dur + 2500))]);
+    await Promise.race([landed, sleep(dur + 2500)]);
     animWaitersRef.current.delete(id);
-    setTimeout(refreshStatus, 500);
+    if (!aliveRef.current) return;
+    later(refreshStatus, 500);
   };
   const pumpQueue = async () => {
+    if (!aliveRef.current) return;
     if (queueWorkerRef.current) return;
     queueWorkerRef.current = true;
     try {
-      while (toggleQueueRef.current.length) {
+      while (aliveRef.current && toggleQueueRef.current.length) {
         const id = toggleQueueRef.current.shift();
         try {
           await runToggle(id);
@@ -5110,7 +4905,8 @@ function ParkingPane() {
       queueWorkerRef.current = false;
     }
   };
-  const startToggle = (id) => {
+  const startToggle = (id, opts) => {
+    if (!aliveRef.current) return;
     const slot = slotsRef.current.find((s) => s.id === id);
     if (!slot || slot.placeholder) return;
     if (gwDown || slot.health === "down") {
@@ -5127,8 +4923,10 @@ function ParkingPane() {
     if (qi >= 0) {
       q.splice(qi, 1);
       pendingRef.current.delete(id);
+      forceRef.current.delete(id);
       return;
     }
+    if (opts && opts.interrupt) forceRef.current.set(id, true);
     q.push(id);
     pendingRef.current.add(id);
     pumpQueue();
@@ -5195,16 +4993,11 @@ function ParkingPane() {
     }
   };
   const handleClick = (x, y) => {
-    parkLog("CLICK x=", x, "y=", y);
     try {
       const hits = hitRef.current;
-      if (!hits) {
-        parkLog("CLICK: no hits");
-        return;
-      }
+      if (!hits) return;
       const inRect = (r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
       if (driveRef.current.active) {
-        parkLog("CLICK: drive mode active");
         if (hits.driveExit && inRect(hits.driveExit)) {
           haptic("tap");
           driveRef.current.active = false;
@@ -5214,7 +5007,6 @@ function ParkingPane() {
         return;
       }
       if (popupRef.current) {
-        parkLog("CLICK: popup open");
         const popup = popupRef.current;
         const insidePopup = hits.popup && inRect(hits.popup);
         popupRef.current = null;
@@ -5226,6 +5018,7 @@ function ParkingPane() {
             if (btn.id === "toggle") startToggle(id);
             else if (btn.id === "new") chatNew(id);
             else if (btn.id === "last") chatLast(id);
+            else if (btn.id === "force") startToggle(id, { interrupt: true });
           }
         }
         return;
@@ -5248,7 +5041,6 @@ function ParkingPane() {
       for (const b of hits.buttons) {
         if (inRect(b.rect)) {
           buttonHit = true;
-          parkLog("CLICK: button id=", b.id, "rect=", JSON.stringify(b.rect));
           haptic("tap");
           if (b.id === "drivePalette") {
             setDrivePalette((prev) => prev === "gold" ? "profile" : "gold");
@@ -5257,37 +5049,31 @@ function ParkingPane() {
               message: driveRef.current.palette === "gold" ? "parking: drive palette = profile paint" : "parking: drive palette = art-deco gold"
             });
           } else if (b.id === "drive") {
-            parkLog("CLICK: drive -> active=true");
             clearDriveKeys();
-            drawDrive.latTarget = 3.55;
-            drawDrive.latCurrent = 3.55;
+            drawDrive.motionState = createDriveMotionState();
+            drawDrive.suspensionState = createSuspensionState();
+            drawDrive.latTarget = DRIVE_LAT_START;
+            drawDrive.latCurrent = DRIVE_LAT_START;
             drawDrive.lastTs = performance.now();
             drawDrive.speedPhase = 0;
             drawDrive.speedN = 1.15;
             drawDrive.cameraDolly = 0;
-            drawDrive.cameraIntentYaw = 0;
-            drawDrive.cameraIntentPitch = 0;
             drawDrive.cameraErrorLimit = 0.035;
+            drawDrive.cameraNeedsInitialFit = true;
             drawDrive.cameraYaw = -0.12;
             drawDrive.cameraPitch = 0.18;
-            drawDrive.cinematicBaseRelativeYaw = null;
             if (drawDrive.shotState) resetShotDirector(drawDrive.shotState);
-            drawDrive.cinematicBasePitch = null;
             drawDrive.shotMode = SHOT_MODE_FOLLOW;
-            drawDrive.lastShotSnapshot = null;
-            drawDrive.shot220Logged = false;
-            drawDrive.cameraFitError = NaN;
             drawDrive.cameraFocused = false;
             driveRef.current.active = true;
             driveRef.current.enteredAt = performance.now();
             popupRef.current = null;
-            const cv = canvasRef.current;
-            if (cv) {
-              cv.focus({ preventScroll: true });
+            const cv2 = canvasRef.current;
+            if (cv2) {
+              cv2.focus({ preventScroll: true });
               drawDrive.cameraFocused = true;
             }
           } else if (b.id === "zoo") {
-            parkLog("CLICK: zoo -> toggleZoo() ENTER");
             try {
               const z = crittersRef.current;
               const was = z.on;
@@ -5299,14 +5085,11 @@ function ParkingPane() {
               } catch (e) {
                 parkErr("zoo storage set threw:", e && e.stack ? e.stack : String(e));
               }
-              parkLog("ZOO toggle was=", was, "now=", z.on);
               host.notify({ kind: "info", message: `parking: zoo ${z.on ? "on \u2014 critters strolling" : "off \u2014 lot cleared"}` });
             } catch (e) {
               parkErr("toggleZoo THREW:", e && e.stack ? e.stack : String(e));
             }
-            parkLog("CLICK: zoo -> toggleZoo() EXIT zoo.on=", crittersRef.current && crittersRef.current.on);
           } else if (b.id === "fx") {
-            parkLog("CLICK: fx -> toggleEffects() ENTER");
             try {
               const was = effectsRef.current.on;
               effectsRef.current.on = !effectsRef.current.on;
@@ -5315,14 +5098,11 @@ function ParkingPane() {
               } catch (e) {
                 parkErr("fx storage set threw:", e && e.stack ? e.stack : String(e));
               }
-              parkLog("FX toggle was=", was, "now=", effectsRef.current.on);
               host.notify({ kind: "info", message: `parking: effects ${effectsRef.current.on ? "on" : "off"}` });
             } catch (e) {
               parkErr("toggleEffects THREW:", e && e.stack ? e.stack : String(e));
             }
-            parkLog("CLICK: fx -> toggleEffects() EXIT effects.on=", effectsRef.current && effectsRef.current.on);
           } else if (b.id === "reload") {
-            parkLog("CLICK: reload visual caches (avatars/sprites/tints re-read, render loop untouched) + re-resolve app avatars from the app DB");
             try {
               invalidateVisualCaches();
               refreshStatus(true);
@@ -5331,13 +5111,10 @@ function ParkingPane() {
               parkErr("reload visual caches THREW:", e && e.stack ? e.stack : String(e));
             }
           } else if (b.id === "parkIdle") {
-            parkLog("CLICK: parkIdle");
             parkIdle();
           } else if (b.id === "addCur") {
-            parkLog("CLICK: addCur");
             addCurrent();
           } else if (b.id === "compact") {
-            parkLog("CLICK: compact -> toggle compact mode");
             compactRef.current.on = !compactRef.current.on;
             try {
               ctx_storage_set_key(COMPACT_STORAGE_KEY, compactRef.current.on);
@@ -5352,7 +5129,6 @@ function ParkingPane() {
           return;
         }
       }
-      if (!buttonHit) parkLog("CLICK: no button/car/col/popup hit at", x, y, "| buttons=", hits.buttons.map((b) => b.id + "@" + b.rect.x + "," + b.rect.y + "+" + b.rect.w + "x" + b.rect.h).join(" "));
     } catch (e) {
       parkErr("CLICK THREW:", e && e.stack ? e.stack : String(e));
     }
@@ -5370,9 +5146,16 @@ function ParkingPane() {
     const draw = (tNow) => {
       const box = canvas.getBoundingClientRect();
       const W = Math.max(1, box.width);
-      const H = Math.max(1, box.height);
+      const H = compactRef.current && compactRef.current.on ? 26 : Math.max(1, box.height);
       const bw = Math.round(W * dpr);
       const bh = Math.round(H * dpr);
+      if (compactRef.current && compactRef.current.on) {
+        canvas.style.height = "26px";
+        canvas.style.minHeight = "26px";
+      } else {
+        canvas.style.height = "100%";
+        canvas.style.minHeight = "";
+      }
       if (canvas.width !== bw) canvas.width = bw;
       if (canvas.height !== bh) canvas.height = bh;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -5432,8 +5215,8 @@ function ParkingPane() {
           if (tip) break;
         }
       }
-      const cv = canvasRef.current;
-      if (cv) {
+      const cv2 = canvasRef.current;
+      if (cv2) {
         const inR = (r) => !!(m2 && r && m2.x >= r.x && m2.x <= r.x + r.w && m2.y >= r.y && m2.y <= r.y + r.h);
         let over = !!tip || !!hoverRef.current || driveRef.current.active;
         if (!over) {
@@ -5446,17 +5229,19 @@ function ParkingPane() {
             }
           }
           if (!over && inR(hits.popup)) over = true;
-          if (!over) {
-            for (const b of hits.buttons) if (b && inR(b.rect)) {
-              over = true;
-              break;
-            }
+        }
+        let btnLabel = "";
+        if (!over) {
+          for (const b of hits.buttons) if (b && inR(b.rect)) {
+            over = true;
+            btnLabel = b.label || "";
+            break;
           }
         }
-        cv.title = over ? "" : LOT_TITLE;
+        cv2.title = over ? btnLabel : LOT_TITLE;
       }
       maxScrollRef.current = drawParking(ctx, W, H, slotsRef.current, scrollRef.current, theme, tNow, animsRef.current, hits, creatures, fadesRef.current, popupRef.current, hoverRef.current, gwDown, fallsRef.current, { palette: driveRef.current.palette, profileId: currentProfileRef.current }, gwRef.current ? { ...gwRef.current, pendingIds: pendingRef.current } : null, zoo, tip, effectsRef.current.on, compactRef.current.on);
-      if (cv && !driveRef.current.active && m2) {
+      if (cv2 && !driveRef.current.active && m2) {
         let cur = "default";
         for (const b of hits.buttons) {
           const r = b.rect;
@@ -5471,9 +5256,9 @@ function ParkingPane() {
             break;
           }
         }
-        cv.style.cursor = cur;
-      } else if (cv) {
-        cv.style.cursor = "default";
+        cv2.style.cursor = cur;
+      } else if (cv2) {
+        cv2.style.cursor = "default";
       }
     };
     const finalize = (tNow) => {
@@ -5504,7 +5289,6 @@ function ParkingPane() {
     };
     const toggleZoo = () => {
       const z = crittersRef.current;
-      const was = z.on;
       z.on = !z.on;
       if (!z.on) z.active = null;
       else z.spawnIn = 0.5;
@@ -5513,18 +5297,15 @@ function ParkingPane() {
       } catch (e) {
         parkErr("zoo storage set threw:", e && e.stack ? e.stack : String(e));
       }
-      parkLog("ZOO toggle was=", was, "now=", z.on);
       host.notify({ kind: "info", message: `parking: zoo ${z.on ? "on \u2014 critters strolling" : "off \u2014 lot cleared"}` });
     };
     const toggleEffects = () => {
-      const was = effectsRef.current.on;
       effectsRef.current.on = !effectsRef.current.on;
       try {
         ctx_storage_set_key(EFFECTS_STORAGE_KEY, effectsRef.current.on);
       } catch (e) {
         parkErr("fx storage set threw:", e && e.stack ? e.stack : String(e));
       }
-      parkLog("FX toggle was=", was, "now=", effectsRef.current.on);
       host.notify({ kind: "info", message: `parking: effects ${effectsRef.current.on ? "on" : "off"}` });
     };
     const updateCritters = (dt) => {
@@ -5603,11 +5384,19 @@ function ParkingPane() {
     const loop = (ts) => {
       if (!running) return;
       raf = requestAnimationFrame(loop);
-      finalize(ts);
-      const dt = clamp2((ts - lastTs) / 1e3, 0, 0.1);
-      lastTs = ts;
-      updateCritters(dt);
-      draw(ts);
+      try {
+        finalize(ts);
+        const dt = clamp2((ts - lastTs) / 1e3, 0, 0.1);
+        lastTs = ts;
+        updateCritters(dt);
+        draw(ts);
+      } catch (e) {
+        const msg = e && e.stack ? e.stack : String(e);
+        try {
+          if (cv) cv.title = msg.slice(0, 200);
+        } catch (_) {
+        }
+      }
     };
     const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => {
       theme = resolveTheme(canvas);
@@ -5640,13 +5429,12 @@ function ParkingPane() {
       onClick: (e) => {
         const ox = e.nativeEvent.offsetX;
         const oy = e.nativeEvent.offsetY;
-        parkLog("JSX onClick ox=", ox, "oy=", oy);
         handleClick(ox, oy);
       },
       onPointerDown: (e) => {
-        const cv = canvasRef.current;
-        if (cv) {
-          cv.focus({ preventScroll: true });
+        const cv2 = canvasRef.current;
+        if (cv2) {
+          cv2.focus({ preventScroll: true });
           drawDrive.cameraFocused = true;
         }
       },
@@ -5675,7 +5463,7 @@ function ctx_storage_set_key(k, v) {
 var REST = null;
 async function park_rest(path, body) {
   if (!REST) return null;
-  const opts = body ? { method: "POST", body, timeoutMs: 55e3 } : { timeoutMs: 3e4 };
+  const opts = body ? { method: "POST", body, timeoutMs: 1e4 } : path.startsWith("/operations/") ? { timeoutMs: 1e4 } : { timeoutMs: 3e4 };
   try {
     const res = await REST(path, opts);
     const data = res && typeof res.json === "function" ? await res.json() : res;
@@ -5711,6 +5499,7 @@ var plugin_default = {
   }
 };
 export {
-  plugin_default as default
+  plugin_default as default,
+  drawDrive
 };
 //# sourceMappingURL=plugin.js.map

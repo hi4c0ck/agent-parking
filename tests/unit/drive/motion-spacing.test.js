@@ -108,8 +108,8 @@ test('motion-spacing: with dolly carZW - (camZ - dolly) = carGap + dolly', () =>
   assert.ok(maxErr < 1e-6, `max dolly spacing error ${maxErr} should be < 1e-6`);
 });
 
-// ── Test C: carGap stays in [4.7, 7.6] ─────────────────────────────────
-test('motion-spacing: carGap stays in [4.7, 7.6]', () => {
+// ── Test C: camera push-in keeps carGap in [4.7, 5.1] ──────────────────
+test('motion-spacing: camera push-in keeps carGap in [4.7, 5.1]', () => {
   const state = createDriveMotionState();
   let minGap = Infinity;
   let maxGap = -Infinity;
@@ -125,7 +125,8 @@ test('motion-spacing: carGap stays in [4.7, 7.6]', () => {
   }
 
   assert.ok(minGap >= 4.7, `carGap min ${minGap} should be >= 4.7`);
-  assert.ok(maxGap <= 7.6, `carGap max ${maxGap} should be <= 7.6`);
+  assert.ok(maxGap <= 5.1, `carGap max ${maxGap} should be <= 5.1`);
+  assert.ok(maxGap < 5.3, `camera should remain closer than the old ~5.8m baseline`);
 });
 
 // ── Test D: cameraDolly stays in [-0.9, 0.9] ───────────────────────────
@@ -231,7 +232,7 @@ test('motion-spacing: FOLLOW solver finite fitError and depths > near', () => {
   const cameraPose = solveDriveCameraPose({
     focal: FOCAL,
     vp: VP,
-    cameraZ: m.camZ - m.cameraDolly, // cameraWorldZ as in plugin.js
+    cameraZ: m.camZ, // neutral FOLLOW cameraWorldZ, matching plugin.js
     anchor,
     front,
     rearFar,

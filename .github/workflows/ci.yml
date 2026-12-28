@@ -2,7 +2,11 @@ name: CI
 on: [push, pull_request]
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -10,8 +14,13 @@ jobs:
           node-version: '20'
       - run: npm ci
       - run: npm run test:unit
+      - run: npm run version:check
   build:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -19,3 +28,20 @@ jobs:
           node-version: '20'
       - run: npm ci
       - run: npm run build
+      # The generated desktop/plugin.js must match the committed sources;
+      # a stale bundle means a source change was not rebuilt.
+      - run: git diff --exit-code -- desktop/plugin.js
+        name: Verify generated bundle is up to date
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: deploy.sh --help
+        run: sh tools/deploy.sh --help
+      - name: deploy.sh --dry-run (Linux)
+        run: sh tools/deploy.sh --dry-run
+      - name: deploy.sh --check (HERMES_HOME override)
+        run: |
+          export HERMES_HOME="$RUNNER_TEMP/hermes"
+          mkdir -p "$HERMES_HOME"
+          sh tools/deploy.sh --dry-run

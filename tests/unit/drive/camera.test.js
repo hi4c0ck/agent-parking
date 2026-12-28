@@ -10,10 +10,10 @@ import {
 import { clamp, wrapAngle } from '../../../src/shared/math.js';
 import {
   createDriveMotionState, computeDriveMotion,
-  DRIVE_WHEELBASE, DRIVE_REAR_TRACK_WIDTH,
+  DRIVE_WHEELBASE, DRIVE_REAR_TRACK_WIDTH, DRIVE_LAT_START,
 } from '../../../src/drive/motion.js';
 import { roadXAt, roadYAt } from '../../../src/drive/road.js';
-import { DRIVE_SPRITE_CONTACTS } from '../../../src/drive/car.js';
+import { DRIVE_SPRITE_CONTACTS, computeRearFarPoint } from '../../../src/drive/car.js';
 import { resetShotDirector, SHOT_MODE_FOLLOW, SHOT_MODE_SWEEP } from '../../../src/drive/shot-director.js';
 
 const contacts = { width: 512, height: 288, R: { u: 0.595, vBot: 0.915 }, F: { u: 0.855, vBot: 0.530 }, RL: { u: 0.135, vBot: 0.855 } };
@@ -185,6 +185,64 @@ test('solveDriveCameraPose reports requested offsets', () => {
   // so it must always be within the clamp bounds.
   assert.ok(pose.requestedYaw >= -0.65 && pose.requestedYaw <= 0.65);
   assert.ok(pose.requestedPitch >= -0.55 && pose.requestedPitch <= 0.55);
+});
+
+test('FOLLOW camera recovers the square-canvas seed with smooth bounded steps', () => {
+  const W = 400;
+  const H = 400;
+  const carZ = 1824;
+  const lat = DRIVE_LAT_START;
+  const rearZ = carZ;
+  const frontZ = carZ + DRIVE_WHEELBASE;
+  const rearX = roadXAt(rearZ) + lat;
+  const frontX = roadXAt(frontZ) + lat;
+  const rearFar = computeRearFarPoint(
+    rearX, rearZ, frontX, frontZ, DRIVE_REAR_TRACK_WIDTH
+  );
+  const anchor = { x: rearX, y: roadYAt(rearZ), z: rearZ };
+  const front = { x: frontX, y: roadYAt(frontZ), z: frontZ };
+  const rearFarWorld = {
+    x: rearFar.x,
+    y: roadYAt(rearFar.z),
+    z: rearFar.z,
+  };
+  const args = {
+    focal: H * 1.5,
+    vp: { x: W * 0.69, y: H * 0.31 },
+    cameraZ: carZ - 5.8,
+    anchor,
+    front,
+    rearFar: rearFarWorld,
+    anchorScreen: { x: W * 0.46, y: H * 0.80 },
+    contacts: DRIVE_SPRITE_CONTACTS,
+    frame: { width: W, height: H },
+    seed: { yaw: -0.12, pitch: 0.18 },
+    dt: 1 / 60,
+  };
+
+  let seed = args.seed;
+  let pose = null;
+  for (let frame = 0; frame < 40; frame++) {
+    pose = solveDriveCameraPose({ ...args, seed });
+    assert.ok(Math.abs(pose.appliedYawStep) <= pose.maxYawStep + 1e-8);
+    assert.ok(Math.abs(pose.appliedPitchStep) <= pose.maxPitchStep + 1e-8);
+    assert.equal(pose.rateLimitEmergency, false);
+    seed = { yaw: pose.yaw, pitch: pose.pitch };
+  }
+
+  const pR = pose.project(anchor.x, anchor.y, anchor.z);
+  const pF = pose.project(front.x, front.y, front.z);
+  const sourceAngle = Math.atan2(
+    (DRIVE_SPRITE_CONTACTS.F.vBot - DRIVE_SPRITE_CONTACTS.R.vBot) * DRIVE_SPRITE_CONTACTS.height,
+    (DRIVE_SPRITE_CONTACTS.F.u - DRIVE_SPRITE_CONTACTS.R.u) * DRIVE_SPRITE_CONTACTS.width
+  );
+  const renderRotation = wrapAngle(
+    Math.atan2(pF.y - pR.y, pF.x - pR.x) - sourceAngle
+  );
+  assert.ok(Math.abs(renderRotation) < 0.08,
+    `authored sprite rotation should stay below 0.08rad, got ${renderRotation}`);
+  assert.ok(pose.rlErrorRatio < 0.02,
+    `rear-far contact mismatch should converge below 2%, got ${pose.rlErrorRatio}`);
 });
 
 // ---------------------------------------------------------------------------
@@ -684,7 +742,7 @@ function buildRealDriveFrame(m, opts = {}) {
   };
   const args = {
     focal: FOCAL_REAL, vp: VP_REAL,
-    cameraZ: m.carZW - m.carGap - (m.cameraDolly || 0),
+    cameraZ: m.camZ,
     anchor: cameraRear, front: cameraFront, rearFar: cameraRearFar,
     anchorScreen: ANCHOR_SCREEN_REAL, contacts: DRIVE_SPRITE_CONTACTS, mode,
     pathHeading: m.pathHeadingRad, sideLookYaw,
@@ -849,20 +907,26 @@ function realFollowPose(m, { seedYaw, seedPitch, desiredYawOffset, desiredPitchO
 }
 
 test('TASK4A: FOLLOW rate limit — cap is authoritative (clamped, not silently unrestricted)', () => {
-  const m = advanceMotionTo(300);
+  // With the camera 0.9 m closer (carGap 5.8 -> 4.9), the former z=300 /
+  // 1.5 rad / 1-10000 s case lands in the explicit emergency path (the held
+  // seed is outside the envelope at that distance), so the cap-binding
+  // scenario is moved to z=250 with a 0.5 rad request. The invariant under
+  // test is unchanged: the applied step stays within maxYawStep and is
+  // strictly smaller than the unrestricted step.
+  const m = advanceMotionTo(250);
   // Valid seed (baseline FOLLOW pose) — inside the allowed region.
   const base = realFollowPose(m, { seedYaw: -0.12, seedPitch: 0.18, desiredYawOffset: 0 });
   const seedYaw = base.yaw, seedPitch = base.pitch;
   // A very small dt makes the per-frame cap (maxYawStep ~0.00012) TINY, so the
   // cap actually binds: the walk's max-safe step (~0.0009) exceeds the cap.
   // The solver must return the CLAMPED pose, not the unrestricted one.
-  const clamped = realFollowPose(m, { seedYaw, seedPitch, desiredYawOffset: 1.5, dt: 1 / 10000 });
+  const clamped = realFollowPose(m, { seedYaw, seedPitch, desiredYawOffset: 0.5, dt: 1 / 10000 });
   assert.equal(clamped.rateLimitEmergency, false);
   assert.equal(clamped.rateLimitBlocked, false);
   assert.ok(clamped.appliedYawStep <= clamped.maxYawStep + 1e-9, 'clamped stays within the per-frame cap');
   assert.ok(Math.abs(clamped.appliedYawStep) > 0, 'cap binds (step > 0)');
   // Unrestricted (huge dt): the walk reaches its max-safe step, no cap.
-  const unrestricted = realFollowPose(m, { seedYaw, seedPitch, desiredYawOffset: 1.5, dt: 1.0 });
+  const unrestricted = realFollowPose(m, { seedYaw, seedPitch, desiredYawOffset: 0.5, dt: 1.0 });
   assert.ok(Math.abs(clamped.appliedYawStep) < Math.abs(unrestricted.appliedYawStep) - 1e-9,
     'clamped step is strictly smaller than the unrestricted step (cap authoritative)');
   assert.ok(Math.abs(clamped.yaw - unrestricted.yaw) > 1e-6,
@@ -897,20 +961,20 @@ test('TASK4B: CINEMATIC rate limit — invalid clamped/hold flags emergency (not
   assertDepthsNearPlane(em, buildRealDriveFrame(m, {}), 'CINEMATIC emergency');
 });
 
-test('TASK4C: drive lifecycle — resetShotDirector clears a mid-SWEEP state so re-entry does not resume it', () => {
+test('TASK4C: drive lifecycle — resetShotDirector clears a mid-maneuver state so re-entry does not resume it', () => {
   const state = {
-    mode: SHOT_MODE_SWEEP, phase: 3, side: 1, sideLookYawTarget: 0.6,
-    shotProgress: 0.7, cameraRangeTarget: 1.4, compositionTarget: 1,
-    lastTriggerZ: 250, activeWindow: { start: 200, end: 400 }, stateEnterZ: 240,
+    mode: SHOT_MODE_SWEEP, phase: 0.8, side: 1, sideLookYaw: 0.2,
+    sideLookYawTarget: 0.6, shotProgress: 0.7, cameraRangeTarget: 1.4,
+    pitchOffset: 0.03, compositionTarget: 1,
   };
   resetShotDirector(state);
   assert.equal(state.mode, SHOT_MODE_FOLLOW, 'must reset to FOLLOW (not resume SWEEP)');
-  assert.equal(state.activeWindow, null, 'stale active window must be cleared');
+  assert.equal(state.sideLookYaw, 0);
   assert.equal(state.sideLookYawTarget, 0);
   assert.equal(state.shotProgress, 0);
   assert.equal(state.cameraRangeTarget, 1);
-  assert.equal(state.lastTriggerZ, -Infinity);
-  assert.equal(state.stateEnterZ, 0);
+  assert.equal(state.pitchOffset, 0);
+  assert.equal(state.compositionTarget, 0);
 });
 
 test('TASK4D: CINEMATIC baseline is fixed (not accumulated with side-look)', () => {
@@ -936,4 +1000,38 @@ test('TASK4E: FOLLOW high raw RL reports fitOk=false but stays within movement e
   assert.equal(p.fitOk, false, 'honest fitOk=false when raw rl > maxRlErrorRatio (TASK 3/4E)');
   assert.ok(p.withinMovementEnvelope, 'but still within the movement envelope (movement-valid)');
   assert.ok(Number.isFinite(p.rlErrorRatio));
+});
+
+test('camera: small horizon pitch bias preserves R/F/RL fit on real road geometry', () => {
+  const targets = [70, 120, 250, 430];
+  let appliedBias = false;
+
+  for (const z of targets) {
+    const m = advanceMotionTo(z);
+    const frame = buildRealDriveFrame(m, { mode: CAMERA_MODE_FOLLOW });
+    const base = solveDriveCameraPose(frame.args);
+    assert.ok(base, `z=${z}: FOLLOW baseline should solve`);
+
+    // The production change is only this small desired offset. FOLLOW's
+    // existing allowable-region limiter decides how much can be accepted.
+    const tilted = solveDriveCameraPose({
+      ...frame.args,
+      seed: { yaw: base.yaw, pitch: base.pitch },
+      desiredYawOffset: 0,
+      desiredPitchOffset: -0.02,
+      dt: DT_REAL,
+    });
+
+    assert.ok(tilted, `z=${z}: biased FOLLOW pose should solve`);
+    assertDepthsNearPlane(tilted, frame, `z=${z} horizon bias`);
+    assert.ok(tilted.withinMovementEnvelope, `z=${z}: bias must stay inside the R/F/RL envelope`);
+    assert.ok(Number.isFinite(tilted.pitch), `z=${z}: pitch must remain finite`);
+    assert.ok(
+      Math.abs(tilted.appliedPitchStep) <= tilted.maxPitchStep + 1e-9 || tilted.rateLimitEmergency,
+      `z=${z}: pitch movement must respect the existing angular-rate limiter`,
+    );
+    if (Math.abs(tilted.appliedPitchStep) > 1e-6) appliedBias = true;
+  }
+
+  assert.ok(appliedBias, 'the small horizon bias should be accepted on at least one real-road sample');
 });

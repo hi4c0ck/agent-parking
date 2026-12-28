@@ -12,7 +12,7 @@ import pathlib
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-PLUGIN = ROOT / "plugin.js"
+PLUGIN = ROOT / "src/desktop/plugin.js"
 OUT = ROOT / "harness"
 
 DARK = """{ accent:'#58c7e8', sec:'#cfd6e4', quat:'#7c8698', stroke:'#46536b', mono:'ui-monospace, monospace', asphalt:'#22252b', mark:'rgba(232,238,244,0.88)', wet:true }"""
@@ -156,7 +156,7 @@ def main() -> int:
     # Slice 1: top-level driveKeys steering state (used by drawDrive),
     # stopping before the ESM import block — imports break the classic
     # <script> tag the harnesses build. Slice 2: the consts block.
-    drive_keys = src[src.index("// --- Drive-mode input state"): src.index("import { useEffect")]
+    drive_keys = src[src.index("// ---- Drive-mode input state"): src.index("import { useEffect")]
     consts = drive_keys + src[src.index("const IDLE_PARK_SEC"): src.index("// Car paint =")]
     body = src[src.index("const PAINTS") : src.index("function ParkingPane()")]
     OUT.mkdir(exist_ok=True)

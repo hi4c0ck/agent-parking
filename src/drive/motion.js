@@ -12,10 +12,12 @@ import { roadYAt, roadXAt, gradeAt } from './road.js';
 export const DRIVE_WHEELBASE = 2.6;
 export const DRIVE_REAR_TRACK_WIDTH = 1.45;
 export const DRIVE_ROAD_HALF_W = 4.1;
-export const DRIVE_LANE_MARGIN = 0.55;
-export const DRIVE_LAT_MIN = 0.55;
-export const DRIVE_LAT_MAX = DRIVE_ROAD_HALF_W - DRIVE_LANE_MARGIN; // 3.55
-export const DRIVE_LAT_START = DRIVE_LAT_MAX;
+export const DRIVE_LANE_MARGIN = 0.70;
+// R is the near-side rear contact. Keep RL = R - trackWidth at least 0.55m
+// to the right of the road centre line, even at the left steering limit.
+export const DRIVE_LAT_MIN = DRIVE_REAR_TRACK_WIDTH + 0.55; // +2.00
+export const DRIVE_LAT_MAX = DRIVE_ROAD_HALF_W - DRIVE_LANE_MARGIN; // +3.40
+export const DRIVE_LAT_START = 2.4;
 
 // Speed model (m/s)
 export const DRIVE_CRUISE_SPEED_MPS = 9.0;          // baseline forward speed
@@ -287,7 +289,9 @@ export function computeDriveMotion(state, input, dt) {
   // carGap is the desired world-space separation between car and camera.
   // camZ is derived from car position minus gap, NOT from speedPhase.
   // This guarantees carZW - cameraWorldZ = carGap + cameraDolly.
-  const carGap = clamp(5.8 - 0.18 * clamp(gradeN, -1, 1), 4.7, 7.6);
+  // Camera-only push-in: ~0.9m closer than the previous 5.8m baseline.
+  // R/F/RL contacts, road geometry and vehicle transform are unchanged.
+  const carGap = clamp(4.9 - 0.12 * clamp(gradeN, -1, 1), 4.7, 5.1);
   const carZ = state.carZ;
   const camZ = carZ - carGap;
 
