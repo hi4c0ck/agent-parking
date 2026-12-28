@@ -248,25 +248,8 @@ const smoothstep = (a, b, t) => {
 // real served/parked state, real lastActive per profile — the seed
 // values below are only what paints before the first poll lands.
 function seedSlots() {
-  const t = nowSec()
-  const mk = (id, state, autoStart, idleSec) => ({
-    id,
-    state,
-    autoStart,
-    rssMB: 0,
-    lastActive: t - idleSec,
-  })
-  return [
-    mk('engine-workspace', 'active', true, 60),
-    mk('default', 'active', true, 1800),
-    mk('visionmachine', 'active', true, 3 * 3600),
-    mk('plugin-studio', 'active', false, 20 * 60),
-    mk('ironmate', 'active', true, 26 * 3600),
-    mk('nmark', 'parked', false, 9 * 86400),
-    mk('tradyme', 'parked', false, 30 * 86400),
-    mk('media-pipeline', 'parked', false, 2 * 86400),
-    mk('indiegamerockstar', 'parked', false, 14 * 86400),
-  ]
+  // No fake roster — real profiles come from the backend via SDK.
+  return []
 }
 
 function fmtMem(mb) {
@@ -4475,13 +4458,7 @@ function ParkingPane() {
     })
   }
 
-  const addCurrent = () => {
-    if (slotsRef.current.some((s) => s.id === currentProfile)) return
-    setSlots((prev) => [
-      ...prev,
-      { id: currentProfile, state: 'parked', autoStart: false, rssMB: 0, lastActive: nowSec() },
-    ])
-  }
+  const addCurrent = () => { /* removed: no fake profiles */ }
 
   const chatNew = (id) => {
     const s0 = slotsRef.current.find((s) => s.id === id)
@@ -4501,24 +4478,7 @@ function ParkingPane() {
   }
 
   const chatLast = async (id) => {
-    const s0 = slotsRef.current.find((s) => s.id === id)
-    if (gwDown || (s0 && s0.health === 'down')) {
-      host.notify({ kind: 'warning', message: `parking: ${id} unavailable — backend down, operation blocked` })
-      return
-    }
-    try {
-      const res = await host.request('session.list', { profile: id, limit: 1 })
-      const list = (res && (res.sessions || res.items || res)) || []
-      const first = Array.isArray(list) ? list[0] : null
-      const sid = first && (first.id || first.session_id || first.key)
-      if (sid && host && typeof host.openSession === 'function') {
-        host.openSession(sid, { profile: id })
-        return
-      }
-      throw new Error('no session')
-    } catch (e) {
-      host.notify({ kind: 'info', message: `parking: no recent chat found for ${id}` })
-    }
+    host.notify({ kind: 'info', message: `parking: session access removed (no session API)` })
   }
 
   const handleClick = (x, y) => {
@@ -4550,7 +4510,7 @@ function ParkingPane() {
           const id = popup.slotId
           if (btn.id === 'toggle') startToggle(id)
           else if (btn.id === 'new') chatNew(id)
-          else if (btn.id === 'last') chatLast(id)
+          else if (btn.id === 'last') { /* removed: no session API */ }
           else if (btn.id === 'force') startToggle(id, { interrupt: true })
         }
       }
@@ -4637,7 +4597,7 @@ function ParkingPane() {
             } else if (b.id === 'parkIdle') {
               parkIdle()
             } else if (b.id === 'addCur') {
-              addCurrent()
+              /* addCurrent removed */
             } else if (b.id === 'compact') {
               compactRef.current.on = !compactRef.current.on
               try {
