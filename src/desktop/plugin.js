@@ -4248,27 +4248,34 @@ function ParkingPane() {
   // slot's then-current state, so a click queued behind its own
   // inverse correctly toggles back. animWaiters resolve from the
   // rAF loop's finalize() when that car's animation lands.
-  // SDK roster: one profiles.list call through the active connection's
-  // active-profile route (NOT per-profile dialing). Correlates route
-  // descriptors with returned rows. See Hermes Bots readActiveRoster.
+  // SDK roster: keep the original active-source profile inventory.
+  // The default profile is the fleet controller when available, but it is
+  // not a prerequisite for discovering or drawing the roster.
   const controllerRouteRef = useRef(null)
+  const rosterErrorRef = useRef('')
+  const statusErrorRef = useRef('')
   const loadSdkRoster = async () => {
-    if (typeof host.profileRoutes !== 'function' || typeof host.requestProfile !== 'function' || typeof host.profiles?.list !== 'function') {
-      throw new Error('Profile routing SDK unavailable')
+    if (typeof host.profiles?.list !== 'function') {
+      throw new Error('SDK host.profiles.list() unavailable')
     }
-    const routes = await host.profileRoutes()
-    if (!Array.isArray(routes)) throw new Error('Invalid profile route roster')
+    let routes = []
+    try {
+      if (typeof host.profileRoutes === 'function') routes = await host.profileRoutes()
+    } catch (e) {
+      // Route discovery must not suppress the independent profile inventory.
+    }
+    if (!Array.isArray(routes)) routes = []
     const activeRoute = routes.find((r) => r && (r.targetProfile || r.profile) === currentProfile)
-    if (!activeRoute) throw new Error(`No registered source route for ${currentProfile}`)
-    const sourceId = activeRoute.connectionId || null
-    const controller = routes.find((r) => r && (r.connectionId || null) === sourceId && (r.targetProfile || r.profile) === 'default')
-    if (!controller) throw new Error('No default controller route for the active source')
-    // Keep and pass the exact host-issued descriptor; never reconstruct it.
-    controllerRouteRef.current = controller
-    const scope = controller.connectionId
-      ? { connectionId: controller.connectionId, profile: controller.targetProfile || controller.profile }
-      : (controller.targetProfile || controller.profile)
-    const result = await host.profiles.list(scope)
+    const sourceId = activeRoute && activeRoute.connectionId
+    const controller = activeRoute
+      ? routes.find((r) => r && r.connectionId === sourceId && (r.targetProfile || r.profile) === 'default')
+      : null
+    // Preserve host-issued descriptors. If there is no default controller,
+    // the active route is self-scoped; the SDK-guarded "default" overload is
+    // the final fallback and only works for a sole local source.
+    controllerRouteRef.current = controller || activeRoute || 'default'
+    // Original flow: list on the active source, not via a forced default route.
+    const result = await host.profiles.list()
     if (!result || !Array.isArray(result.profiles)) throw new Error('Invalid profiles.list response')
     return result.profiles
       .filter((p) => p && typeof p.name === 'string' && /^[a-z0-9][a-z0-9_-]*$/.test(p.name))
@@ -4280,16 +4287,33 @@ function ParkingPane() {
   const refreshStatus = async () => {
     let roster = []
     try { roster = await loadSdkRoster() } catch (e) {
+      const reason = (e && e.message) ? String(e.message) : String(e)
+      if (rosterErrorRef.current !== reason) {
+        rosterErrorRef.current = reason
+        host.notify({ kind: 'warning', message: `parking: profile roster unavailable — ${reason}` })
+      }
       if (gwRef.current) gwRef.current = { ...gwRef.current, staleAt: nowSec() }
       return null
     }
+    rosterErrorRef.current = ''
     if (!aliveRef.current) return null
     let snapshots = {}
+    let lifecycleStatusError = ''
     try {
+      if (typeof host.requestProfile !== 'function') throw new Error('SDK host.requestProfile() unavailable')
       const response = await host.requestProfile(controllerRouteRef.current, 'plugin.agent-parking.lifecycle.status',
         { profiles: roster.map((p) => p.id) }, 15000, { spawnPriority: 'background' })
       if (response && response.ok && response.profiles) snapshots = response.profiles
-    } catch (e) { /* denied targets remain unknown below */ }
+      else lifecycleStatusError = (response && (response.error || response.code)) || 'Lifecycle status RPC returned no profile states'
+    } catch (e) {
+      lifecycleStatusError = (e && e.message) ? String(e.message) : String(e)
+    }
+    if (lifecycleStatusError) {
+      if (statusErrorRef.current !== lifecycleStatusError) {
+        statusErrorRef.current = lifecycleStatusError
+        host.notify({ kind: 'warning', message: `parking: lifecycle status unavailable — ${lifecycleStatusError}` })
+      }
+    } else statusErrorRef.current = ''
     const st = await park_rest('/status')
     if (st && st.profiles) gwRef.current = st
     else if (gwRef.current) gwRef.current = { ...gwRef.current, staleAt: nowSec() }
@@ -4298,16 +4322,27 @@ function ParkingPane() {
       const byId = new Map(prev.map((s) => [s.id, s]))
       return roster.map((row) => {
         const p = snapshots[row.id] || {}
+        const hasSnapshot = Object.prototype.hasOwnProperty.call(snapshots, row.id)
+        const localProfile = st && st.profiles ? st.profiles[row.id] : null
+        const localState = localProfile
+          ? (localProfile.parked ? 'parked' : (localProfile.served ? 'active' : 'unknown'))
+          : 'unknown'
+        const statusError = p.error || (p.authorized === false
+          ? 'Fleet access is disabled or this profile is not in the default controller allow-list'
+          : (!hasSnapshot ? lifecycleStatusError : null))
         const old = byId.get(row.id)
         const busy = pendingRef.current.has(row.id) || animsRef.current.has(row.id)
-        const lastActive = Number.isFinite(p.lastActive) && p.lastActive > 0 ? Math.floor(p.lastActive) : null
+        const lastValue = Number.isFinite(p.lastActive) ? p.lastActive : (localProfile && localProfile.lastActive)
+        const lastActive = Number.isFinite(lastValue) && lastValue > 0 ? Math.floor(lastValue) : null
         return { ...(old || {}), id: row.id, displayName: row.displayName,
-          state: busy && old ? old.state : (p.state === 'active' || p.state === 'parked' ? p.state : 'unknown'),
-          mode: p.mode || 'unknown', autoStart: false,
+          state: busy && old ? old.state : (p.state === 'active' || p.state === 'parked' ? p.state : localState),
+          mode: p.mode || (localProfile && localProfile.mode) || 'unknown', autoStart: false,
           rssMB: row.id === currentProfile ? (local.rssMB || 0) : 0,
           lastActive, hasAvatar: row.hasAvatar,
-          cron: Array.isArray(p.cron) ? p.cron : [], cronJobs: Number.isFinite(p.cronJobs) ? p.cronJobs : 0,
-          authorized: p.authorized === true }
+          cron: Array.isArray(p.cron) ? p.cron : ((localProfile && localProfile.cron) || []),
+          cronJobs: Number.isFinite(p.cronJobs) ? p.cronJobs : ((localProfile && localProfile.cronJobs) || 0),
+          authorized: p.authorized === true || Boolean(localProfile),
+          statusError: typeof statusError === 'string' ? statusError : null }
       })
     })
     return st
@@ -4353,7 +4388,7 @@ function ParkingPane() {
       return
     }
     if (slot.state !== 'active' && slot.state !== 'parked') {
-      host.notify({ kind: 'warning', message: `parking: ${id} state is unknown; refusing lifecycle action` })
+      host.notify({ kind: 'warning', message: `parking: ${id} is not controllable — ${slot.statusError || 'state is unknown; refusing lifecycle action'}` })
       refreshStatus()
       return
     }
@@ -4425,7 +4460,7 @@ function ParkingPane() {
       return
     }
     if (slot.state !== 'active' && slot.state !== 'parked') {
-      host.notify({ kind: 'warning', message: `parking: ${id} state is unknown; refusing lifecycle action` })
+      host.notify({ kind: 'warning', message: `parking: ${id} is not controllable — ${slot.statusError || 'state is unknown; refusing lifecycle action'}` })
       return
     }
     const q = toggleQueueRef.current

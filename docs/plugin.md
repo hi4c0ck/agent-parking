@@ -10,6 +10,8 @@ This doc walks through the plugin stage by stage. Each stage has a description o
 what you see and what it does, plus **media placeholders** — drop a screenshot,
 video, or GIF where indicated once you capture it.
 
+**Requirements:** Hermes Agent **1.1.2 or newer** (Plugin SDK RPC and profile-routing APIs).
+
 ---
 
 ## Stage 1 — The lot at idle

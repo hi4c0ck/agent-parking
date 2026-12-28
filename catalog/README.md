@@ -1,5 +1,7 @@
 # Agent Parking
 
+**Requirements:** Hermes Agent **1.1.2 or newer**.
+
 A desktop parking-lot control pane for Hermes profiles.
 
 ## Scope and local data

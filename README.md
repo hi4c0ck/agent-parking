@@ -1,5 +1,7 @@
 # Agent Parking — profile control center
 
+**Requirements:** Hermes Agent **1.1.2 or newer**.
+
 Bottom-strip parking-lot widget for Hermes profiles (desktop plugin):
 each profile is a bay with a pixel car, a bubbling fuel column by the
 nose, a painted name on the asphalt, and the bay running vertically

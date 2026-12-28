@@ -70,6 +70,7 @@ Example for a Hermes desktop plugin:
 
 ## Requirements
 
+- Hermes Agent **1.1.2 or newer** (Plugin SDK RPC and profile-routing APIs).
 - Hermes desktop runtime with plugin support (canvas + rAF).
 - {{Node/browser minimums, if any.}}
 - {{Backend (Python) only for live analytics / accurate idle ages; without it the
