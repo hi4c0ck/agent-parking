@@ -4880,12 +4880,6 @@ function ParkingPane() {
     return aliveRef.current ? { ok: false, error: "park/wake is still running; refresh status before retrying" } : null;
   };
   const runToggle = async (id) => {
-    if (id !== currentProfileRef.current) {
-      forceRef.current.delete(id);
-      modeRef.current.delete(id);
-      host.notify({ kind: "warning", message: `parking: focus changed; operation for ${id} cancelled` });
-      return;
-    }
     const slot = slotsRef.current.find((s) => s.id === id);
     if (!slot || slot.placeholder) return;
     if (gwDown || slot.health === "down") {
@@ -4901,7 +4895,26 @@ function ParkingPane() {
     forceRef.current.delete(id);
     const mode = modeRef.current.get(id) || "manual";
     modeRef.current.delete(id);
-    const submitted = leaving ? await park_rest("/park", { mode, interrupt: force }) : await park_rest("/wake", {});
+    let submitted = null;
+    if (typeof host.requestProfile === "function" && typeof host.profileRoutes === "function") {
+      try {
+        const routes = await host.profileRoutes();
+        const controller = Array.isArray(routes) ? routes.find((r) => r && r.profile === "default") : null;
+        if (controller) {
+          submitted = await host.requestProfile(controller, "plugin.agent-parking.lifecycle.submit", {
+            action: leaving ? "park" : "wake",
+            profile: id,
+            interrupt: force,
+            mode
+          }, 3e4, { spawnPriority: "foreground" });
+        }
+      } catch (e) {
+        submitted = null;
+      }
+    }
+    if (!submitted) {
+      submitted = leaving ? await park_rest("/park", { mode, interrupt: force }) : await park_rest("/wake", {});
+    }
     const res = submitted && submitted.accepted && submitted.operationId ? await waitForParkOperation(submitted.operationId) : submitted;
     if (!aliveRef.current) return;
     if (!res || !res.ok) {
