@@ -76,21 +76,24 @@ _OPERATION_EXECUTOR = ThreadPoolExecutor(
 # ---------------------------------------------------------------- home / profiles
 
 def _home() -> Path:
-    # Resolve Hermes root from environment or standard locations.
-    # Do NOT walk parent directories searching for profiles/gateway_state.
+    # Walk up from this file to the hermes ROOT (the dir holding both
+    # profiles/ and the root gateway_state.json).
+    try:
+        for anc in Path(__file__).resolve().parents:
+            if (anc / "profiles").is_dir() and (anc / "gateway_state.json").exists():
+                return anc
+    except Exception:
+        pass
     env = os.environ.get("HERMES_HOME")
     if env:
         env_path = Path(env)
-        # Host processes run with HERMES_HOME=<profile dir>; root is its parent.
         if env_path.parent.name == "profiles":
             return env_path.parent.parent
         if (env_path / "profiles").is_dir() or (env_path / "gateway_state.json").exists():
             return env_path
-        # If env points to a profile dir, go up.
         if env_path.name and (env_path.parent / "profiles").is_dir():
             return env_path.parent
-    # Standard locations
-    for candidate in (Path.home() / ".hermes", Path.home() / "AppData" / "Local" / "hermes"):
+    for candidate in (Path.home() / "AppData" / "Local" / "hermes", Path.home() / ".hermes"):
         if candidate.is_dir():
             return candidate
     return Path.home() / ".hermes"
@@ -99,17 +102,8 @@ def _home() -> Path:
 def _profile_dirs(home: Path):
     """Yield (name, dir) for profiles known to Hermes.
 
-    Uses hermes_cli.profiles.list_profiles() when available instead of
-    scanning the filesystem for profile directories.
+    Uses filesystem scan (no external deps required in plugin host).
     """
-    try:
-        from hermes_cli.profiles import list_profiles
-        for p in list_profiles():
-            yield p.name, Path(p.home)
-        return
-    except Exception:
-        pass
-    # Fallback: filesystem scan (legacy)
     yield "default", home
     root = home / "profiles"
     if not root.is_dir():
@@ -947,12 +941,12 @@ def _run_verb(profile: str, verb: str):
     if profile != "default":
         argv += ["-p", profile]
     argv += ["gateway", verb]
-    try:
-        from terminal_backends.local import gateway_child_env
-        env = gateway_child_env(home)
-    except Exception:
-        env = dict(os.environ)
-        env["HERMES_HOME"] = str(home)
+    env = dict(os.environ)
+    # OVERRIDE (not setdefault): hosted/pooled processes run with
+    # HERMES_HOME=<profile dir>; a child inheriting that resolves its
+    # profiles root wrong and can stall for minutes in liveness/socket
+    # retries. The CLI must always resolve against the hermes ROOT.
+    env["HERMES_HOME"] = str(home)
     started = time.time()
     try:
         proc = subprocess.run(
