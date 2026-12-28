@@ -4251,7 +4251,7 @@ function ParkingPane() {
   // SDK roster: keep the original active-source profile inventory.
   // The default profile is the fleet controller when available, but it is
   // not a prerequisite for discovering or drawing the roster.
-  const controllerRouteRef = useRef(null)
+  const routeMapRef = useRef(new Map())
   const rosterErrorRef = useRef('')
   const statusErrorRef = useRef('')
   const loadSdkRoster = async () => {
@@ -4261,20 +4261,17 @@ function ParkingPane() {
     let routes = []
     try {
       if (typeof host.profileRoutes === 'function') routes = await host.profileRoutes()
-    } catch (e) {
-      // Route discovery must not suppress the independent profile inventory.
-    }
+    } catch (e) { /* route discovery must not suppress roster */ }
     if (!Array.isArray(routes)) routes = []
-    const activeRoute = routes.find((r) => r && (r.targetProfile || r.profile) === currentProfile)
-    const sourceId = activeRoute && activeRoute.connectionId
-    const controller = activeRoute
-      ? routes.find((r) => r && r.connectionId === sourceId && (r.targetProfile || r.profile) === 'default')
-      : null
-    // Preserve host-issued descriptors. If there is no default controller,
-    // the active route is self-scoped; the SDK-guarded "default" overload is
-    // the final fallback and only works for a sole local source.
-    controllerRouteRef.current = controller || activeRoute || 'default'
-    // Original flow: list on the active source, not via a forced default route.
+    // Build route map keyed by profile name
+    const map = new Map()
+    for (const r of routes) {
+      if (r && (r.targetProfile || r.profile)) {
+        const key = r.targetProfile || r.profile
+        if (!map.has(key)) map.set(key, r)
+      }
+    }
+    routeMapRef.current = map
     const result = await host.profiles.list()
     if (!result || !Array.isArray(result.profiles)) throw new Error('Invalid profiles.list response')
     return result.profiles
@@ -4301,10 +4298,22 @@ function ParkingPane() {
     let lifecycleStatusError = ''
     try {
       if (typeof host.requestProfile !== 'function') throw new Error('SDK host.requestProfile() unavailable')
-      const response = await host.requestProfile(controllerRouteRef.current, 'plugin.agent-parking.lifecycle.status',
-        { profiles: roster.map((p) => p.id) }, 15000, { spawnPriority: 'background' })
-      if (response && response.ok && response.profiles) snapshots = response.profiles
-      else lifecycleStatusError = (response && (response.error || response.code)) || 'Lifecycle status RPC returned no profile states'
+      const map = routeMapRef.current
+      for (const p of roster) {
+        const route = map.get(p.id)
+        if (!route) { lifecycleStatusError = `no route for ${p.id}`; continue }
+        try {
+          const response = await host.requestProfile(route, 'plugin.agent-parking.lifecycle.status',
+            { profiles: [p.id] }, 15000, { spawnPriority: 'background' })
+          if (response && response.ok && response.profiles) {
+            Object.assign(snapshots, response.profiles)
+          } else {
+            lifecycleStatusError = (response && (response.error || response.code)) || 'Lifecycle status RPC returned no profile states'
+          }
+        } catch (e) {
+          lifecycleStatusError = (e && e.message) ? String(e.message) : String(e)
+        }
+      }
     } catch (e) {
       lifecycleStatusError = (e && e.message) ? String(e.message) : String(e)
     }
@@ -4381,6 +4390,10 @@ function ParkingPane() {
   }
 
   const runToggle = async (id) => {
+    if (id === 'default') {
+      host.notify({ kind: 'warning', message: 'parking: the default profile cannot be parked or woken' })
+      return
+    }
     const slot = slotsRef.current.find((s) => s.id === id)
     if (!slot || slot.placeholder) return
     if (gwDown || slot.health === 'down') {
@@ -4397,9 +4410,9 @@ function ParkingPane() {
     forceRef.current.delete(id)
     const mode = modeRef.current.get(id) || 'manual'
     modeRef.current.delete(id)
-    const route = controllerRouteRef.current
+    const route = routeMapRef.current.get(id)
     if (!route || typeof host.requestProfile !== 'function') {
-      host.notify({ kind: 'warning', message: `parking: no source-qualified controller route for ${id}` })
+      host.notify({ kind: 'warning', message: `parking: no source-qualified route for ${id}` })
       return
     }
     let res = null
