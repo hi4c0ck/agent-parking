@@ -4257,30 +4257,22 @@ function ParkingPane() {
   // active-profile route (NOT per-profile dialing). Correlates route
   // descriptors with returned rows. See Hermes Bots readActiveRoster.
   const loadSdkRoster = async () => {
-    try {
-      if (typeof host.agents !== 'function') return null
-      const agents = await host.agents()
-      const activeConn = (agents && agents[0] && agents[0].connectionId) || undefined
-      let routes = []
-      if (typeof host.profileRoutes === 'function') {
-        try { routes = await host.profileRoutes(activeConn) || [] } catch (e) { routes = [] }
-      }
-      const activeBot = { name: String((host.state && host.state.gatewayProfile && host.state.gatewayProfile.get && host.state.gatewayProfile.get()) || 'default').trim() || 'default' }
-      const route = Array.isArray(routes) ? routes.find((r) => r && r.connectionId === activeConn && r.profile === activeBot.name) : undefined
-      let rows = null
-      if (route && typeof host.requestProfile === 'function') {
-        rows = await host.requestProfile(route, 'profiles.list', { include_sessions: false })
-      } else if (typeof host.requestProfile === 'function' && routes && routes.length > 0) {
-        rows = await host.requestProfile(routes[0], 'profiles.list', { include_sessions: false })
-      }
-      if (rows && (rows.profiles || Array.isArray(rows))) {
-        const list = rows.profiles || (Array.isArray(rows) ? rows : [])
-        return list.map((p) => (typeof p === 'string' ? p : (p.id || p.name || p.profile)))
-      }
-    } catch (e) {
-      // Swallow — roster falls back to backend /status
+    if (typeof host.profiles?.list !== 'function') {
+      throw new Error('SDK host.profiles.list() unavailable')
     }
-    return null
+    const result = await host.profiles.list()
+    if (!result || !Array.isArray(result.profiles)) {
+      throw new Error('Invalid profiles.list response')
+    }
+    return result.profiles
+      .filter((p) => p && typeof p.name === 'string' && /^[a-z0-9][a-z0-9_-]*$/.test(p.name))
+      .map((p) => ({
+        id: p.name,
+        displayName: p.display_name || p.name,
+        model: p.model || '',
+        provider: p.provider || '',
+        hasAvatar: Boolean(p.has_avatar),
+      }))
   }
   const toggleQueueRef = useRef([])
   const queueWorkerRef = useRef(false)
@@ -4306,29 +4298,44 @@ function ParkingPane() {
       return null
     }
     gwRef.current = st
+    let sdkRoster = null
+    try { sdkRoster = await loadSdkRoster() } catch (e) { sdkRoster = null }
+    const rosterIds = sdkRoster ? sdkRoster.map((r) => r.id) : Object.keys(st.profiles)
     setSlots((prev) => {
       const byId = new Map(prev.map((s) => [s.id, s]))
       const merge = (name) => {
-        const p = st.profiles[name]
+        const p = (st.profiles && st.profiles[name]) || {}
         const old = byId.get(name)
-        // A slot with a queued/running toggle keeps its UI state: the
-        // backend truth flips the moment its REST call lands, ~1-2s
-        // BEFORE the drive animation finishes — reconciling mid-flight
-        // pops the car pose. The queue worker re-syncs after landing.
         const busy = pendingRef.current.has(name) || animsRef.current.has(name)
         return {
           ...(old || {}),
           id: name,
-          state: busy && old ? old.state : p.parked ? 'parked' : 'active',
-          mode: p.mode || 'multiplex',
+          displayName: name,
+          state: busy && old ? old.state : (p.parked ? 'parked' : (p.served ? 'active' : (old ? old.state : 'unknown'))),
+          mode: p.mode || (old ? old.mode : 'multiplex'),
           autoStart: old ? old.autoStart : false,
-          rssMB: p.rssMB || 0,
-          lastActive: p.lastActive ? Math.floor(p.lastActive) : null,
+          rssMB: p.rssMB || (old ? old.rssMB : 0),
+          lastActive: p.lastActive ? Math.floor(p.lastActive) : (old ? old.lastActive : null),
+          hasAvatar: old ? old.hasAvatar : false,
         }
       }
-      // keep the owner's bay order for known profiles, append new ones
-      const out = prev.filter((s) => st.profiles[s.id]).map((s) => merge(s.id))
-      for (const name of Object.keys(st.profiles)) if (!byId.has(name)) out.push(merge(name))
+      const out = []
+      const seen = new Set()
+      for (const s of prev) {
+        if (rosterIds.includes(s.id) && !seen.has(s.id)) {
+          out.push(merge(s.id))
+          seen.add(s.id)
+        }
+      }
+      for (const id of rosterIds) {
+        if (!seen.has(id)) {
+          out.push(merge(id))
+          seen.add(id)
+        }
+      }
+      if (sdkRoster) {
+        return out.filter((s) => rosterIds.includes(s.id))
+      }
       return out.length ? out : prev
     })
     return st

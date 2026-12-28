@@ -460,9 +460,12 @@ def _status():
         "served": [n for n, p in profiles.items() if p["served"]],
         "parked": [n for n, p in profiles.items() if p["parked"]],
         "profiles": profiles,
-        # app-chosen agent avatars (sheet tile / custom upload) materialized
-        # to profiles/<id>/assets/app-avatar.png — pane prefers it over the
-        # classic avatar.png when the profile is listed here
+        "profilesComplete": False,
+        "profileScope": served_name,
+        "hostRuntime": {
+            "servedProfiles": sorted(set(served_list)),
+            "parkedProfiles": sorted(parked_keys),
+        },
         "appAvatars": {},  # avatars resolved via profiles.get_asset / has_avatar; no LevelDB scan
         # control-center analytics: what parking actually buys
         "fleet": {
