@@ -188,7 +188,7 @@ check_no_symlink() {
 }
 
 # Validate source files exist.
-for f in desktop/plugin.js dashboard/plugin_api.py dashboard/manifest.json; do
+for f in desktop/plugin.js dashboard/plugin_api.py dashboard/manifest.json plugin.yaml; do
   if [ ! -f "$ROOT/$f" ]; then
     echo "error: missing source file: $ROOT/$f" >&2
     exit 2
@@ -275,6 +275,14 @@ mkdir -p "$BACKEND_DEST"
 cp "$ROOT/dashboard/plugin_api.py" "$BACKEND_DEST/plugin_api.py"
 cp "$ROOT/dashboard/manifest.json" "$BACKEND_DEST/manifest.json"
 echo "deployed backend: $ROOT/dashboard -> $BACKEND_DEST (needs plugins.enabled: agent-parking)"
+
+# Python plugin half (SDK RPC entry point)
+cp "$ROOT/__init__.py" "$HERMES_ROOT_FS/plugins/agent-parking/__init__.py"
+echo "deployed plugin: $ROOT/__init__.py -> $HERMES_ROOT_FS/plugins/agent-parking/__init__.py"
+
+# Plugin manifest (required for Hermes plugin discovery)
+cp "$ROOT/plugin.yaml" "$HERMES_ROOT_FS/plugins/agent-parking/plugin.yaml"
+echo "deployed manifest: $ROOT/plugin.yaml -> $HERMES_ROOT_FS/plugins/agent-parking/plugin.yaml"
 
 # Idempotent enable (Python) — uses HERMES_ROOT_PY (native path for Python)
 export HERMES_ROOT_PY
