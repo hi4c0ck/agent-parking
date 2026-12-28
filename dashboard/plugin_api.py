@@ -129,20 +129,23 @@ def _gateway_state(path: Path):
 
 
 def _last_active(profile_dir: Path):
-    """Epoch of the profile's most recent session activity (state.db)."""
+    """Epoch of the profile's most recent session activity (state.db).
+
+    Returns None (unknown) when the timestamp is missing, invalid, or
+    inaccessible. Never substitutes startup time or a stale frontend value.
+    """
     db = profile_dir / "state.db"
     if not db.exists():
         return None
     con = None
     try:
         con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2.0)
-        for col in ("last_activity_at", "started_at"):
+        row = con.execute("SELECT MAX(last_activity_at) FROM sessions").fetchone()
+        if row and row[0] is not None:
             try:
-                row = con.execute(f"SELECT MAX({col}) FROM sessions").fetchone()
-                if row and row[0]:
-                    return float(row[0])
-            except Exception:
-                continue
+                return float(row[0])
+            except (TypeError, ValueError):
+                return None
     except Exception:
         return None
     finally:
@@ -317,11 +320,32 @@ def _standalone_declared(profile_dir: Path) -> bool:
     return bool(re.search(r"^\s*standalone:\s*true\b", text, re.MULTILINE))
 
 
-def _pid_alive(pid) -> bool:
+def _pid_alive(pid, expected_home=None) -> bool:
+    """Verify a gateway PID belongs to the expected profile home.
+
+    Uses Hermes' runtime-status + process-start-time identity checks
+    instead of the unsafe os.kill(pid, 0) signal probe.
+    """
     if not pid:
         return False
     try:
-        os.kill(int(pid), 0)
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    try:
+        from gateway.status import get_runtime_status_running_pid, get_process_start_time
+    except Exception:
+        return False
+    try:
+        # Primary: runtime status record scoped to expected_home.
+        if expected_home is not None:
+            verified = get_runtime_status_running_pid(expected_home=Path(expected_home))
+            if verified is not None and int(verified) == pid:
+                return True
+        # Secondary: process start time must be retrievable (not recycled).
+        start = get_process_start_time(pid)
+        if start is None:
+            return False
         return True
     except Exception:
         return False
@@ -376,7 +400,7 @@ def _profile_entry(name, profile_dir: Path, host_pid, served_list, parked_keys, 
     parked_keys_hit = name in parked_keys
     own_state = _gateway_state(profile_dir / "gateway_state.json") if name != "default" else {}
     own_pid = own_state.get("pid")
-    own_alive = bool(own_pid and _pid_alive(own_pid) and host_pid and int(own_pid) != int(host_pid))
+    own_alive = bool(own_pid and _pid_alive(own_pid, expected_home=profile_dir) and host_pid and int(own_pid) != int(host_pid))
     # Standalone = declared in config, or a live own gateway beside the
     # multiplexer. A STALE per-profile gateway_state.json (dead pid from
     # an old standalone era) must not flip a multiplexed profile to
@@ -993,18 +1017,15 @@ def _entry(profile: str):
 # <root>/plugins/agent-parking/audit.jsonl — the "who parked what when"
 # trail the control-center role needs (operations on OTHER profiles
 # bypass the ticket scope gate by design; the log keeps it accountable).
-_AUDIT_PATH = None
-
-
 def _audit_path() -> Path:
-    global _AUDIT_PATH
-    if _AUDIT_PATH is None:
-        try:
-            _AUDIT_PATH = _home() / "plugins" / "agent-parking" / "audit.jsonl"
-            _AUDIT_PATH.parent.mkdir(parents=True, exist_ok=True)
-        except Exception:
-            _AUDIT_PATH = Path("") / "audit.jsonl"
-    return _AUDIT_PATH
+    # Use Hermes plugin_data_dir; do not cache across profile switches.
+    try:
+        from plugins.plugin_storage import plugin_data_dir
+        d = plugin_data_dir("agent-parking")
+        d.mkdir(parents=True, exist_ok=True)
+        return d / "audit.jsonl"
+    except Exception:
+        return Path("") / "audit.jsonl"
 
 
 def _audit_write(verb: str, payload, resp):

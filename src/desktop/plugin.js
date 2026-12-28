@@ -4304,7 +4304,7 @@ function ParkingPane() {
           mode: p.mode || 'multiplex',
           autoStart: old ? old.autoStart : false,
           rssMB: p.rssMB || 0,
-          lastActive: p.lastActive ? Math.floor(p.lastActive) : old && old.lastActive ? old.lastActive : null,
+          lastActive: p.lastActive ? Math.floor(p.lastActive) : null,
         }
       }
       // keep the owner's bay order for known profiles, append new ones
