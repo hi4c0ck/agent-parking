@@ -4276,6 +4276,7 @@ function ParkingPane() {
     }
     return null
   }
+  const toggleQueueRef = useRef([])
   const queueWorkerRef = useRef(false)
   const animWaitersRef = useRef(new Map())
   const refreshStatus = async (freshAppAvatars = false) => {
