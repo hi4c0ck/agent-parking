@@ -1,0 +1,278 @@
+"""Agent Parking Python plugin half. Fleet control is opt-in and target-scoped."""
+from __future__ import annotations
+import json, math, re, shutil, sqlite3, subprocess, threading, time, uuid
+from pathlib import Path
+from typing import Any
+from hermes_sdk import Plugin
+
+plugin = Plugin()
+PROFILE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+RECENT_SECONDS = 120
+IDLE_SECONDS = 24 * 60 * 60
+CLI_TIMEOUT = 45
+AUDIT_LOCK = threading.Lock()
+
+
+def _err(code: str, message: str, **extra: Any) -> dict[str, Any]:
+    return {"ok": False, "code": code, "error": message, **extra}
+
+
+def _root(services: Any) -> Path:
+    home = Path(services.profile_home).expanduser().resolve()
+    return home.parent.parent if home.parent.name == "profiles" else home
+
+
+def _names(services: Any) -> set[str]:
+    return {n for n in getattr(services.profiles, "names", ())
+            if isinstance(n, str) and PROFILE_RE.fullmatch(n)}
+
+
+def _allowlist(services: Any) -> set[str]:
+    try:
+        value = json.loads((Path(services.data_dir) / "fleet-control.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return set()
+    if not isinstance(value, dict) or value.get("enabled") is not True:
+        return set()
+    names = value.get("allowed_profiles")
+    return {n for n in names if isinstance(n, str) and PROFILE_RE.fullmatch(n)} if isinstance(names, list) else set()
+
+
+def _target_home(services: Any, name: Any) -> Path:
+    if not isinstance(name, str) or not PROFILE_RE.fullmatch(name):
+        raise ValueError("invalid profile name")
+    if name == "default":
+        raise ValueError("the default profile cannot be parked or woken")
+    if name not in _names(services):
+        raise ValueError("profile is not present in the Hermes SDK roster")
+    if name == services.profile:
+        home = Path(services.profile_home).expanduser().resolve()
+    else:
+        if services.profile != "default" or name not in _allowlist(services):
+            raise PermissionError("fleet access is disabled or this profile is not allow-listed")
+        profiles_root = (_root(services) / "profiles").resolve()
+        home = (profiles_root / name).resolve()
+        if home.parent != profiles_root:
+            raise ValueError("invalid target profile path")
+    if not home.is_dir():
+        raise ValueError("target profile home is unavailable")
+    return home
+
+
+def _last_active(home: Path) -> float | None:
+    db = home / "state.db"
+    if not db.is_file():
+        return None
+    con = None
+    try:
+        con = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=1.5)
+        row = con.execute("SELECT MAX(last_activity_at) FROM sessions").fetchone()
+        if not row or row[0] is None:
+            return None
+        value = float(row[0])
+        if not math.isfinite(value) or value <= 0 or value > time.time() + 5:
+            return None
+        return value
+    except (OSError, sqlite3.Error, TypeError, ValueError):
+        return None
+    finally:
+        if con is not None:
+            con.close()
+
+
+def _json(path: Path) -> dict[str, Any]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def _standalone(home: Path) -> bool:
+    try:
+        raw = (home / "config.yaml").read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    return bool(re.search(r"^\s*standalone:\s*true\b", raw, re.MULTILINE))
+
+
+def _pid_matches(home: Path, pid: Any) -> bool:
+    """Passive identity check scoped to the target home; never signal-probe."""
+    if not pid:
+        return False
+    try:
+        from gateway.status import get_runtime_status_running_pid
+        actual = get_runtime_status_running_pid(expected_home=home.resolve())
+        return actual is not None and int(actual) == int(pid)
+    except (ImportError, OSError, TypeError, ValueError):
+        return False
+
+
+def _cron(home: Path) -> list[dict[str, Any]]:
+    try:
+        raw = json.loads((home / "cron" / "jobs.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return []
+    jobs = raw if isinstance(raw, list) else raw.get("jobs", []) if isinstance(raw, dict) else []
+    result = []
+    for job in jobs or []:
+        if not isinstance(job, dict):
+            continue
+        lines = str(job.get("prompt") or job.get("script") or "").splitlines()
+        result.append({"name": str(job.get("name") or job.get("id") or "?")[:64],
+                       "enabled": bool(job.get("enabled", True)),
+                       "excerpt": lines[0].strip()[:60] if lines else "",
+                       "lastStatus": str(job.get("last_status") or "")[:40]})
+    return result
+
+
+def _snapshot(services: Any, name: str, home: Path) -> dict[str, Any]:
+    root_state = _json(_root(services) / "gateway_state.json")
+    served = set(root_state.get("served_profiles") or [])
+    parked_value = root_state.get("parked_profiles") or {}
+    parked = set(parked_value) if isinstance(parked_value, dict) else set(parked_value)
+    standalone = _standalone(home)
+    own = _json(home / "gateway_state.json") if standalone else {}
+    live = _pid_matches(home, own.get("pid")) if standalone else False
+    if (home / "gateway.parked").is_file() or name in parked:
+        state = "parked"
+    elif name == "default" or name in served or live:
+        state = "active"
+    elif standalone:
+        state = "parked"
+    else:
+        state = "unknown"
+    cron = _cron(home)
+    return {"state": state, "mode": "standalone" if standalone else "multiplex",
+            "lastActive": _last_active(home), "cronJobs": len(cron), "cron": cron,
+            "rssMB": None}
+
+
+def _audit(services: Any, row: dict[str, Any]) -> None:
+    try:
+        directory = Path(services.data_dir)
+        directory.mkdir(parents=True, exist_ok=True)
+        with AUDIT_LOCK, (directory / "audit.jsonl").open("a", encoding="utf-8") as out:
+            out.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
+    except (AttributeError, OSError, TypeError, ValueError):
+        pass
+
+
+def _child(services: Any, home: Path) -> tuple[str | None, dict[str, str] | None]:
+    env = services.process_env()
+    if not isinstance(env, dict):
+        return None, None
+    env.pop("HERMES_YOLO", None)
+    env.pop("HERMES_NON_INTERACTIVE", None)
+    env.pop("HERMES_PROFILE", None)
+    env["HERMES_HOME"] = str(home)
+    return shutil.which("hermes", path=env.get("PATH")), env
+
+
+@plugin.rpc("lifecycle.status")
+def lifecycle_status(ctx: Any, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    params = params if isinstance(params, dict) else {}
+    requested = params.get("profiles")
+    if not isinstance(requested, list) or len(requested) > 256:
+        return _err("invalid_profile_list", "Expected a bounded list of profile names")
+    snapshots: dict[str, Any] = {}
+    seen: set[str] = set()
+    for name in requested:
+        if not isinstance(name, str) or not PROFILE_RE.fullmatch(name) or name in seen:
+            continue
+        seen.add(name)
+        try:
+            if name == "default" and ctx.services.profile == "default":
+                home = Path(ctx.services.profile_home).expanduser().resolve()
+            else:
+                home = _target_home(ctx.services, name)
+            snapshots[name] = {**_snapshot(ctx.services, name, home), "authorized": True}
+        except PermissionError:
+            # Denied profiles are not read; missing activity is explicitly null.
+            snapshots[name] = {"state": "unknown", "lastActive": None, "authorized": False}
+        except (OSError, TypeError, ValueError) as exc:
+            snapshots[name] = {"state": "unknown", "lastActive": None, "error": str(exc)[:120]}
+    return {"ok": True, "profiles": snapshots}
+
+
+@plugin.rpc("lifecycle.submit")
+def lifecycle_submit(ctx: Any, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    params = params if isinstance(params, dict) else {}
+    services = ctx.services
+    action, profile = params.get("action"), params.get("profile")
+    mode, interrupt = params.get("mode", "manual"), params.get("interrupt", False)
+    operation_id, started = str(uuid.uuid4()), time.monotonic()
+    try:
+        if action not in ("park", "wake"):
+            raise ValueError("unsupported lifecycle action")
+        if mode not in ("manual", "bulk_idle"):
+            raise ValueError("unsupported lifecycle mode")
+        if not isinstance(interrupt, bool):
+            raise ValueError("interrupt must be boolean")
+        if action == "wake" and (mode != "manual" or interrupt):
+            raise ValueError("wake does not accept bulk or interrupt options")
+        home = _target_home(services, profile)
+        if action == "park":
+            # Re-read the full target activity threshold immediately before
+            # every stop. Never trust a timestamp supplied by the Desktop UI.
+            last = _last_active(home)
+            age = None if last is None else time.time() - last
+            if age is not None and (not math.isfinite(age) or age < 0):
+                age = None
+            if mode == "bulk_idle":
+                if interrupt:
+                    raise ValueError("bulk parking cannot interrupt active work")
+                if age is None:
+                    result = _err("activity_unknown", "Bulk park skipped: activity age is unknown", refused="activity_unknown")
+                    raise _Refusal(result)
+                if age <= IDLE_SECONDS:
+                    result = _err("not_idle_24h", "Bulk park requires more than 24 hours of inactivity", refused="not_idle_24h")
+                    raise _Refusal(result)
+            elif age is not None and age < RECENT_SECONDS and not interrupt:
+                result = _err("recent_activity", f"Recent activity {int(age)} seconds ago; use Force Park to confirm interruption", refused="recent")
+                raise _Refusal(result)
+        executable, env = _child(services, home)
+        if not executable or env is None:
+            result = _err("hermes_cli_unavailable", "Hermes CLI was not found in the SDK child environment")
+        else:
+            command = [executable, "gateway", "stop" if action == "park" else "start"]
+            if action == "park" and interrupt:
+                command.append("--interrupt")
+            try:
+                child = subprocess.run(command, cwd=str(home), env=env,
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL, shell=False, check=False,
+                                       timeout=CLI_TIMEOUT)
+                result = ({"ok": True, "operationId": operation_id, "profile": profile,
+                           "action": action, "verified": True}
+                          if child.returncode == 0 else
+                          _err("hermes_cli_failed", f"Hermes CLI exited with status {child.returncode}",
+                               operationId=operation_id, returncode=child.returncode))
+            except subprocess.TimeoutExpired:
+                result = _err("hermes_cli_timeout", "Hermes lifecycle command exceeded 45 seconds", operationId=operation_id)
+            except OSError:
+                result = _err("hermes_cli_spawn_failed", "Hermes lifecycle command could not be started", operationId=operation_id)
+    except _Refusal as refusal:
+        result = refusal.result
+        result.update({"operationId": operation_id, "profile": profile})
+    except PermissionError as exc:
+        result = _err("fleet_access_denied", str(exc), operationId=operation_id, profile=profile)
+    except (AttributeError, OSError, TypeError, ValueError) as exc:
+        result = _err("invalid_lifecycle_request", str(exc)[:180], operationId=operation_id,
+                      profile=profile if isinstance(profile, str) else None)
+    _audit(services, {"ts": time.time(), "operationId": operation_id,
+                      "action": action if action in ("park", "wake") else None,
+                      "profile": profile if isinstance(profile, str) else None,
+                      "mode": mode if mode in ("manual", "bulk_idle") else None,
+                      "interrupt": interrupt is True, "ok": bool(result.get("ok")),
+                      "code": result.get("code"), "returncode": result.get("returncode"),
+                      "elapsedSec": round(time.monotonic() - started, 3)})
+    return result
+
+
+class _Refusal(Exception):
+    def __init__(self, result: dict[str, Any]):
+        self.result = result
+
+
+__all__ = ["plugin"]

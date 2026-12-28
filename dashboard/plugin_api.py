@@ -314,21 +314,14 @@ def _pid_alive(pid, expected_home=None) -> bool:
         pid = int(pid)
     except (TypeError, ValueError):
         return False
-    try:
-        from gateway.status import get_runtime_status_running_pid, get_process_start_time
-    except Exception:
+    # Fail closed unless Hermes reports this PID for this exact profile home.
+    # No signal-based probes and no cross-profile PID fallback.
+    if expected_home is None:
         return False
     try:
-        # Primary: runtime status record scoped to expected_home.
-        if expected_home is not None:
-            verified = get_runtime_status_running_pid(expected_home=Path(expected_home))
-            if verified is not None and int(verified) == pid:
-                return True
-        # Secondary: process start time must be retrievable (not recycled).
-        start = get_process_start_time(pid)
-        if start is None:
-            return False
-        return True
+        from gateway.status import get_runtime_status_running_pid
+        verified = get_runtime_status_running_pid(expected_home=Path(expected_home))
+        return verified is not None and int(verified) == pid
     except Exception:
         return False
 
@@ -456,16 +449,12 @@ def _status():
         "rssMB": ws_mb,
         "privateMB": private_mb,
         "activeAgents": host.get("active_agents"),
-        "multiplex": len(served_list) > 1,
+        "multiplex": profiles[served_name].get("mode") == "multiplex",
         "served": [n for n, p in profiles.items() if p["served"]],
         "parked": [n for n, p in profiles.items() if p["parked"]],
         "profiles": profiles,
         "profilesComplete": False,
         "profileScope": served_name,
-        "hostRuntime": {
-            "servedProfiles": sorted(set(served_list)),
-            "parkedProfiles": sorted(parked_keys),
-        },
         "appAvatars": {},  # avatars resolved via profiles.get_asset / has_avatar; no LevelDB scan
         # control-center analytics: what parking actually buys
         "fleet": {

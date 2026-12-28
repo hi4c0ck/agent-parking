@@ -2301,7 +2301,7 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
     ctx.restore()
   }
   if (popup) {
-    const pSlot = slots.find((s) => s.id === popup.id)
+    const pSlot = popup.slot || slots.find((s) => s.id === popup.id)
     if (pSlot) drawPopup(ctx, pSlot, popup.x, popup.y, theme, W, H, hoverBtn, hitOut, backendDown)
   }
   // hover tooltip on top of everything (gate row / cron mark details)
@@ -4046,13 +4046,8 @@ function ParkingPane() {
       typeof gatewayValue === 'object' &&
       (gatewayValue.connected === false || gatewayValue.state === 'down' || gatewayValue.state === 'error'))
 
-  const [slots, setSlots] = useState(() => {
-    try {
-      const saved = ctx_storage_get()
-      if (Array.isArray(saved) && saved.length > 0) return saved
-    } catch (e) { /* storage unavailable: fall through to seed */ }
-    return seedSlots()
-  })
+  // Do not hydrate stale profile identities or activity from local storage.
+  const [slots, setSlots] = useState(() => [])
 
   // Always an even bay count: odd profile counts get a 'P' placeholder bay.
   const displaySlots =
@@ -4256,87 +4251,64 @@ function ParkingPane() {
   // SDK roster: one profiles.list call through the active connection's
   // active-profile route (NOT per-profile dialing). Correlates route
   // descriptors with returned rows. See Hermes Bots readActiveRoster.
+  const controllerRouteRef = useRef(null)
   const loadSdkRoster = async () => {
-    if (typeof host.profiles?.list !== 'function') {
-      throw new Error('SDK host.profiles.list() unavailable')
+    if (typeof host.profileRoutes !== 'function' || typeof host.requestProfile !== 'function' || typeof host.profiles?.list !== 'function') {
+      throw new Error('Profile routing SDK unavailable')
     }
-    const result = await host.profiles.list()
-    if (!result || !Array.isArray(result.profiles)) {
-      throw new Error('Invalid profiles.list response')
-    }
+    const routes = await host.profileRoutes()
+    if (!Array.isArray(routes)) throw new Error('Invalid profile route roster')
+    const activeRoute = routes.find((r) => r && (r.targetProfile || r.profile) === currentProfile)
+    if (!activeRoute) throw new Error(`No registered source route for ${currentProfile}`)
+    const sourceId = activeRoute.connectionId || null
+    const controller = routes.find((r) => r && (r.connectionId || null) === sourceId && (r.targetProfile || r.profile) === 'default')
+    if (!controller) throw new Error('No default controller route for the active source')
+    // Keep and pass the exact host-issued descriptor; never reconstruct it.
+    controllerRouteRef.current = controller
+    const scope = controller.connectionId
+      ? { connectionId: controller.connectionId, profile: controller.targetProfile || controller.profile }
+      : (controller.targetProfile || controller.profile)
+    const result = await host.profiles.list(scope)
+    if (!result || !Array.isArray(result.profiles)) throw new Error('Invalid profiles.list response')
     return result.profiles
       .filter((p) => p && typeof p.name === 'string' && /^[a-z0-9][a-z0-9_-]*$/.test(p.name))
-      .map((p) => ({
-        id: p.name,
-        displayName: p.display_name || p.name,
-        model: p.model || '',
-        provider: p.provider || '',
-        hasAvatar: Boolean(p.has_avatar),
-      }))
+      .map((p) => ({ id: p.name, displayName: p.display_name || p.name, model: p.model || '', provider: p.provider || '', hasAvatar: Boolean(p.has_avatar) }))
   }
   const toggleQueueRef = useRef([])
   const queueWorkerRef = useRef(false)
   const animWaitersRef = useRef(new Map())
-  const refreshStatus = async (freshAppAvatars = false) => {
-    // The pane->host->gateway chain can transiently fail ("gateway
-    // ensure timed out", "Gateway starting (deadline)"): retry with a
-    // short backoff instead of dropping the whole poll cycle.
-    let st = null
-    const path = freshAppAvatars ? '/status?freshAppAvatars=1' : '/status'
-    for (let attempt = 0; attempt < 3; attempt++) {
-      if (!aliveRef.current) return null
-      st = await park_rest(path)
-      if (st && st.profiles) break
-      await sleep(1200 * (attempt + 1))
-    }
-    if (!aliveRef.current) return null
-    if (!st || !st.profiles) {
-      // Keep the LAST GOOD payload but mark it stale — the chip shows
-      // "≈" so the operator knows this figure is aging, never silently
-      // freezing. Slots keep their truth; the next 15s tick retries.
+  const refreshStatus = async () => {
+    let roster = []
+    try { roster = await loadSdkRoster() } catch (e) {
       if (gwRef.current) gwRef.current = { ...gwRef.current, staleAt: nowSec() }
       return null
     }
-    gwRef.current = st
-    let sdkRoster = null
-    try { sdkRoster = await loadSdkRoster() } catch (e) { sdkRoster = null }
-    const rosterIds = sdkRoster ? sdkRoster.map((r) => r.id) : Object.keys(st.profiles)
+    if (!aliveRef.current) return null
+    let snapshots = {}
+    try {
+      const response = await host.requestProfile(controllerRouteRef.current, 'plugin.agent-parking.lifecycle.status',
+        { profiles: roster.map((p) => p.id) }, 15000, { spawnPriority: 'background' })
+      if (response && response.ok && response.profiles) snapshots = response.profiles
+    } catch (e) { /* denied targets remain unknown below */ }
+    const st = await park_rest('/status')
+    if (st && st.profiles) gwRef.current = st
+    else if (gwRef.current) gwRef.current = { ...gwRef.current, staleAt: nowSec() }
+    const local = st && st.profiles ? (st.profiles[currentProfile] || {}) : {}
     setSlots((prev) => {
       const byId = new Map(prev.map((s) => [s.id, s]))
-      const merge = (name) => {
-        const p = (st.profiles && st.profiles[name]) || {}
-        const old = byId.get(name)
-        const busy = pendingRef.current.has(name) || animsRef.current.has(name)
-        return {
-          ...(old || {}),
-          id: name,
-          displayName: name,
-          state: busy && old ? old.state : (p.parked ? 'parked' : (p.served ? 'active' : (old ? old.state : 'unknown'))),
-          mode: p.mode || (old ? old.mode : 'multiplex'),
-          autoStart: old ? old.autoStart : false,
-          rssMB: p.rssMB || (old ? old.rssMB : 0),
-          lastActive: p.lastActive ? Math.floor(p.lastActive) : (old ? old.lastActive : null),
-          hasAvatar: old ? old.hasAvatar : false,
-        }
-      }
-      const out = []
-      const seen = new Set()
-      for (const s of prev) {
-        if (rosterIds.includes(s.id) && !seen.has(s.id)) {
-          out.push(merge(s.id))
-          seen.add(s.id)
-        }
-      }
-      for (const id of rosterIds) {
-        if (!seen.has(id)) {
-          out.push(merge(id))
-          seen.add(id)
-        }
-      }
-      if (sdkRoster) {
-        return out.filter((s) => rosterIds.includes(s.id))
-      }
-      return out.length ? out : prev
+      return roster.map((row) => {
+        const p = snapshots[row.id] || {}
+        const old = byId.get(row.id)
+        const busy = pendingRef.current.has(row.id) || animsRef.current.has(row.id)
+        const lastActive = Number.isFinite(p.lastActive) && p.lastActive > 0 ? Math.floor(p.lastActive) : null
+        return { ...(old || {}), id: row.id, displayName: row.displayName,
+          state: busy && old ? old.state : (p.state === 'active' || p.state === 'parked' ? p.state : 'unknown'),
+          mode: p.mode || 'unknown', autoStart: false,
+          rssMB: row.id === currentProfile ? (local.rssMB || 0) : 0,
+          lastActive, hasAvatar: row.hasAvatar,
+          cron: Array.isArray(p.cron) ? p.cron : [], cronJobs: Number.isFinite(p.cronJobs) ? p.cronJobs : 0,
+          authorized: p.authorized === true }
+      })
     })
     return st
   }
@@ -4377,56 +4349,36 @@ function ParkingPane() {
     const slot = slotsRef.current.find((s) => s.id === id)
     if (!slot || slot.placeholder) return
     if (gwDown || slot.health === 'down') {
-      host.notify({ kind: 'warning', message: `parking: ${id} unavailable — backend down, operation blocked` })
+      host.notify({ kind: 'warning', message: `parking: ${id} unavailable — backend down` })
+      return
+    }
+    if (slot.state !== 'active' && slot.state !== 'parked') {
+      host.notify({ kind: 'warning', message: `parking: ${id} state is unknown; refusing lifecycle action` })
+      refreshStatus()
       return
     }
     const leaving = slot.state === 'active'
-    if (!REST) {
-      host.notify({ kind: 'warning', message: `parking: backend unavailable (ctx.rest missing — enable the agent-parking backend in plugins.enabled) — ${id} NOT ${leaving ? 'parked' : 'woken'}` })
-      return
-    }
-    // NOTE: the field is named `target`, NOT `profile` — the native
-    // dashboard ticket gate rejects any request whose body.profile
-    // differs from the ticket's own profile (403 profile_scope_mismatch),
-    // and this pane legitimately acts on OTHER profiles. Our route's
-    // parameter is a parking target, not a scope selector.
-    // `interrupt` is only ever set by an explicit in-pane confirmation
-    // (popup button), never by a plain toggle: the backend's recent-activity
-    // guard stays the default and the UI cannot bypass it silently.
     const force = forceRef.current.get(id) === true
     forceRef.current.delete(id)
     const mode = modeRef.current.get(id) || 'manual'
     modeRef.current.delete(id)
-    // Try plugin RPC via controller profile (default on same gateway)
-    let submitted = null
-    if (typeof host.requestProfile === 'function' && typeof host.profileRoutes === 'function') {
-      try {
-        const routes = await host.profileRoutes()
-        const controller = Array.isArray(routes) ? routes.find((r) => r && r.profile === 'default') : null
-        if (controller) {
-          submitted = await host.requestProfile(controller, 'plugin.agent-parking.lifecycle.submit', {
-            action: leaving ? 'park' : 'wake',
-            profile: id,
-            interrupt: force,
-            mode,
-          }, 30000, { spawnPriority: 'foreground' })
-        }
-      } catch (e) {
-        submitted = null
-      }
+    const route = controllerRouteRef.current
+    if (!route || typeof host.requestProfile !== 'function') {
+      host.notify({ kind: 'warning', message: `parking: no source-qualified controller route for ${id}` })
+      return
     }
-    if (!submitted) {
-      // Fallback to ctx.rest backend
-      submitted = leaving
-        ? await park_rest('/park', { mode, interrupt: force })
-        : await park_rest('/wake', {})
+    let res = null
+    try {
+      // Pass the exact route object returned by host.profileRoutes().
+      res = await host.requestProfile(route, 'plugin.agent-parking.lifecycle.submit',
+        { action: leaving ? 'park' : 'wake', profile: id, interrupt: force, mode },
+        75000, { spawnPriority: 'foreground' })
+    } catch (e) {
+      res = { ok: false, error: (e && e.message) ? String(e.message) : String(e) }
     }
-    const res = submitted && submitted.accepted && submitted.operationId
-      ? await waitForParkOperation(submitted.operationId)
-      : submitted
     if (!aliveRef.current) return
     if (!res || !res.ok) {
-      const why = (res && (res.error || res.refused)) || 'backend unreachable'
+      const why = (res && (res.error || res.code || res.refused)) || 'controller did not confirm the operation'
       host.notify({ kind: 'warning', message: `parking: ${leaving ? 'park' : 'wake'} ${id} failed — ${why}` })
       refreshStatus()
       return
@@ -4435,13 +4387,9 @@ function ParkingPane() {
     const dur = leaving ? LEAVE_MS : ARRIVE_MS
     const landed = new Promise((resolve) => animWaitersRef.current.set(id, resolve))
     animsRef.current.set(id, { phase, t0: performance.now(), dur, delay: 0 })
-    // Settle when the rAF loop's finalize lands this car. The safety
-    // timeout covers a paused rAF (hidden pane): the queue must never
-    // stall forever — a stale anim entry finalizes on the next frame.
     await Promise.race([landed, sleep(dur + 2500)])
     animWaitersRef.current.delete(id)
     if (!aliveRef.current) return
-    // re-sync slot truth from the backend right after the animation lands
     later(refreshStatus, 500)
   }
 
@@ -4472,9 +4420,12 @@ function ParkingPane() {
       host.notify({ kind: 'warning', message: `parking: ${id} unavailable — backend down, operation blocked` })
       return
     }
-    if (!REST) {
-      const leaving = slot.state === 'active'
-      host.notify({ kind: 'warning', message: `parking: backend unavailable (ctx.rest missing — enable the agent-parking backend in plugins.enabled) — ${id} NOT ${leaving ? 'parked' : 'woken'}` })
+    if (typeof host.requestProfile !== 'function' || !controllerRouteRef.current) {
+      host.notify({ kind: 'warning', message: `parking: source-qualified lifecycle controller unavailable — ${id} was not changed` })
+      return
+    }
+    if (slot.state !== 'active' && slot.state !== 'parked') {
+      host.notify({ kind: 'warning', message: `parking: ${id} state is unknown; refusing lifecycle action` })
       return
     }
     const q = toggleQueueRef.current
@@ -4495,7 +4446,16 @@ function ParkingPane() {
   }
 
   const parkIdle = () => {
-    host.notify({ kind: 'warning', message: 'parking: bulk park unavailable — no authorized fleet lifecycle API' })
+    const now = nowSec()
+    const candidates = slotsRef.current.filter((slot) => slot && !slot.placeholder && slot.id !== 'default' &&
+      slot.state === 'active' && Number.isFinite(slot.lastActive) && now - slot.lastActive > 24 * 60 * 60 &&
+      !pendingRef.current.has(slot.id))
+    if (!candidates.length) {
+      host.notify({ kind: 'info', message: 'parking: no profiles have a verified idle age greater than 24 hours' })
+      return
+    }
+    for (const slot of candidates) startToggle(slot.id, { mode: 'bulk_idle' })
+    host.notify({ kind: 'info', message: `parking: queued ${candidates.length} verified idle profile(s); the server will recheck each age before stopping` })
   }
 
   const addCurrent = () => { /* removed: no fake profiles */ }
@@ -4547,7 +4507,7 @@ function ParkingPane() {
         const btn = hits.popup.btns.find((b) => inRect(b))
         haptic('tap')
         if (btn) {
-          const id = popup.slotId
+          const id = popup.slot ? popup.slot.id : popup.id
           if (btn.id === 'toggle') startToggle(id)
           else if (btn.id === 'new') chatNew(id)
           else if (btn.id === 'last') { /* removed: no session API */ }
@@ -4565,7 +4525,8 @@ function ParkingPane() {
     for (const [id, rect] of hits.cars || []) {
       if (inRect(rect)) {
         haptic('tap')
-        popupRef.current = { id, x, y }
+        const displayed = slotsRef.current.find((slot) => slot.id === id)
+        popupRef.current = displayed ? { id, slot: { ...displayed }, x, y } : { id, x, y }
         return
       }
     }
@@ -4631,7 +4592,7 @@ function ParkingPane() {
             } else if (b.id === 'reload') {
               try {
                 invalidateVisualCaches()
-                refreshStatus(true)
+                refreshStatus()
                 host.notify({ kind: 'info', message: 'parking: visual caches + app avatar sources reloaded — icons re-read from disk, render kept' })
               } catch (e) { parkErr('reload visual caches THREW:', e && e.stack ? e.stack : String(e)) }
             } else if (b.id === 'parkIdle') {

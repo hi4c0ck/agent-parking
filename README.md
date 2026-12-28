@@ -39,68 +39,26 @@ of existing job definitions — no cron data is modified or transmitted.
 
 ## Installation disclosures
 
-Everything this plugin reads and writes is **local to this machine** —
-no third-party network calls, no telemetry, no stored credentials, and no
-separate background service. Several reads reach *outside the plugin's own
-data directory* (the desktop app's LevelDB, the installed avatar sheet, and
-OS process memory); all of them stay on-machine, none are remote. This is
-the installation-relevant behavior to review before enabling the plugin.
+Agent Parking is local-only. Its dashboard reads the currently served profile's gateway state, read-only `state.db`, cron metadata and passive process-status/memory information. Cross-profile status and lifecycle operations are disabled unless the operator explicitly enables an allow-list in `fleet-control.json` under the Agent Parking plugin data directory of the default profile. Every target is checked against the Hermes SDK profile roster before it is read or controlled.
 
-**Reads.**
-- Hermes profile config: `config.yaml` (`gateway.standalone` declaration,
-  checked per profile dir). The desktop code resolves each car's color from
-  a **hardcoded `ui_meta` color map in `src/desktop/plugin.js`** — it does not parse
-  `profile.yaml`'s `ui_meta` values.
-- Gateway state (`gateway_state.json`) plus the hosted plugin-API state.
-- Read-only session databases (`state.db` → `sessions.last_activity_at`).
-- Each profile's cron-job metadata (jobs, schedule, last-run status).
-- The Hermes **desktop app's Local Storage LevelDB**, read-only
-  (`AppData/Roaming/Hermes/Local Storage/leveldb` on Windows; the
-  equivalent Chromium/Electron Local Storage LevelDB under the active
-  Hermes home elsewhere), to resolve each
-  profile's selected agent avatar.
-- The **desktop-installed AVIF avatar sheet** files
-  (`agent-avatars-sheet-*.avif`), each profile's classic **`assets/avatar.png`**,
-  and — when a profile's avatar spec is a custom upload — that **custom
-  avatar image** read from a local path.
-- **OS process memory** (working-set / private-commit per the gateway pid)
-  to report gateway health + the total footprint.
+Avatars use Hermes' supported `profiles.get_asset` RPC and fall back to the built-in orb/glyph when unavailable. The plugin does not read Desktop Local Storage LevelDB, materialize avatar files, or write into other profiles. Cron previews show the first line of each job's `prompt` or `script`, truncated to 60 characters.
 
-**Writes (all local; only the audit log lives in the plugin's own data dir).**
-- **Lifecycle state** — park/wake invoke the local `hermes gateway stop/start`
-  CLI; in multiplex mode that writes the target profile's `gateway.parked`
-  marker and re-serves / un-serves its adapters (a side effect of the CLI
-  verb, not a file the plugin writes directly).
-- **Avatar materialization** — `profiles/<id>/assets/app-avatar.png` +
-  `app-avatar.json`, under the profile's assets, not the plugin dir.
-- **Image cache** — the AVIF sheet decoded to PNG at
-  `cache/agent-parking/` under the active Hermes home (e.g.
-  `AppData/Local/hermes/cache/agent-parking/` on Windows,
-  `~/.hermes/cache/agent-parking/` elsewhere), under the Hermes cache, not
-  the plugin dir.
-- **Audit** — the park/wake log at `<root>/plugins/agent-parking/audit.jsonl`
-  (the only write inside the plugin's own data dir).
+Park/wake invokes the native local Hermes CLI (`gateway stop` / `gateway start`) with `HERMES_HOME` scoped to the validated target, using the SDK-filtered child environment, fixed argv, `shell=False`, and a 45-second bound. Only the explicit Force Park action may request interruption. Before every bulk stop, the server re-reads `sessions.last_activity_at`; unknown ages and ages of 24 hours or less are skipped.
 
-**Commands (local CLI only).**
-- `hermes -p <profile> gateway stop` / `gateway start` for park/wake
-  (subprocess, 45 s bounded; a profile active within the last 120 s is
-  refused unless `interrupt` is passed).
-- Optional `ffmpeg` to decode/convert the avatar sheet (AVIF → PNG).
+The audit log is stored under the SDK-provided plugin data directory, outside the installed plugin directory. There are no third-party network calls, telemetry, stored credentials, or separate background daemon. Parking takes a profile's adapters out of service and excludes future cron dispatch; work already dispatched may continue. Multiplex parking does not stop the shared gateway process or promise RAM reclamation.
 
-**Network & credentials.** None. The plugin makes no third-party network
-calls, sends no telemetry, and never reads or stores credentials.
+### Explicit fleet opt-in
 
-**Background work.** Park/wake run on a **bounded, in-process** worker pool
-(`ThreadPoolExecutor(max_workers=2)`); results are kept in memory for 5 min
-then pruned. There is no separate daemon or persistent background service —
-the plugin only runs while the Hermes desktop/gateway is up.
+Create `fleet-control.json` in the Agent Parking plugin data directory for the default-profile controller:
 
-**Operational consequence of parking.** Parking takes that profile's
-adapters out of service and excludes its scheduled cron jobs (its bots +
-cron are offline until explicitly woken). In **multiplex mode this frees no
-measurable RAM** — it is access control, not memory reclamation. Only
-standalone profiles (`gateway.standalone: true`, each its own process) free
-their full process RSS on stop.
+```json
+{
+  "enabled": true,
+  "allowed_profiles": ["plugin-studio", "another-profile"]
+}
+```
+
+Only listed profiles may be read or controlled through the default controller. An absent file, `enabled: false`, or an omitted target denies fleet access. The default profile itself cannot be parked.
 
 ## Interactions
 
