@@ -13,7 +13,7 @@ jobs:
         with:
           node-version: '20'
       - run: npm ci
-      - run: npm run test:unit
+      - run: npm run test
       - run: npm run version:check
   build:
     strategy:
@@ -28,20 +28,68 @@ jobs:
           node-version: '20'
       - run: npm ci
       - run: npm run build
-      # The generated desktop/plugin.js must match the committed sources;
-      # a stale bundle means a source change was not rebuilt.
       - run: git diff --exit-code -- desktop/plugin.js
         name: Verify generated bundle is up to date
   deploy:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - run: pip install pyyaml
       - name: deploy.sh --help
         run: sh tools/deploy.sh --help
-      - name: deploy.sh --dry-run (Linux)
-        run: sh tools/deploy.sh --dry-run
-      - name: deploy.sh --check (HERMES_HOME override)
+      - name: Create isolated Hermes home with a profile
         run: |
-          export HERMES_HOME="$RUNNER_TEMP/hermes"
-          mkdir -p "$HERMES_HOME"
+          export HERMES_HOME="$RUNNER_TEMP/hermes-home"
+          rm -rf "$HERMES_HOME"
+          mkdir -p "$HERMES_HOME/profiles/demo"
+          printf 'plugins:\n  enabled: []\n' > "$HERMES_HOME/profiles/demo/config.yaml"
+          echo "HERMES_HOME=$HERMES_HOME" >> "$GITHUB_ENV"
+      - name: deploy.sh --dry-run (must not create destinations)
+        run: |
           sh tools/deploy.sh --dry-run
+          test ! -e "$HERMES_HOME/desktop-plugins" || { echo "dry-run created desktop-plugins"; exit 1; }
+          test ! -e "$HERMES_HOME/plugins" || { echo "dry-run created plugins"; exit 1; }
+      - name: deploy.sh --check on absent deployment (must fail, create nothing)
+        run: |
+          set +e
+          sh tools/deploy.sh --check
+          rc=$?
+          set -e
+          if [ "$rc" -eq 0 ]; then echo "check should have failed on absent deployment"; exit 1; fi
+          test ! -e "$HERMES_HOME/desktop-plugins" || { echo "check created desktop-plugins"; exit 1; }
+      - name: Normal deployment
+        run: sh tools/deploy.sh
+      - name: Verify deployed files
+        run: |
+          test -f "$HERMES_HOME/desktop-plugins/agent-parking/plugin.js"
+          cmp "$HERMES_HOME/desktop-plugins/agent-parking/plugin.js" desktop/plugin.js
+          test ! -e "$HERMES_HOME/desktop-plugins/agent-parking/.hermes-package.json"
+          for f in plugin_api.py leveldb_reader.py manifest.json; do
+            cmp "$HERMES_HOME/plugins/agent-parking/dashboard/$f" "dashboard/$f"
+            cmp "$HERMES_HOME/profiles/demo/plugins/agent-parking/dashboard/$f" "dashboard/$f"
+          done
+      - name: Verify plugins.enabled has exactly one agent-parking entry
+        run: |
+          count=$(grep -c 'agent-parking' "$HERMES_HOME/profiles/demo/config.yaml")
+          if [ "$count" -ne 1 ]; then echo "expected 1 agent-parking entry, got $count"; exit 1; fi
+      - name: Second deployment (idempotency)
+        run: sh tools/deploy.sh
+      - name: Verify no duplicate config entries after second deploy
+        run: |
+          count=$(grep -c 'agent-parking' "$HERMES_HOME/profiles/demo/config.yaml")
+          if [ "$count" -ne 1 ]; then echo "duplicate agent-parking entry after redeploy: $count"; exit 1; fi
+      - name: deploy.sh --check after deployment (must succeed)
+        run: sh tools/deploy.sh --check
