@@ -4869,6 +4869,12 @@ function ParkingPane() {
     return aliveRef.current ? { ok: false, error: "park/wake is still running; refresh status before retrying" } : null;
   };
   const runToggle = async (id) => {
+    if (id !== currentProfileRef.current) {
+      forceRef.current.delete(id);
+      modeRef.current.delete(id);
+      host.notify({ kind: "warning", message: `parking: focus changed; operation for ${id} cancelled` });
+      return;
+    }
     const slot = slotsRef.current.find((s) => s.id === id);
     if (!slot || slot.placeholder) return;
     if (gwDown || slot.health === "down") {

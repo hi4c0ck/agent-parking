@@ -100,7 +100,7 @@ def test_wake_operation_is_polled_and_releases_profile_lock(monkeypatch):
     result = api.operation_status(accepted["operationId"])
     assert result["operation"]["status"] == "completed"
     assert result["operation"]["result"]["verified"] is True
-    assert "visionmachine" not in api._ACTIVE_OPERATIONS
+    assert "engine-workspace" not in api._ACTIVE_OPERATIONS
 
 
 def test_asgi_response_returns_before_slow_operation_finishes(monkeypatch):
@@ -170,3 +170,69 @@ def test_audit_records_confirmed_forced_override(tmp_path, monkeypatch):
     assert rows[0]["forced"] is True
     assert rows[0]["target"] == ""
     assert rows[0]["verified"] is True
+
+
+def test_validate_empty_payload_uses_served_profile(monkeypatch):
+    monkeypatch.setattr(api, "_served_profile_context", lambda: ("engine-workspace", None))
+    name, _ = api._validate({})
+    assert name == "engine-workspace"
+
+
+def test_validate_target_forbidden(monkeypatch):
+    monkeypatch.setattr(api, "_served_profile_context", lambda: ("engine-workspace", None))
+    import pytest
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as exc:
+        api._validate({"target": "other"})
+    assert exc.value.status_code == 403
+
+
+def test_validate_foreign_profile_forbidden(monkeypatch):
+    monkeypatch.setattr(api, "_served_profile_context", lambda: ("engine-workspace", None))
+    import pytest
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as exc:
+        api._validate({"profile": "other"})
+    assert exc.value.status_code == 403
+
+
+def test_validate_own_profile_allowed(monkeypatch):
+    monkeypatch.setattr(api, "_served_profile_context", lambda: ("engine-workspace", None))
+    name, _ = api._validate({"profile": "engine-workspace"})
+    assert name == "engine-workspace"
+
+
+def test_park_guard_bulk_idle_unknown_activity(monkeypatch):
+    monkeypatch.setattr(api, "_last_active", lambda home: None)
+    result = api._park_guard(None, {"mode": "bulk_idle"})
+    assert result is not None
+    assert result["refused"] == "activity_unknown"
+
+
+def test_park_guard_bulk_idle_exact_24h_blocked(monkeypatch):
+    now = 100000.0
+    monkeypatch.setattr(api, "_last_active", lambda home: now - 86400.0)
+    result = api._park_guard(None, {"mode": "bulk_idle"}, now=now)
+    assert result is not None
+    assert result["refused"] == "not_idle_24h"
+
+
+def test_park_guard_bulk_idle_over_24h_passes(monkeypatch):
+    now = 100000.0
+    monkeypatch.setattr(api, "_last_active", lambda home: now - 86401.0)
+    result = api._park_guard(None, {"mode": "bulk_idle"}, now=now)
+    assert result is None
+
+
+def test_park_impl_returns_lifecycle_not_authorized(monkeypatch):
+    monkeypatch.setattr(api, "_served_profile_context", lambda: ("engine-workspace", Path("/tmp")))
+    monkeypatch.setattr(api, "_entry", lambda p: {"parked": False, "served": True})
+    result = api._park_impl({})
+    assert result["code"] == "lifecycle_not_authorized"
+
+
+def test_wake_impl_returns_lifecycle_not_authorized(monkeypatch):
+    monkeypatch.setattr(api, "_served_profile_context", lambda: ("engine-workspace", Path("/tmp")))
+    monkeypatch.setattr(api, "_entry", lambda p: {"parked": True, "served": False})
+    result = api._wake_impl({})
+    assert result["code"] == "lifecycle_not_authorized"
