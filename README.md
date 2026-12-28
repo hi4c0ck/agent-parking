@@ -22,9 +22,14 @@ operations until explicitly woken. In multiplex mode parking frees no
 RAM (measured) — its value is *blocking unnecessary operations*, not
 memory.
 
-## Screenshots
+## Cron job preview disclosure
 
-The pane as it ships — hero banner, the parking lot, and the bay detail.
+The dashboard displays a preview of each profile's cron jobs sourced from
+`cron/jobs.json`. For each job, the first line of the `prompt` or `script`
+field is shown, truncated to 60 characters. This is a read-only display
+of existing job definitions — no cron data is modified or transmitted.
+
+## Screenshots
 
 ![Agent Parking catalogue banner](docs/media/catalogue-banner.jpg)
 

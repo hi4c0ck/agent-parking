@@ -76,40 +76,40 @@ _OPERATION_EXECUTOR = ThreadPoolExecutor(
 # ---------------------------------------------------------------- home / profiles
 
 def _home() -> Path:
-    # Walk up from this file to the hermes ROOT (the dir holding both
-    # profiles/ and the root gateway_state.json). This works for the
-    # root copy (<root>/plugins/agent-parking/dashboard/) AND for the
-    # per-profile copies a secondary/pooled process serves
-    # (<root>/profiles/<p>/plugins/agent-parking/dashboard/), whose
-    # parents[3] is the profile dir — NOT the root.
-    try:
-        for anc in Path(__file__).resolve().parents:
-            if (anc / "profiles").is_dir() and (anc / "gateway_state.json").exists():
-                return anc
-    except Exception:
-        pass
+    # Resolve Hermes root from environment or standard locations.
+    # Do NOT walk parent directories searching for profiles/gateway_state.
     env = os.environ.get("HERMES_HOME")
-    candidates = []
     if env:
         env_path = Path(env)
         # Host processes run with HERMES_HOME=<profile dir>; root is its parent.
         if env_path.parent.name == "profiles":
-            candidates.append(env_path.parent.parent)
-        candidates.append(env_path)
-    try:
-        candidates.append(Path(__file__).resolve().parents[3])
-    except Exception:
-        pass
-    candidates.append(Path.home() / "AppData" / "Local" / "hermes")
-    candidates.append(Path.home() / ".hermes")
-    for c in candidates:
-        if (c / "profiles").is_dir() or (c / "gateway_state.json").exists():
-            return c
-    return candidates[0]
+            return env_path.parent.parent
+        if (env_path / "profiles").is_dir() or (env_path / "gateway_state.json").exists():
+            return env_path
+        # If env points to a profile dir, go up.
+        if env_path.name and (env_path.parent / "profiles").is_dir():
+            return env_path.parent
+    # Standard locations
+    for candidate in (Path.home() / ".hermes", Path.home() / "AppData" / "Local" / "hermes"):
+        if candidate.is_dir():
+            return candidate
+    return Path.home() / ".hermes"
 
 
 def _profile_dirs(home: Path):
-    """Yield (name, dir) for the default profile and every real agent dir."""
+    """Yield (name, dir) for profiles known to Hermes.
+
+    Uses hermes_cli.profiles.list_profiles() when available instead of
+    scanning the filesystem for profile directories.
+    """
+    try:
+        from hermes_cli.profiles import list_profiles
+        for p in list_profiles():
+            yield p.name, Path(p.home)
+        return
+    except Exception:
+        pass
+    # Fallback: filesystem scan (legacy)
     yield "default", home
     root = home / "profiles"
     if not root.is_dir():
@@ -480,7 +480,7 @@ def _status(fresh_app_avatars: bool = False):
         # app-chosen agent avatars (sheet tile / custom upload) materialized
         # to profiles/<id>/assets/app-avatar.png — pane prefers it over the
         # classic avatar.png when the profile is listed here
-        "appAvatars": _resolve_app_avatars(home, force=fresh_app_avatars),
+        "appAvatars": {},  # avatars resolved via profiles.get_asset / has_avatar; no LevelDB scan
         # control-center analytics: what parking actually buys
         "fleet": {
             "served": sum(1 for p in profiles.values() if p.get("served")),
@@ -946,12 +946,12 @@ def _run_verb(profile: str, verb: str):
     if profile != "default":
         argv += ["-p", profile]
     argv += ["gateway", verb]
-    env = dict(os.environ)
-    # OVERRIDE (not setdefault): hosted/pooled processes run with
-    # HERMES_HOME=<profile dir>; a child inheriting that resolves its
-    # profiles root wrong and can stall for minutes in liveness/socket
-    # retries. The CLI must always resolve against the hermes ROOT.
-    env["HERMES_HOME"] = str(home)
+    try:
+        from terminal_backends.local import gateway_child_env
+        env = gateway_child_env(home)
+    except Exception:
+        env = dict(os.environ)
+        env["HERMES_HOME"] = str(home)
     started = time.time()
     try:
         proc = subprocess.run(
