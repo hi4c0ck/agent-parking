@@ -40,6 +40,33 @@ if [ "$DRY_RUN" -eq 1 ] && [ "$CHECK" -eq 1 ]; then
   exit 2
 fi
 
+show_help() {
+  cat <<'EOF'
+Usage: tools/deploy.sh [--help] [--dry-run] [--check]
+
+Deploy the Agent Parking desktop plugin and backend into a Hermes home.
+
+Options:
+  --help     Show this help and exit.
+  --dry-run  Print the actions that would be taken without performing them.
+  --check    Verify that the deployed files match the source; exit non-zero
+             on any difference.
+
+Environment:
+  HERMES_HOME     Hermes root directory (the dir holding profiles/ and
+                  gateway_state.json) or a profile dir. Defaults to a
+                  platform-appropriate location.
+  HERMES_PYTHON   Python interpreter with PyYAML (preferred over HERMES_PY).
+  HERMES_PY       Legacy alias for HERMES_PYTHON.
+EOF
+}
+
+# ---------- HELP (before any environment resolution) ----------
+if [ "$HELP" -eq 1 ]; then
+  show_help
+  exit 0
+fi
+
 # ---------- platform detection ----------
 case "$(uname -s 2>/dev/null || echo unknown)" in
   MINGW*|MSYS*|CYGWIN*) OS=windows ;;
@@ -50,8 +77,8 @@ case "$(uname -s 2>/dev/null || echo unknown)" in
   *) echo "error: unsupported platform: $(uname -s)" >&2; exit 2 ;;
 esac
 
-# ---------- Hermes root resolution ----------
-resolve_hermes_root() {
+# ---------- Hermes root resolution (input form) ----------
+resolve_hermes_root_input() {
   if [ -n "${HERMES_HOME:-}" ]; then
     hp="$HERMES_HOME"
     if [ "$(basename "$(dirname "$hp")" 2>/dev/null)" = "profiles" ]; then
@@ -73,23 +100,38 @@ resolve_hermes_root() {
   esac
 }
 
-HERMES_ROOT="$(resolve_hermes_root)"
+HERMES_ROOT_INPUT="$(resolve_hermes_root_input)"
 
-# Canonicalize to a native (Windows) path on Windows so Python's pathlib
-# can resolve it (Git Bash /tmp paths are not valid Win32 paths).
-case "$OS" in
-  windows|wsl) HERMES_ROOT="$(cd "$HERMES_ROOT" 2>/dev/null && (pwd -W 2>/dev/null || pwd))" ;;
-esac
-
-if [ -z "$HERMES_ROOT" ]; then
+if [ -z "$HERMES_ROOT_INPUT" ]; then
   echo "error: could not resolve Hermes root" >&2
   exit 2
 fi
-case "$HERMES_ROOT" in
-  ""|"/"|"/." ) echo "error: unsafe Hermes root: $HERMES_ROOT" >&2; exit 2 ;;
+
+# ---------- Path canonicalization (two representations) ----------
+# HERMES_ROOT_FS: filesystem path used by Bash (mkdir, cp, cmp, etc.)
+# HERMES_ROOT_PY: native path passed to Python (Windows path on Windows)
+case "$OS" in
+  windows)
+    if ! command -v cygpath >/dev/null 2>&1; then
+      echo "error: cygpath is required on Windows Git Bash" >&2
+      exit 2
+    fi
+    HERMES_ROOT_FS="$(cygpath -au "$HERMES_ROOT_INPUT")"
+    HERMES_ROOT_PY="$(cygpath -aw "$HERMES_ROOT_FS")"
+    ;;
+  wsl|linux|macos)
+    HERMES_ROOT_FS="$HERMES_ROOT_INPUT"
+    HERMES_ROOT_PY="$HERMES_ROOT_FS"
+    ;;
 esac
-if [ -L "$HERMES_ROOT" ]; then
-  echo "error: Hermes root must not be a symlink: $HERMES_ROOT" >&2
+
+# Reject empty/unsafe roots.
+case "$HERMES_ROOT_FS" in
+  ""|"/"|"/." ) echo "error: unsafe Hermes root: $HERMES_ROOT_FS" >&2; exit 2 ;;
+esac
+# Reject symlink at root.
+if [ -L "$HERMES_ROOT_FS" ]; then
+  echo "error: Hermes root must not be a symlink: $HERMES_ROOT_FS" >&2
   exit 2
 fi
 
@@ -111,24 +153,38 @@ else
   fi
 fi
 if [ "$PY_SPECIFIED" -eq 1 ]; then
-  if [ ! -x "$HERMES_PY" ]; then
-    echo "error: specified Python interpreter not executable: $HERMES_PY" >&2
+  # Accept command names via PATH, or explicit filesystem paths.
+  if ! command -v "$HERMES_PY" >/dev/null 2>&1; then
+    echo "error: specified Python interpreter not found: $HERMES_PY" >&2
     exit 2
   fi
+  # If it's an explicit path, verify it's executable.
+  case "$HERMES_PY" in
+    */*|*\\*)
+      if [ ! -x "$HERMES_PY" ]; then
+        echo "error: specified Python interpreter not executable: $HERMES_PY" >&2
+        exit 2
+      fi
+      ;;
+  esac
 fi
 
 ROOT="$(cd "$(dirname "$0")/.." && (pwd -W 2>/dev/null || pwd))"
 
-DEST="$HERMES_ROOT/desktop-plugins/agent-parking"
-BACKEND_DEST="$HERMES_ROOT/plugins/agent-parking/dashboard"
+DEST="$HERMES_ROOT_FS/desktop-plugins/agent-parking"
+BACKEND_DEST="$HERMES_ROOT_FS/plugins/agent-parking/dashboard"
 
-run() {
-  # run() is a no-op in read-only modes.
-  if [ "$DRY_RUN" -eq 1 ] || [ "$CHECK" -eq 1 ]; then
-    echo "[read-only] $*"
-    return 0
-  fi
-  "$@"
+# ---------- symlink protection for managed destinations ----------
+check_no_symlink() {
+  # Check a path and all its existing ancestors up to HERMES_ROOT_FS.
+  p="$1"
+  while [ "$p" != "$HERMES_ROOT_FS" ] && [ "$p" != "/" ] && [ -n "$p" ]; do
+    if [ -L "$p" ]; then
+      echo "error: symlinked managed path (not allowed): $p" >&2
+      exit 2
+    fi
+    p="$(dirname "$p")"
+  done
 }
 
 # Validate source files exist.
@@ -139,39 +195,25 @@ for f in desktop/plugin.js dashboard/plugin_api.py dashboard/leveldb_reader.py d
   fi
 done
 
-# ---------- HELP ----------
-if [ "$HELP" -eq 1 ]; then
-  cat <<'EOF'
-Usage: tools/deploy.sh [--help] [--dry-run] [--check]
-
-Deploy the Agent Parking desktop plugin and backend into a Hermes home.
-
-Options:
-  --help     Show this help and exit.
-  --dry-run  Print the actions that would be taken without performing them.
-  --check    Verify that the deployed files match the source; exit non-zero
-             on any difference.
-
-Environment:
-  HERMES_HOME     Hermes root directory (the dir holding profiles/ and
-                  gateway_state.json) or a profile dir. Defaults to a
-                  platform-appropriate location.
-  HERMES_PYTHON   Python interpreter with PyYAML (preferred over HERMES_PY).
-  HERMES_PY       Legacy alias for HERMES_PYTHON.
-EOF
-  exit 0
-fi
+run() {
+  # run() is a no-op in read-only modes.
+  if [ "$DRY_RUN" -eq 1 ] || [ "$CHECK" -eq 1 ]; then
+    echo "[read-only] $*"
+    return 0
+  fi
+  "$@"
+}
 
 # ---------- DRY-RUN ----------
 if [ "$DRY_RUN" -eq 1 ]; then
   echo "OS: $OS"
-  echo "Hermes root: $HERMES_ROOT"
+  echo "Hermes root: $HERMES_ROOT_FS"
   echo "Python: $HERMES_PY"
   echo "Source root: $ROOT"
   echo "Desktop destination: $DEST"
   echo "Root backend destination: $BACKEND_DEST"
   echo "Per-profile backend destinations:"
-  for prof in "$HERMES_ROOT"/profiles/*/; do
+  for prof in "$HERMES_ROOT_FS"/profiles/*/; do
     [ -d "$prof" ] || continue
     echo "  ${prof}plugins/agent-parking/dashboard"
   done
@@ -183,6 +225,9 @@ fi
 # ---------- CHECK ----------
 if [ "$CHECK" -eq 1 ]; then
   rc=0
+  # Symlink safety.
+  check_no_symlink "$DEST"
+  check_no_symlink "$BACKEND_DEST"
   # Desktop bundle
   if [ -f "$DEST/plugin.js" ] && cmp -s "$ROOT/desktop/plugin.js" "$DEST/plugin.js"; then
     echo "desktop bundle: OK (matches source)"
@@ -206,9 +251,10 @@ if [ "$CHECK" -eq 1 ]; then
     fi
   done
   # Per-profile backends
-  for prof in "$HERMES_ROOT"/profiles/*/; do
+  for prof in "$HERMES_ROOT_FS"/profiles/*/; do
     [ -d "$prof" ] || continue
     PD="${prof}plugins/agent-parking/dashboard"
+    check_no_symlink "$PD"
     for f in plugin_api.py leveldb_reader.py manifest.json; do
       if [ -f "$PD/$f" ] && cmp -s "$ROOT/dashboard/$f" "$PD/$f"; then
         : # ok
@@ -228,12 +274,15 @@ fi
 
 # ---------- NORMAL DEPLOYMENT ----------
 echo "OS: $OS"
-echo "Hermes root: $HERMES_ROOT"
+echo "Hermes root: $HERMES_ROOT_FS"
 echo "Python: $HERMES_PY"
+
+# Symlink safety for managed destinations.
+check_no_symlink "$DEST"
+check_no_symlink "$BACKEND_DEST"
 
 # Desktop plugin
 mkdir -p "$DEST"
-DEST="$(cd "$DEST" && (pwd -W 2>/dev/null || pwd))"
 cp "$ROOT/desktop/plugin.js" "$DEST/plugin.js"
 cp "$ROOT/car_reference.png" "$DEST/car_reference.png" 2>/dev/null || true
 rm -f "$DEST/.hermes-package.json"
@@ -241,26 +290,25 @@ echo "deployed: $ROOT/desktop/plugin.js -> $DEST/plugin.js (bundled, standalone,
 
 # Backend
 mkdir -p "$BACKEND_DEST"
-BACKEND_DEST="$(cd "$BACKEND_DEST" && (pwd -W 2>/dev/null || pwd))"
 cp "$ROOT/dashboard/plugin_api.py" "$BACKEND_DEST/plugin_api.py"
 cp "$ROOT/dashboard/leveldb_reader.py" "$BACKEND_DEST/leveldb_reader.py"
 cp "$ROOT/dashboard/manifest.json" "$BACKEND_DEST/manifest.json"
 echo "deployed backend: $ROOT/dashboard -> $BACKEND_DEST (needs plugins.enabled: agent-parking)"
 
 # Per-profile copies
-for prof in "$HERMES_ROOT"/profiles/*/; do
+for prof in "$HERMES_ROOT_FS"/profiles/*/; do
   [ -d "$prof" ] || continue
   PD="${prof}plugins/agent-parking/dashboard"
+  check_no_symlink "$PD"
   mkdir -p "$PD"
-  PD="$(cd "$PD" && (pwd -W 2>/dev/null || pwd))"
   cp "$ROOT/dashboard/plugin_api.py" "$PD/plugin_api.py"
   cp "$ROOT/dashboard/leveldb_reader.py" "$PD/leveldb_reader.py"
   cp "$ROOT/dashboard/manifest.json" "$PD/manifest.json"
   echo "deployed backend copy: $PD (needs agent-parking in that profile's plugins.enabled)"
 done
 
-# Idempotent enable (Python)
-export HERMES_ROOT
+# Idempotent enable (Python) — uses HERMES_ROOT_PY (native path for Python)
+export HERMES_ROOT_PY
 "$HERMES_PY" - <<'PYEOF'
 import re, pathlib, sys, os
 try:
@@ -268,7 +316,7 @@ try:
 except ImportError:
     print("error: PyYAML required for config update", file=sys.stderr)
     sys.exit(1)
-root = pathlib.Path(os.environ["HERMES_ROOT"])
+root = pathlib.Path(os.environ["HERMES_ROOT_PY"])
 cfgs = []
 if (root / "config.yaml").exists():
     cfgs.append(root / "config.yaml")
