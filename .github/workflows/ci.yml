@@ -10,6 +10,7 @@ jobs:
           node-version: '20'
       - run: npm ci
       - run: npm run test:unit
+      - run: npm run version:check
   build:
     runs-on: ubuntu-latest
     steps:
@@ -19,3 +20,7 @@ jobs:
           node-version: '20'
       - run: npm ci
       - run: npm run build
+      # The generated desktop/plugin.js must match the committed sources;
+      # a stale bundle means a source change was not rebuilt.
+      - run: git diff --exit-code -- desktop/plugin.js
+        name: Verify generated bundle is up to date

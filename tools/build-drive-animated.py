@@ -16,7 +16,7 @@ import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-PLUGIN = ROOT / "plugin.js"
+PLUGIN = ROOT / "src/desktop/plugin.js"
 ENTRY = ROOT / "harness" / "_drive_entry.mjs"
 BUNDLE = ROOT / "harness" / "_drive_bundle.js"
 OUT = ROOT / "harness" / "drive-animated.html"
@@ -60,7 +60,7 @@ def _bundle(esbuild: str) -> None:
 
 def main() -> int:
     _ensure_drawdrive_export()
-    ENTRY.write_text('export { drawDrive } from "../plugin.js";\n', encoding="utf-8")
+    ENTRY.write_text('export { drawDrive } from "../src/desktop/plugin.js";\n', encoding="utf-8")
     esbuild = _find_esbuild()
     _bundle(esbuild)
     OUT.parent.mkdir(exist_ok=True)

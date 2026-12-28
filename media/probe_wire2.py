@@ -1,5 +1,5 @@
 import sys, json
-sys.path.insert(0, 'backend/dashboard')
+sys.path.insert(0, 'dashboard')
 import plugin_api as p
 import leveldb_reader as L
 print("_LDB_DIR =", p._LDB_DIR, "exists=", p._LDB_DIR.is_dir())

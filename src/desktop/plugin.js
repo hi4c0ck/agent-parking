@@ -57,20 +57,20 @@ import {
   DRIVE_LAT_MAX,
   DRIVE_LAT_START,
   LOOKAHEAD_DISTANCES,
-} from './src/drive/motion.js'
+} from '../drive/motion.js'
 import {
   solveDriveCameraPose,
   CAMERA_MODE_FOLLOW,
-} from './src/drive/camera.js'
+} from '../drive/camera.js'
 import {
   updateShotDirector,
   createShotDirectorState,
   resetShotDirector,
   SHOT_MODE_FOLLOW,
-} from './src/drive/shot-director.js'
-import { updateSuspension, createSuspensionState } from './src/drive/suspension.js'
-import { computeRigidTransform, computeUprightSpritePose } from './src/drive/car.js'
-import { getDriveSceneState } from './src/drive/scene-cycle.js'
+} from '../drive/shot-director.js'
+import { updateSuspension, createSuspensionState } from '../drive/suspension.js'
+import { computeRigidTransform, computeUprightSpritePose } from '../drive/car.js'
+import { getDriveSceneState } from '../drive/scene-cycle.js'
 
 const ID = 'agent-parking'
 const STORAGE_KEY = 'slots.v1'
@@ -1514,12 +1514,6 @@ const avatarCache = new Map()
 // appAvatars — the key gets an '@app' suffix so both variants can be
 // cached at once and RLD/re-resolve can switch between them.
 //
-// On-disk Hermes home holding profile avatars (profiles/<id>/assets/ and the
-// classic assets/avatar.png). The Electron host knows the real home; a plain
-// browser tab / a remote backend has none, so this known install default is
-// used and the orb fallback below already degrades when the file is absent.
-// The proper cross-platform value is the host bridge's hermes_home.
-const _AVATAR_HOME = 'C:/Users/user/AppData/Local/hermes'
 
 function avatarImage(id, appAv) {
   const nowMs = Date.now()
@@ -1536,22 +1530,24 @@ function avatarImage(id, appAv) {
     e = { img: null, pending: null, ready: false, failed: false, retryAt: 0, logged: false }
     avatarCache.set(key, e)
   }
-  try {
-    const base = useApp
-      ? 'file:///' + _AVATAR_HOME + '/profiles/' +
-        encodeURIComponent(id) +
-        '/assets/app-avatar.png'
-      : id === 'default'
-        ? 'file:///' + _AVATAR_HOME + '/assets/avatar.png'
-        : 'file:///' + _AVATAR_HOME + '/profiles/' +
-          encodeURIComponent(id) +
-          '/assets/avatar.png'
-    const img = new Image()
-    e.pending = img
-    img.onload = () => {
-      try {
-        // Stale load (key evicted or re-resolved by RLD): drop the image
-        // instead of mutating a cache entry this call no longer owns.
+  if (!e.pending) {
+    // Avatars are served by the local plugin backend (dashboard/plugin_api.py
+    // GET /avatar/<id>) which resolves the real Hermes home itself — the pane
+    // never builds a user-specific file:// URL. Falls back to the orb on any
+    // failure (backend off, avatar missing, transport error).
+    e.pending = true
+    fetchAvatarDataUrl(id, useApp).then((dataUrl) => {
+      if (avatarCache.get(key) !== e) return
+      e.pending = null
+      if (!dataUrl) {
+        e.failed = true
+        e.retryAt = Date.now() + 4000
+        if (!e.logged) { e.logged = true; parkErr('avatar load failed:', id) }
+        return
+      }
+      const img = new Image()
+      e.pending = img
+      img.onload = () => {
         if (avatarCache.get(key) !== e) { img.onload = null; img.onerror = null; img.removeAttribute('src'); return }
         const iw = img.naturalWidth || img.width || 1
         const ih = img.naturalHeight || img.height || 1
@@ -1560,33 +1556,42 @@ function avatarImage(id, appAv) {
         thumb.width = Math.max(1, Math.round(iw * scale))
         thumb.height = Math.max(1, Math.round(ih * scale))
         const tctx = thumb.getContext('2d')
-        if (!tctx) throw new Error('avatar thumbnail context unavailable')
+        if (!tctx) { e.failed = true; e.pending = null; return }
         tctx.drawImage(img, 0, 0, thumb.width, thumb.height)
         e.img = thumb
         e.ready = true
-      } catch (err) { e.failed = true }
-      img.onload = null
-      img.onerror = null
-      img.removeAttribute('src')
+        img.onload = null
+        img.onerror = null
+        img.removeAttribute('src')
+        e.pending = null
+      }
+      img.onerror = () => {
+        if (avatarCache.get(key) !== e) { img.onload = null; img.onerror = null; img.removeAttribute('src'); return }
+        e.failed = true
+        e.retryAt = Date.now() + 4000
+        if (!e.logged) { e.logged = true; parkErr('avatar load failed:', id) }
+        img.onload = null
+        img.onerror = null
+        img.removeAttribute('src')
+        e.pending = null
+      }
+      img.src = dataUrl
+    }).catch(() => {
+      if (avatarCache.get(key) !== e) return
       e.pending = null
-    }
-    img.onerror = () => {
-      if (avatarCache.get(key) !== e) { img.onload = null; img.onerror = null; img.removeAttribute('src'); return }
       e.failed = true
       e.retryAt = Date.now() + 4000
-      if (!e.logged) { e.logged = true; parkErr('avatar load failed:', base) }
-      img.onload = null
-      img.onerror = null
-      img.removeAttribute('src')
-      e.pending = null
-    }
-    img.src = base
-  } catch (err) {
-    e.failed = true
-    e.retryAt = Date.now() + 4000
+    })
   }
   trimCache(avatarCache, MAX_PROFILE_VISUAL_CACHE, releaseAvatarResource)
   return null
+}
+
+async function fetchAvatarDataUrl(id, useApp) {
+  if (!REST) return null
+  const data = await park_rest('/avatar/' + encodeURIComponent(id) + (useApp ? '?app=1' : ''))
+  if (!data || data.ok !== true || !data.dataUrl) return null
+  return data.dataUrl
 }
 
 function pruneProfileVisualCaches(slots) {
@@ -4972,7 +4977,7 @@ function ctx_storage_set_key(k, v) {
 }
 
 // ctx.rest is bound in register() alongside storage: it reaches this
-// plugin's Python backend (backend/dashboard/plugin_api.py) mounted
+// plugin's Python backend (dashboard/plugin_api.py) mounted
 // at /api/plugins/agent-parking/. Null on older hosts -> park/wake
 // refuse honestly (see startToggle) instead of faking a park.
 let REST = null

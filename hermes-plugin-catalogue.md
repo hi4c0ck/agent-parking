@@ -12,7 +12,7 @@ unverifiable claims.
 - **Name:** Agent Parking
 - **Slug / id:** `agent-parking`
 - **Kind:** desktop plugin (pane widget) + optional backend dashboard half
-- **Version:** {{VERSION}}  (from `plugin.js` / manifest)
+- **Version:** {{VERSION}}  (from `src/desktop/plugin.js` / manifest)
 - **Maintainer:** {{MAINTAINER}}
 - **License:** {{LICENSE}}
 - **Repository:** {{REPO_URL}}

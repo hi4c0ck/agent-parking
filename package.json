@@ -1,11 +1,12 @@
 {
   "name": "agent-parking",
-  "version": "0.2.0",
+  "version": "0.2.2",
   "type": "module",
   "scripts": {
     "test": "node --test tests/unit/**/*.test.js",
     "test:unit": "node --test tests/unit/**/*.test.js",
-    "build": "node tools/build.mjs"
+    "build": "node tools/build.mjs",
+    "version:check": "python tools/version_check.py"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"

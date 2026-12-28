@@ -1,5 +1,5 @@
 import sys, json
-sys.path.insert(0, 'backend/dashboard')
+sys.path.insert(0, 'dashboard')
 import plugin_api as p
 specs = p.read_app_avatar_specs(force=True)
 def short(v):

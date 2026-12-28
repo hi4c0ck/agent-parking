@@ -1,4 +1,7 @@
-// plugin.js
+/* GENERATED FILE — DO NOT EDIT. Authoring source: src/desktop/plugin.js. Rebuild with `node tools/build.mjs` (npm run build). */
+
+
+// src/desktop/plugin.js
 import { useEffect, useRef, useState, useCallback } from "react";
 import { haptic, host, useValue } from "@hermes/plugin-sdk";
 import { jsx } from "react/jsx-runtime";
@@ -1138,7 +1141,7 @@ function getDriveSceneState(worldZ) {
   };
 }
 
-// plugin.js
+// src/desktop/plugin.js
 function parkErr(...args) {
   if (typeof console !== "undefined") console.error("[agent-parking]", ...args);
 }
@@ -2478,7 +2481,6 @@ function drawOrb(ctx, slot, cx, cy, r) {
   ctx.fill();
 }
 var avatarCache = /* @__PURE__ */ new Map();
-var _AVATAR_HOME = "C:/Users/user/AppData/Local/hermes";
 function avatarImage(id, appAv) {
   const nowMs = Date.now();
   const useApp = !!(appAv && id !== "default" && (appAv.kind === "custom" || appAv.kind === "sheet"));
@@ -2493,12 +2495,23 @@ function avatarImage(id, appAv) {
     e = { img: null, pending: null, ready: false, failed: false, retryAt: 0, logged: false };
     avatarCache.set(key, e);
   }
-  try {
-    const base = useApp ? "file:///" + _AVATAR_HOME + "/profiles/" + encodeURIComponent(id) + "/assets/app-avatar.png" : id === "default" ? "file:///" + _AVATAR_HOME + "/assets/avatar.png" : "file:///" + _AVATAR_HOME + "/profiles/" + encodeURIComponent(id) + "/assets/avatar.png";
-    const img = new Image();
-    e.pending = img;
-    img.onload = () => {
-      try {
+  if (!e.pending) {
+    e.pending = true;
+    fetchAvatarDataUrl(id, useApp).then((dataUrl) => {
+      if (avatarCache.get(key) !== e) return;
+      e.pending = null;
+      if (!dataUrl) {
+        e.failed = true;
+        e.retryAt = Date.now() + 4e3;
+        if (!e.logged) {
+          e.logged = true;
+          parkErr("avatar load failed:", id);
+        }
+        return;
+      }
+      const img = new Image();
+      e.pending = img;
+      img.onload = () => {
         if (avatarCache.get(key) !== e) {
           img.onload = null;
           img.onerror = null;
@@ -2512,43 +2525,53 @@ function avatarImage(id, appAv) {
         thumb.width = Math.max(1, Math.round(iw * scale));
         thumb.height = Math.max(1, Math.round(ih * scale));
         const tctx = thumb.getContext("2d");
-        if (!tctx) throw new Error("avatar thumbnail context unavailable");
+        if (!tctx) {
+          e.failed = true;
+          e.pending = null;
+          return;
+        }
         tctx.drawImage(img, 0, 0, thumb.width, thumb.height);
         e.img = thumb;
         e.ready = true;
-      } catch (err) {
-        e.failed = true;
-      }
-      img.onload = null;
-      img.onerror = null;
-      img.removeAttribute("src");
-      e.pending = null;
-    };
-    img.onerror = () => {
-      if (avatarCache.get(key) !== e) {
         img.onload = null;
         img.onerror = null;
         img.removeAttribute("src");
-        return;
-      }
+        e.pending = null;
+      };
+      img.onerror = () => {
+        if (avatarCache.get(key) !== e) {
+          img.onload = null;
+          img.onerror = null;
+          img.removeAttribute("src");
+          return;
+        }
+        e.failed = true;
+        e.retryAt = Date.now() + 4e3;
+        if (!e.logged) {
+          e.logged = true;
+          parkErr("avatar load failed:", id);
+        }
+        img.onload = null;
+        img.onerror = null;
+        img.removeAttribute("src");
+        e.pending = null;
+      };
+      img.src = dataUrl;
+    }).catch(() => {
+      if (avatarCache.get(key) !== e) return;
+      e.pending = null;
       e.failed = true;
       e.retryAt = Date.now() + 4e3;
-      if (!e.logged) {
-        e.logged = true;
-        parkErr("avatar load failed:", base);
-      }
-      img.onload = null;
-      img.onerror = null;
-      img.removeAttribute("src");
-      e.pending = null;
-    };
-    img.src = base;
-  } catch (err) {
-    e.failed = true;
-    e.retryAt = Date.now() + 4e3;
+    });
   }
   trimCache(avatarCache, MAX_PROFILE_VISUAL_CACHE, releaseAvatarResource);
   return null;
+}
+async function fetchAvatarDataUrl(id, useApp) {
+  if (!REST) return null;
+  const data = await park_rest("/avatar/" + encodeURIComponent(id) + (useApp ? "?app=1" : ""));
+  if (!data || data.ok !== true || !data.dataUrl) return null;
+  return data.dataUrl;
 }
 function pruneProfileVisualCaches(slots) {
   const keep = /* @__PURE__ */ new Set();

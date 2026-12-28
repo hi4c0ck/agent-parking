@@ -38,7 +38,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, Body, HTTPException
 
 import sys as _sys
 _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -477,6 +477,77 @@ def status(freshAppAvatars: bool = False):
     return _status(fresh_app_avatars=freshAppAvatars)
 
 
+def _is_under_home(child: Path, home: Path) -> bool:
+    """True only if `child` resolves to a path inside `home` — the single
+    defense against path traversal when serving avatar files."""
+    try:
+        child.resolve().relative_to(home.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def _image_mime(data: bytes) -> str:
+    """Best-effort image MIME from magic bytes (avatars are expected PNG)."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data.startswith(b"BM"):
+        return "image/bmp"
+    return "image/png"
+
+
+@router.get("/avatar/{profile_id}")
+def avatar(profile_id: str, app: bool = False):
+    """Serve a profile avatar as a base64 data URL.
+
+    The pane builds no file:// URLs itself. The backend resolves the real
+    Hermes home and reads only avatar files beneath it, so there is no
+    user-specific absolute path in the frontend bundle and no arbitrary
+    filesystem read: profile_id is validated against _PROFILE_RE and every
+    candidate is resolved and confined to home before being read.
+    """
+    if not _PROFILE_RE.match(profile_id or ""):
+        raise HTTPException(400, detail="invalid profile id")
+    home = _home()
+    candidates = []
+    if app:
+        candidates.append(home / "profiles" / profile_id / "assets" / "app-avatar.png")
+    if profile_id == "default":
+        candidates.append(home / "assets" / "avatar.png")
+    else:
+        candidates.append(home / "profiles" / profile_id / "assets" / "avatar.png")
+    # Fall back to the other variant so a missing app-avatar still yields the
+    # classic avatar.png (and vice versa).
+    if app:
+        candidates.append(home / "profiles" / profile_id / "assets" / "avatar.png")
+    else:
+        candidates.append(home / "profiles" / profile_id / "assets" / "app-avatar.png")
+    for cand in candidates:
+        try:
+            resolved = cand.resolve()
+        except Exception:
+            continue
+        if not _is_under_home(resolved, home):
+            continue
+        if not resolved.is_file():
+            continue
+        size = resolved.stat().st_size
+        if size == 0 or size > _AVATAR_MAX_BYTES:
+            continue
+        data = resolved.read_bytes()
+        return {
+            "ok": True,
+            "dataUrl": "data:" + _image_mime(data) + ";base64," + base64.b64encode(data).decode("ascii"),
+        }
+    raise HTTPException(404, detail="avatar not found")
+
+
 # ---------------------------------------------------------------- app avatars
 # The desktop app picks a per-profile "agent avatar": either a tile index
 # into the built-in agent-avatars-sheet (16x16 grid of 160px tiles) or a
@@ -538,6 +609,7 @@ _SHEET_GLOB_DIR = next(
 )
 _TILE = 160
 _APP_AVT_TTL = 60.0
+_AVATAR_MAX_BYTES = 5 * 1024 * 1024  # avatar images served by the backend are small
 _spec_cache = {"ts": 0.0, "mtimes": None, "specs": {}}
 
 

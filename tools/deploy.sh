@@ -1,7 +1,8 @@
 #!/bin/sh
-# Deploy the canonical plugin.js from this repo into the Hermes desktop
+# Deploy the bundled desktop plugin (desktop/plugin.js, generated from
+# src/desktop/plugin.js by tools/build.mjs) into the Hermes desktop
 # plugins dir (the loader hot-reloads it from there), plus the Python
-# backend (backend/dashboard/) into ~/.hermes/plugins/agent-parking/
+# backend (dashboard/) into ~/.hermes/plugins/agent-parking/
 # where the dashboard plugin host mounts it at /api/plugins/agent-parking/
 # (reached from the pane via ctx.rest). The backend only imports when
 # "agent-parking" is in plugins.enabled in config.yaml.
@@ -30,10 +31,10 @@ echo "deployed: $ROOT/desktop/plugin.js -> $DEST/plugin.js (bundled, standalone,
 BACKEND_DEST="$HOME/AppData/Local/hermes/plugins/agent-parking/dashboard"
 mkdir -p "$BACKEND_DEST"
 BACKEND_DEST="$(cd "$BACKEND_DEST" && (pwd -W 2>/dev/null || pwd))"
-cp "$ROOT/backend/dashboard/plugin_api.py" "$BACKEND_DEST/plugin_api.py"
-cp "$ROOT/backend/dashboard/leveldb_reader.py" "$BACKEND_DEST/leveldb_reader.py"
-cp "$ROOT/backend/dashboard/manifest.json" "$BACKEND_DEST/manifest.json"
-echo "deployed backend: $ROOT/backend/dashboard -> $BACKEND_DEST (needs plugins.enabled: agent-parking)"
+cp "$ROOT/dashboard/plugin_api.py" "$BACKEND_DEST/plugin_api.py"
+cp "$ROOT/dashboard/leveldb_reader.py" "$BACKEND_DEST/leveldb_reader.py"
+cp "$ROOT/dashboard/manifest.json" "$BACKEND_DEST/manifest.json"
+echo "deployed backend: $ROOT/dashboard -> $BACKEND_DEST (needs plugins.enabled: agent-parking)"
 # Per-profile copies (PLG-3): ctx.rest from a pane focused on profile P
 # is served by P's own dashboard/pooled process, which discovers and
 # gates plugins under P's home only (plugins/agent-parking/dashboard/
@@ -45,9 +46,9 @@ for prof in "$HOME/AppData/Local/hermes/profiles/"*/; do
   PD="$prof""plugins/agent-parking/dashboard"
   mkdir -p "$PD"
   PD="$(cd "$PD" && (pwd -W 2>/dev/null || pwd))"
-  cp "$ROOT/backend/dashboard/plugin_api.py" "$PD/plugin_api.py"
-  cp "$ROOT/backend/dashboard/leveldb_reader.py" "$PD/leveldb_reader.py"
-  cp "$ROOT/backend/dashboard/manifest.json" "$PD/manifest.json"
+  cp "$ROOT/dashboard/plugin_api.py" "$PD/plugin_api.py"
+  cp "$ROOT/dashboard/leveldb_reader.py" "$PD/leveldb_reader.py"
+  cp "$ROOT/dashboard/manifest.json" "$PD/manifest.json"
   echo "deployed backend copy: $PD (needs agent-parking in that profile's plugins.enabled)"
 done
 # Idempotent enable: a NEW profile (or a restored config) without

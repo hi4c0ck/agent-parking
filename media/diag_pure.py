@@ -1,5 +1,5 @@
 import sys, random
-sys.path.insert(0, 'backend/dashboard'); sys.path.insert(0, 'tools')
+sys.path.insert(0, 'dashboard'); sys.path.insert(0, 'tools')
 import leveldb_reader as L
 import cramjam
 from pathlib import Path

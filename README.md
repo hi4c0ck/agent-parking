@@ -44,7 +44,7 @@ the installation-relevant behavior to review before enabling the plugin.
 **Reads.**
 - Hermes profile config: `config.yaml` (`gateway.standalone` declaration,
   checked per profile dir). The desktop code resolves each car's color from
-  a **hardcoded `ui_meta` color map in `plugin.js`** — it does not parse
+  a **hardcoded `ui_meta` color map in `src/desktop/plugin.js`** — it does not parse
   `profile.yaml`'s `ui_meta` values.
 - Gateway state (`gateway_state.json`) plus the hosted plugin-API state.
 - Read-only session databases (`state.db` → `sessions.last_activity_at`).
@@ -135,7 +135,7 @@ their full process RSS on stop.
   detaches and rolls off the bottom of the screen; the fall triggers
   exactly once per loss event.
 - Car/disc identity colors come from the hardcoded `ui_meta` color map in
-  `plugin.js` (the `hermes-bots` fallback colors, resolved by `paintFor`) —
+  `src/desktop/plugin.js` (the `hermes-bots` fallback colors, resolved by `paintFor`) —
   the pane does **not** parse each `profile.yaml`'s `ui_meta` values. Same
   color in the chat list, the orb, and the car paint. Real
   `assets/avatar.png` pictures are drawn into discs when loadable; orb
@@ -190,7 +190,7 @@ and only imports when `agent-parking` is in `plugins.enabled`.
 
 ## Status / honesty
 
-Real backend (`backend/dashboard/plugin_api.py`, mounted at
+Real backend (`dashboard/plugin_api.py`, mounted at
 `/api/plugins/agent-parking/`, reached via `ctx.rest`, polled every
 15 s):
 
@@ -221,11 +221,14 @@ Real backend (`backend/dashboard/plugin_api.py`, mounted at
 
 ## Develop
 
-- Canonical source is this repo (`plugin.js`).
-- `tools/deploy.sh` copies `plugin.js` into
-  `~/.hermes/desktop-plugins/agent-parking/` and refreshes its
-  `.hermes-package.json` manifest; the app hot-reloads it
-  (fallback: ⌘K -> Reload desktop plugins).
+- Canonical authoring source is `src/desktop/plugin.js` in this repo;
+  `tools/build.mjs` bundles it into `desktop/plugin.js` (the generated
+  runtime artifact — never edit it by hand; rebuild after source changes).
+- `tools/deploy.sh` copies the bundle into
+  `~/.hermes/desktop-plugins/agent-parking/` (as `plugin.js`) and
+  removes any `.hermes-package.json` marker on purpose — a plain
+  standalone folder activates on every load/reload (the app hot-reloads
+  it; fallback: ⌘K -> Reload desktop plugins).
 - `tools/build-harness.py` slices the real draw code into standalone
   dark/light harness pages under `harness/` (gitignored) for
   screenshot verification at the exact pane size (188px default).
@@ -236,9 +239,8 @@ Real backend (`backend/dashboard/plugin_api.py`, mounted at
   (the catalogue entry's `caps` are empty) — so there is no `__init__.py`
   and the agent loader correctly reports nothing to load. That is by
   design, not a gap.
-- **`dashboard/` and `backend/dashboard/` are kept byte-identical.** The
-  root `dashboard/` is the installable backend layout; `backend/dashboard/`
-  is the copy `tools/deploy.sh` ships into
-  `~/.hermes/plugins/agent-parking/dashboard/`. Both carry the same
-  `plugin_api.py` / `leveldb_reader.py` / `manifest.json`; `deploy.sh` is
-  the source of truth for the deployed copy, so keep them in sync.
+- **`dashboard/` is the single canonical backend source.** `tools/deploy.sh`
+  copies `dashboard/plugin_api.py`, `dashboard/leveldb_reader.py` and
+  `dashboard/manifest.json` into the deployed plugin layout
+  (`~/.hermes/plugins/agent-parking/dashboard/` and per-profile copies).
+  There is no second hand-maintained copy of the dashboard source.
