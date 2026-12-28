@@ -3,16 +3,9 @@ from __future__ import annotations
 import json, math, re, shutil, sqlite3, subprocess, threading, time, uuid
 from pathlib import Path
 from typing import Any
-try:
-    from hermes_sdk import Plugin
-    plugin = Plugin()
-except ImportError:
-    class _NoOp:
-        def rpc(self, name):
-            def decorator(fn):
-                return fn
-            return decorator
-    plugin = _NoOp()
+from hermes_sdk import Plugin
+
+plugin = Plugin()
 PROFILE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 RECENT_SECONDS = 120
 IDLE_SECONDS = 24 * 60 * 60
