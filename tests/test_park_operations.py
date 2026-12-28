@@ -14,7 +14,7 @@ import pytest
 from fastapi import FastAPI
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "backend" / "dashboard"))
+sys.path.insert(0, str(ROOT / "dashboard"))
 import plugin_api as api  # noqa: E402
 
 

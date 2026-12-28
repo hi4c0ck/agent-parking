@@ -27,6 +27,7 @@ import base64
 import datetime
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -44,6 +45,7 @@ router = APIRouter()
 
 _PROFILE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 _RECENT_ACTIVITY_SEC = 120
+_BULK_IDLE_SEC = 24 * 60 * 60
 # The plugin-host forwarding deadline is 60s (504 "did not answer
 # within 60s"); the CLI verb must finish (or be bounded) well under
 # it. A CLI that already wrote the parked marker but hangs on adapter
@@ -122,8 +124,9 @@ def _last_active(profile_dir: Path):
         row = con.execute("SELECT MAX(last_activity_at) FROM sessions").fetchone()
         if row and row[0] is not None:
             try:
-                return float(row[0])
-            except (TypeError, ValueError):
+                value = float(row[0])
+                return value if math.isfinite(value) and value > 0 else None
+            except (sqlite3.Error, TypeError, ValueError):
                 return None
     except Exception:
         return None
@@ -506,52 +509,6 @@ def _image_mime(data: bytes) -> str:
     return "image/png"
 
 
-@router.get("/avatar/{profile_id}")
-def avatar(profile_id: str, app: bool = False):
-    """Serve a profile avatar as a base64 data URL.
-
-    The pane builds no file:// URLs itself. The backend resolves the real
-    Hermes home and reads only avatar files beneath it, so there is no
-    user-specific absolute path in the frontend bundle and no arbitrary
-    filesystem read: profile_id is validated against _PROFILE_RE and every
-    candidate is resolved and confined to home before being read.
-    """
-    if not _PROFILE_RE.match(profile_id or ""):
-        raise HTTPException(400, detail="invalid profile id")
-    home = _home()
-    candidates = []
-    if app:
-        candidates.append(home / "profiles" / profile_id / "assets" / "app-avatar.png")
-    if profile_id == "default":
-        candidates.append(home / "assets" / "avatar.png")
-    else:
-        candidates.append(home / "profiles" / profile_id / "assets" / "avatar.png")
-    # Fall back to the other variant so a missing app-avatar still yields the
-    # classic avatar.png (and vice versa).
-    if app:
-        candidates.append(home / "profiles" / profile_id / "assets" / "avatar.png")
-    else:
-        candidates.append(home / "profiles" / profile_id / "assets" / "app-avatar.png")
-    for cand in candidates:
-        try:
-            resolved = cand.resolve()
-        except Exception:
-            continue
-        if not _is_under_home(resolved, home):
-            continue
-        if not resolved.is_file():
-            continue
-        size = resolved.stat().st_size
-        if size == 0 or size > _AVATAR_MAX_BYTES:
-            continue
-        data = resolved.read_bytes()
-        return {
-            "ok": True,
-            "dataUrl": "data:" + _image_mime(data) + ";base64," + base64.b64encode(data).decode("ascii"),
-        }
-    raise HTTPException(404, detail="avatar not found")
-
-
 def _entry(profile: str):
     """Read one profile's live state without running the full dashboard
     status pipeline (LevelDB avatar scan/materialization, fleet
@@ -759,43 +716,87 @@ def wake(payload: dict = Body(...)):
     return _submit_park_operation("wake", payload)
 
 
-def _park_impl(payload: dict = Body(...)):
-    """Native multiplex park: hermes -p <p> gateway stop
-    (marker + unserve adapters + cron excluded; host process stays)."""
-    profile, err = _validate(payload)
-    if err:
-        return err
-    entry = _entry(profile)
-    if profile == "default" and entry.get("mode") != "standalone":
-        return {"ok": False, "error": "default profile cannot be parked in multiplex mode (it owns the multiplexer)"}
-    if entry.get("parked"):
-        return {"ok": True, "verified": True, "already": True, "profile": entry}
-    last = entry.get("lastActive")
-    age = (time.time() - last) if last else None
-    if age is not None and age < _RECENT_ACTIVITY_SEC and not (payload or {}).get("interrupt"):
+def _park_guard(profile_home: Path, payload: dict, now=None):
+    """Server-side activity guard. Always reads the current state.db."""
+    now = time.time() if now is None else now
+    last = _last_active(profile_home)
+
+    age = None if last is None else now - last
+    if age is not None and (not math.isfinite(age) or age < 0):
+        age = None
+
+    mode = (payload or {}).get("mode", "manual")
+
+    if mode == "bulk_idle":
+        if age is None:
+            return {
+                "ok": False,
+                "refused": "activity_unknown",
+                "code": "bulk_idle_activity_unknown",
+                "error": "Cannot verify profile inactivity",
+            }
+        if age <= _BULK_IDLE_SEC:
+            return {
+                "ok": False,
+                "refused": "not_idle_24h",
+                "code": "bulk_idle_guard",
+                "error": "Bulk park requires more than 24 hours of inactivity",
+            }
+        return None
+
+    if mode != "manual":
+        return {
+            "ok": False,
+            "code": "invalid_park_mode",
+            "error": "Unsupported park mode",
+        }
+
+    if (
+        age is not None
+        and age < _RECENT_ACTIVITY_SEC
+        and not (payload or {}).get("interrupt")
+    ):
         return {
             "ok": False,
             "refused": "recent",
-            "error": f"recent activity {int(age)}s ago — resend with interrupt:true to park anyway",
+            "error": f"Recent activity {int(age)}s ago",
+        }
+
+    return None
+
+
+def _lifecycle_blocked():
+    return {
+        "ok": False,
+        "verified": False,
+        "code": "lifecycle_not_authorized",
+        "error": (
+            "Hermes Desktop SDK does not expose an authorized "
+            "target-profile gateway lifecycle operation"
+        ),
+    }
+
+
+def _park_impl(payload: dict = Body(...)):
+    profile, err = _validate(payload)
+    if err:
+        return err
+    _, home = _served_profile_context()
+    entry = _entry(profile)
+
+    if entry.get("parked"):
+        return {
+            "ok": True,
+            "verified": True,
+            "already": True,
             "profile": entry,
         }
-    # Same CLI verb for both topologies: multiplex stop parks (marker +
-    # unserve), standalone stop kills the profile's own process.
-    result = _run_verb(profile, "stop")
-    after = _entry(profile)
-    verified = bool(after and after.get("parked"))
-    return {
-        # State is the ground truth: a CLI that wrote the marker but
-        # timed out on teardown still parked the profile (host rescan
-        # unserves within ~30s), so verified beats the child's exit.
-        "ok": verified,
-        "verified": verified,
-        "rc": result.get("rc"),
-        "elapsedSec": result.get("elapsedSec"),
-        "output": result.get("output", ""),
-        "error": result.get("error"),
-        "profile": after,
-    }
+
+    guard = _park_guard(home, payload)
+    if guard:
+        return {**guard, "profile": entry}
+
+    return _lifecycle_blocked()
 
 
 def _wake_impl(payload: dict = Body(...)):
@@ -804,17 +805,13 @@ def _wake_impl(payload: dict = Body(...)):
     if err:
         return err
     entry = _entry(profile)
-    if not entry.get("parked") and entry.get("served"):
-        return {"ok": True, "verified": True, "already": True, "profile": entry}
-    result = _run_verb(profile, "start")
-    after = _entry(profile)
-    verified = bool(after and after.get("served"))
-    return {
-        "ok": verified,
-        "verified": verified,
-        "rc": result.get("rc"),
-        "elapsedSec": result.get("elapsedSec"),
-        "output": result.get("output", ""),
-        "error": result.get("error"),
-        "profile": after,
-    }
+
+    if entry.get("served") and not entry.get("parked"):
+        return {
+            "ok": True,
+            "verified": True,
+            "already": True,
+            "profile": entry,
+        }
+
+    return _lifecycle_blocked()

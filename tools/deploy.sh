@@ -212,11 +212,6 @@ if [ "$DRY_RUN" -eq 1 ]; then
   echo "Source root: $ROOT"
   echo "Desktop destination: $DEST"
   echo "Root backend destination: $BACKEND_DEST"
-  echo "Per-profile backend destinations:"
-  for prof in "$HERMES_ROOT_FS"/profiles/*/; do
-    [ -d "$prof" ] || continue
-    echo "  ${prof}plugins/agent-parking/dashboard"
-  done
   echo "Planned configuration changes: insert agent-parking into plugins.enabled (idempotent)."
   echo "No filesystem changes performed."
   exit 0
@@ -250,20 +245,7 @@ if [ "$CHECK" -eq 1 ]; then
       rc=1
     fi
   done
-  # Per-profile backends
-  for prof in "$HERMES_ROOT_FS"/profiles/*/; do
-    [ -d "$prof" ] || continue
-    PD="${prof}plugins/agent-parking/dashboard"
-    check_no_symlink "$PD"
-    for f in plugin_api.py manifest.json; do
-      if [ -f "$PD/$f" ] && cmp -s "$ROOT/dashboard/$f" "$PD/$f"; then
-        : # ok
-      else
-        echo "profile backend $f: MISMATCH or missing ($PD/$f)" >&2
-        rc=1
-      fi
-    done
-  done
+  # Per-profile backend check removed: only root-level backend is deployed.
   if [ "$rc" -ne 0 ]; then
     echo "check FAILED" >&2
   else
@@ -294,17 +276,6 @@ cp "$ROOT/dashboard/plugin_api.py" "$BACKEND_DEST/plugin_api.py"
 cp "$ROOT/dashboard/manifest.json" "$BACKEND_DEST/manifest.json"
 echo "deployed backend: $ROOT/dashboard -> $BACKEND_DEST (needs plugins.enabled: agent-parking)"
 
-# Per-profile copies
-for prof in "$HERMES_ROOT_FS"/profiles/*/; do
-  [ -d "$prof" ] || continue
-  PD="${prof}plugins/agent-parking/dashboard"
-  check_no_symlink "$PD"
-  mkdir -p "$PD"
-  cp "$ROOT/dashboard/plugin_api.py" "$PD/plugin_api.py"
-  cp "$ROOT/dashboard/manifest.json" "$PD/manifest.json"
-  echo "deployed backend copy: $PD (needs agent-parking in that profile's plugins.enabled)"
-done
-
 # Idempotent enable (Python) — uses HERMES_ROOT_PY (native path for Python)
 export HERMES_ROOT_PY
 "$HERMES_PY" - <<'PYEOF'
@@ -318,10 +289,6 @@ root = pathlib.Path(os.environ["HERMES_ROOT_PY"])
 cfgs = []
 if (root / "config.yaml").exists():
     cfgs.append(root / "config.yaml")
-profiles_dir = root / "profiles"
-if profiles_dir.is_dir():
-    for c in sorted(profiles_dir.glob("*/config.yaml")):
-        cfgs.append(c)
 # Only modify configs that actually need changes.
 needs_change = []
 for cfg in cfgs:

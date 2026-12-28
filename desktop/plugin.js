@@ -2546,6 +2546,15 @@ function avatarImage(id, appAv) {
   return null;
 }
 async function fetchAvatarDataUrl(id, useApp) {
+  try {
+    if (typeof host.request === "function") {
+      const route = botConnectionRoute ? botConnectionRoute({ name: id }) : null;
+      const targetProfile = route && (route.targetProfile || route.profile) || id;
+      const result = await host.request("profiles.get_asset", { name: targetProfile, asset: "avatar" });
+      if (result && result.found && result.data) return result.data;
+    }
+  } catch (e) {
+  }
   if (!REST) return null;
   const data = await park_rest("/avatar/" + encodeURIComponent(id) + (useApp ? "?app=1" : ""));
   if (!data || data.ok !== true || !data.dataUrl) return null;
@@ -4877,7 +4886,7 @@ function ParkingPane() {
     }
     const force = forceRef.current.get(id) === true;
     forceRef.current.delete(id);
-    const submitted = leaving ? await park_rest("/park", { target: id, interrupt: force }) : await park_rest("/wake", { target: id });
+    const submitted = leaving ? await park_rest("/park", { profile: id, interrupt: force }) : await park_rest("/wake", { profile: id });
     const res = submitted && submitted.accepted && submitted.operationId ? await waitForParkOperation(submitted.operationId) : submitted;
     if (!aliveRef.current) return;
     if (!res || !res.ok) {
