@@ -50,7 +50,9 @@ the installation-relevant behavior to review before enabling the plugin.
 - Read-only session databases (`state.db` → `sessions.last_activity_at`).
 - Each profile's cron-job metadata (jobs, schedule, last-run status).
 - The Hermes **desktop app's Local Storage LevelDB**, read-only
-  (`AppData/Roaming/Hermes/Local Storage/leveldb`), to resolve each
+  (`AppData/Roaming/Hermes/Local Storage/leveldb` on Windows; the
+  equivalent Chromium/Electron Local Storage LevelDB under the active
+  Hermes home elsewhere), to resolve each
   profile's selected agent avatar.
 - The **desktop-installed AVIF avatar sheet** files
   (`agent-avatars-sheet-*.avif`), each profile's classic **`assets/avatar.png`**,
@@ -67,7 +69,9 @@ the installation-relevant behavior to review before enabling the plugin.
 - **Avatar materialization** — `profiles/<id>/assets/app-avatar.png` +
   `app-avatar.json`, under the profile's assets, not the plugin dir.
 - **Image cache** — the AVIF sheet decoded to PNG at
-  `AppData/Local/hermes/cache/agent-parking/`, under the Hermes cache, not
+  `cache/agent-parking/` under the active Hermes home (e.g.
+  `AppData/Local/hermes/cache/agent-parking/` on Windows,
+  `~/.hermes/cache/agent-parking/` elsewhere), under the Hermes cache, not
   the plugin dir.
 - **Audit** — the park/wake log at `<root>/plugins/agent-parking/audit.jsonl`
   (the only write inside the plugin's own data dir).
