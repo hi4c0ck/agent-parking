@@ -4246,7 +4246,35 @@ function ParkingPane() {
   // slot's then-current state, so a click queued behind its own
   // inverse correctly toggles back. animWaiters resolve from the
   // rAF loop's finalize() when that car's animation lands.
-  const toggleQueueRef = useRef([])
+  // SDK roster: one profiles.list call through the active connection's
+  // active-profile route (NOT per-profile dialing). Correlates route
+  // descriptors with returned rows. See Hermes Bots readActiveRoster.
+  const loadSdkRoster = async () => {
+    try {
+      if (typeof host.agents !== 'function') return null
+      const agents = await host.agents()
+      const activeConn = (agents && agents[0] && agents[0].connectionId) || undefined
+      let routes = []
+      if (typeof host.profileRoutes === 'function') {
+        try { routes = await host.profileRoutes(activeConn) || [] } catch (e) { routes = [] }
+      }
+      const activeBot = { name: String((host.state && host.state.gatewayProfile && host.state.gatewayProfile.get && host.state.gatewayProfile.get()) || 'default').trim() || 'default' }
+      const route = Array.isArray(routes) ? routes.find((r) => r && r.connectionId === activeConn && r.profile === activeBot.name) : undefined
+      let rows = null
+      if (route && typeof host.requestProfile === 'function') {
+        rows = await host.requestProfile(route, 'profiles.list', { include_sessions: false })
+      } else if (typeof host.requestProfile === 'function' && routes && routes.length > 0) {
+        rows = await host.requestProfile(routes[0], 'profiles.list', { include_sessions: false })
+      }
+      if (rows && (rows.profiles || Array.isArray(rows))) {
+        const list = rows.profiles || (Array.isArray(rows) ? rows : [])
+        return list.map((p) => (typeof p === 'string' ? p : (p.id || p.name || p.profile)))
+      }
+    } catch (e) {
+      // Swallow — roster falls back to backend /status
+    }
+    return null
+  }
   const queueWorkerRef = useRef(false)
   const animWaitersRef = useRef(new Map())
   const refreshStatus = async (freshAppAvatars = false) => {

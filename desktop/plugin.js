@@ -4777,7 +4777,35 @@ function ParkingPane() {
       animWaitersRef.current.clear();
     };
   }, []);
-  const toggleQueueRef = useRef([]);
+  const loadSdkRoster = async () => {
+    try {
+      if (typeof host.agents !== "function") return null;
+      const agents = await host.agents();
+      const activeConn = agents && agents[0] && agents[0].connectionId || void 0;
+      let routes = [];
+      if (typeof host.profileRoutes === "function") {
+        try {
+          routes = await host.profileRoutes(activeConn) || [];
+        } catch (e) {
+          routes = [];
+        }
+      }
+      const activeBot = { name: String(host.state && host.state.gatewayProfile && host.state.gatewayProfile.get && host.state.gatewayProfile.get() || "default").trim() || "default" };
+      const route = Array.isArray(routes) ? routes.find((r) => r && r.connectionId === activeConn && r.profile === activeBot.name) : void 0;
+      let rows = null;
+      if (route && typeof host.requestProfile === "function") {
+        rows = await host.requestProfile(route, "profiles.list", { include_sessions: false });
+      } else if (typeof host.requestProfile === "function" && routes && routes.length > 0) {
+        rows = await host.requestProfile(routes[0], "profiles.list", { include_sessions: false });
+      }
+      if (rows && (rows.profiles || Array.isArray(rows))) {
+        const list = rows.profiles || (Array.isArray(rows) ? rows : []);
+        return list.map((p) => typeof p === "string" ? p : p.id || p.name || p.profile);
+      }
+    } catch (e) {
+    }
+    return null;
+  };
   const queueWorkerRef = useRef(false);
   const animWaitersRef = useRef(/* @__PURE__ */ new Map());
   const refreshStatus = async (freshAppAvatars = false) => {
