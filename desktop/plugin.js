@@ -2548,17 +2548,12 @@ function avatarImage(id, appAv) {
 async function fetchAvatarDataUrl(id, useApp) {
   try {
     if (typeof host.request === "function") {
-      const route = botConnectionRoute ? botConnectionRoute({ name: id }) : null;
-      const targetProfile = route && (route.targetProfile || route.profile) || id;
-      const result = await host.request("profiles.get_asset", { name: targetProfile, asset: "avatar" });
+      const result = await host.request("profiles.get_asset", { name: id, asset: "avatar" });
       if (result && result.found && result.data) return result.data;
     }
   } catch (e) {
   }
-  if (!REST) return null;
-  const data = await park_rest("/avatar/" + encodeURIComponent(id) + (useApp ? "?app=1" : ""));
-  if (!data || data.ok !== true || !data.dataUrl) return null;
-  return data.dataUrl;
+  return null;
 }
 function pruneProfileVisualCaches(slots) {
   const keep = /* @__PURE__ */ new Set();
@@ -4623,6 +4618,7 @@ function ParkingPane() {
   const displaySlots = slots.length % 2 === 1 ? [...slots, { id: "__p__", placeholder: true, state: "parked", autoStart: false, rssMB: 0, lastActive: nowSec() }] : slots;
   const slotsRef = useRef(slots);
   const forceRef = useRef(/* @__PURE__ */ new Map());
+  const modeRef = useRef(/* @__PURE__ */ new Map());
   slotsRef.current = displaySlots;
   const scrollRef = useRef(0);
   const maxScrollRef = useRef(0);
@@ -4886,7 +4882,9 @@ function ParkingPane() {
     }
     const force = forceRef.current.get(id) === true;
     forceRef.current.delete(id);
-    const submitted = leaving ? await park_rest("/park", { profile: id, interrupt: force }) : await park_rest("/wake", { profile: id });
+    const mode = modeRef.current.get(id) || "manual";
+    modeRef.current.delete(id);
+    const submitted = leaving ? await park_rest("/park", { profile: id, mode, interrupt: force }) : await park_rest("/wake", { profile: id });
     const res = submitted && submitted.accepted && submitted.operationId ? await waitForParkOperation(submitted.operationId) : submitted;
     if (!aliveRef.current) return;
     if (!res || !res.ok) {
@@ -4943,6 +4941,7 @@ function ParkingPane() {
       return;
     }
     if (opts && opts.interrupt) forceRef.current.set(id, true);
+    if (opts && opts.mode) modeRef.current.set(id, opts.mode);
     q.push(id);
     pendingRef.current.add(id);
     pumpQueue();
@@ -4960,7 +4959,7 @@ function ParkingPane() {
     const targets = slotsRef.current.filter(
       (s) => !s.placeholder && s.state === "active" && s.id !== currentProfileRef.current && s.health !== "down" && t - (s.lastActive || t) > IDLE_PARK_SEC && !animsRef.current.has(s.id) && !pendingRef.current.has(s.id)
     );
-    targets.forEach((s) => startToggle(s.id));
+    targets.forEach((s) => startToggle(s.id, { mode: "bulk_idle" }));
     host.notify({
       kind: "info",
       message: targets.length > 0 ? `parking: ${targets.length} idle (>24h) profile(s) queued` : "parking: nothing idle >24h"

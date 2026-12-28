@@ -1572,22 +1572,15 @@ function avatarImage(id, appAv) {
 }
 
 async function fetchAvatarDataUrl(id, useApp) {
-  // Use profiles.get_asset RPC via active gateway (Hermes Bots pattern).
-  // Only request when the profile has an avatar (hasAvatar flag).
   try {
     if (typeof host.request === 'function') {
-      const route = botConnectionRoute ? botConnectionRoute({ name: id }) : null
-      const targetProfile = (route && (route.targetProfile || route.profile)) || id
-      const result = await host.request('profiles.get_asset', { name: targetProfile, asset: 'avatar' })
+      const result = await host.request('profiles.get_asset', { name: id, asset: 'avatar' })
       if (result && result.found && result.data) return result.data
     }
   } catch (e) {
-    // Fall through to REST fallback
+    // RPC unavailable — fall back to orb
   }
-  if (!REST) return null
-  const data = await park_rest('/avatar/' + encodeURIComponent(id) + (useApp ? '?app=1' : ''))
-  if (!data || data.ok !== true || !data.dataUrl) return null
-  return data.dataUrl
+  return null
 }
 
 function pruneProfileVisualCaches(slots) {
@@ -4068,6 +4061,7 @@ function ParkingPane() {
       : slots
   const slotsRef = useRef(slots)
   const forceRef = useRef(new Map()) // profile -> true when an explicit interrupt was confirmed
+  const modeRef = useRef(new Map()) // profile -> 'bulk_idle' | 'manual'
   slotsRef.current = displaySlots
   const scrollRef = useRef(0)
   const maxScrollRef = useRef(0)
@@ -4394,8 +4388,10 @@ function ParkingPane() {
     // guard stays the default and the UI cannot bypass it silently.
     const force = forceRef.current.get(id) === true
     forceRef.current.delete(id)
+    const mode = modeRef.current.get(id) || 'manual'
+    modeRef.current.delete(id)
     const submitted = leaving
-      ? await park_rest('/park', { profile: id, interrupt: force })
+      ? await park_rest('/park', { profile: id, mode, interrupt: force })
       : await park_rest('/wake', { profile: id })
     const res = submitted && submitted.accepted && submitted.operationId
       ? await waitForParkOperation(submitted.operationId)
@@ -4463,6 +4459,7 @@ function ParkingPane() {
       return
     }
     if (opts && opts.interrupt) forceRef.current.set(id, true)
+    if (opts && opts.mode) modeRef.current.set(id, opts.mode)
     q.push(id)
     pendingRef.current.add(id)
     pumpQueue()
@@ -4490,7 +4487,7 @@ function ParkingPane() {
         !animsRef.current.has(s.id) &&
         !pendingRef.current.has(s.id),
     )
-    targets.forEach((s) => startToggle(s.id))
+    targets.forEach((s) => startToggle(s.id, { mode: 'bulk_idle' }))
     host.notify({
       kind: 'info',
       message:

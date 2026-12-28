@@ -716,6 +716,21 @@ def wake(payload: dict = Body(...)):
     return _submit_park_operation("wake", payload)
 
 
+def _validate(payload):
+    if not isinstance(payload, dict):
+        raise HTTPException(400, detail="Invalid payload")
+
+    served_name, _ = _served_profile_context()
+
+    if "target" in payload:
+        raise HTTPException(403, detail="target field is forbidden")
+
+    if payload.get("profile") != served_name:
+        raise HTTPException(403, detail="profile_scope_denied")
+
+    return served_name, None
+
+
 def _park_guard(profile_home: Path, payload: dict, now=None):
     """Server-side activity guard. Always reads the current state.db."""
     now = time.time() if now is None else now
@@ -778,9 +793,7 @@ def _lifecycle_blocked():
 
 
 def _park_impl(payload: dict = Body(...)):
-    profile, err = _validate(payload)
-    if err:
-        return err
+    profile, _ = _validate(payload)
     _, home = _served_profile_context()
     entry = _entry(profile)
 
@@ -801,9 +814,7 @@ def _park_impl(payload: dict = Body(...)):
 
 def _wake_impl(payload: dict = Body(...)):
     """Native unpark: hermes -p <p> gateway start (marker removed, host re-serves)."""
-    profile, err = _validate(payload)
-    if err:
-        return err
+    profile, _ = _validate(payload)
     entry = _entry(profile)
 
     if entry.get("served") and not entry.get("parked"):
