@@ -4391,8 +4391,8 @@ function ParkingPane() {
     const mode = modeRef.current.get(id) || 'manual'
     modeRef.current.delete(id)
     const submitted = leaving
-      ? await park_rest('/park', { profile: id, mode, interrupt: force })
-      : await park_rest('/wake', { profile: id })
+      ? await park_rest('/park', { mode, interrupt: force })
+      : await park_rest('/wake', {})
     const res = submitted && submitted.accepted && submitted.operationId
       ? await waitForParkOperation(submitted.operationId)
       : submitted

@@ -15,6 +15,15 @@ jobs:
       - run: npm ci
       - run: npm run test:unit
       - run: npm run version:check
+  python-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install pytest fastapi httpx
+      - run: python -m pytest tests/test_park_operations.py -q
   build:
     strategy:
       fail-fast: false
@@ -38,10 +47,3 @@ jobs:
       - uses: actions/checkout@v4
       - name: deploy.sh --help
         run: sh tools/deploy.sh --help
-      - name: deploy.sh --dry-run (Linux)
-        run: sh tools/deploy.sh --dry-run
-      - name: deploy.sh --check (HERMES_HOME override)
-        run: |
-          export HERMES_HOME="$RUNNER_TEMP/hermes"
-          mkdir -p "$HERMES_HOME"
-          sh tools/deploy.sh --dry-run

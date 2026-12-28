@@ -725,7 +725,8 @@ def _validate(payload):
     if "target" in payload:
         raise HTTPException(403, detail="target field is forbidden")
 
-    if payload.get("profile") != served_name:
+    requested = payload.get("profile")
+    if requested is not None and requested != served_name:
         raise HTTPException(403, detail="profile_scope_denied")
 
     return served_name, None
