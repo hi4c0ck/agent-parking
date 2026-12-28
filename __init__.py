@@ -133,6 +133,28 @@ def _cron(home: Path) -> list[dict[str, Any]]:
     return result
 
 
+def _observed_state(services: Any, name: str, home: Path) -> str:
+    if _standalone(home):
+        own = _json(home / "gateway_state.json")
+        return "active" if _pid_matches(home, own.get("pid")) else "parked"
+    root_home = _root(services)
+    root_state = _json(root_home / "gateway_state.json")
+    host_live = _pid_matches(root_home, root_state.get("pid"))
+    served = set(root_state.get("served_profiles") or []) if host_live else set()
+    parked_value = root_state.get("parked_profiles") or {}
+    if host_live and isinstance(parked_value, dict):
+        parked = set(parked_value)
+    elif host_live and isinstance(parked_value, list):
+        parked = set(parked_value)
+    else:
+        parked = set()
+    if name in served:
+        return "active"
+    if (home / "gateway.parked").is_file() or name in parked:
+        return "parked"
+    return "unknown"
+
+
 def _snapshot(services: Any, name: str, home: Path) -> dict[str, Any]:
     root_state = _json(_root(services) / "gateway_state.json")
     served = set(root_state.get("served_profiles") or [])
@@ -250,11 +272,20 @@ def lifecycle_submit(ctx: Any, params: dict[str, Any] | None = None) -> dict[str
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                        stderr=subprocess.DEVNULL, shell=False, check=False,
                                        timeout=CLI_TIMEOUT)
-                result = ({"ok": True, "operationId": operation_id, "profile": profile,
-                           "action": action, "verified": True}
-                          if child.returncode == 0 else
-                          _err("hermes_cli_failed", f"Hermes CLI exited with status {child.returncode}",
-                               operationId=operation_id, returncode=child.returncode))
+                expected = "parked" if action == "park" else "active"
+                observed = expected
+                deadline = time.monotonic() + 15.0
+                while observed != expected and time.monotonic() < deadline:
+                    time.sleep(0.25)
+                    observed = _observed_state(services, profile, home)
+                if observed == expected:
+                    result = {"ok": True, "operationId": operation_id, "profile": profile,
+                              "action": action, "verified": True, "state": observed}
+                else:
+                    result = _err("state_not_confirmed",
+                                  f"{action} was not confirmed: expected {expected}, observed {observed}",
+                                  operationId=operation_id, profile=profile,
+                                  expected=expected, observed=observed, verified=False)
             except subprocess.TimeoutExpired:
                 result = _err("hermes_cli_timeout", "Hermes lifecycle command exceeded 45 seconds", operationId=operation_id)
             except OSError:

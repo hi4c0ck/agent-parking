@@ -4251,29 +4251,47 @@ function ParkingPane() {
   // SDK roster: keep the original active-source profile inventory.
   // The default profile is the fleet controller when available, but it is
   // not a prerequisite for discovering or drawing the roster.
-  const routeMapRef = useRef(new Map())
+  const controllerRouteRef = useRef(null)
+  const sourceConnectionRef = useRef(null)
+  const controllerRouteErrorRef = useRef('')
   const rosterErrorRef = useRef('')
   const statusErrorRef = useRef('')
   const loadSdkRoster = async () => {
-    if (typeof host.profiles?.list !== 'function') {
-      throw new Error('SDK host.profiles.list() unavailable')
+    if (
+      typeof host.profiles?.list !== 'function' ||
+      typeof host.profileRoutes !== 'function'
+    ) {
+      throw new Error('Hermes 1.1.2 profile routing API unavailable')
     }
-    let routes = []
-    try {
-      if (typeof host.profileRoutes === 'function') routes = await host.profileRoutes()
-    } catch (e) { /* route discovery must not suppress roster */ }
-    if (!Array.isArray(routes)) routes = []
-    // Build route map keyed by profile name
-    const map = new Map()
-    for (const r of routes) {
-      if (r && (r.targetProfile || r.profile)) {
-        const key = r.targetProfile || r.profile
-        if (!map.has(key)) map.set(key, r)
-      }
+    const connectionId = host.state?.connectionId?.get?.()
+    if (typeof connectionId !== 'string' || !connectionId.trim()) {
+      throw new Error('Active Hermes connection unavailable; refusing unscoped routing')
     }
-    routeMapRef.current = map
-    const result = await host.profiles.list()
-    if (!result || !Array.isArray(result.profiles)) throw new Error('Invalid profiles.list response')
+    const [result, routes] = await Promise.all([
+      host.profiles.list({ connectionId }),
+      host.profileRoutes(connectionId),
+    ])
+    if (!result || !Array.isArray(result.profiles)) {
+      throw new Error('Invalid profiles.list response')
+    }
+    if (!Array.isArray(routes)) {
+      throw new Error('Invalid profileRoutes response')
+    }
+    const matches = routes.filter((route) =>
+      route && route.connectionId === connectionId && route.targetProfile === 'default'
+    )
+    const direct = matches.filter((route) => route.profile === 'default')
+    const controller =
+      direct.length === 1
+        ? direct[0]
+        : direct.length === 0 && matches.length === 1
+          ? matches[0]
+          : null
+    controllerRouteRef.current = controller
+    sourceConnectionRef.current = connectionId
+    controllerRouteErrorRef.current = controller
+      ? ''
+      : `No unique default lifecycle controller on connection ${connectionId}`
     return result.profiles
       .filter((p) => p && typeof p.name === 'string' && /^[a-z0-9][a-z0-9_-]*$/.test(p.name))
       .map((p) => ({ id: p.name, displayName: p.display_name || p.name, model: p.model || '', provider: p.provider || '', hasAvatar: Boolean(p.has_avatar) }))
@@ -4296,26 +4314,26 @@ function ParkingPane() {
     if (!aliveRef.current) return null
     let snapshots = {}
     let lifecycleStatusError = ''
-    try {
-      if (typeof host.requestProfile !== 'function') throw new Error('SDK host.requestProfile() unavailable')
-      const map = routeMapRef.current
-      for (const p of roster) {
-        const route = map.get(p.id)
-        if (!route) { lifecycleStatusError = `no route for ${p.id}`; continue }
-        try {
-          const response = await host.requestProfile(route, 'plugin.agent-parking.lifecycle.status',
-            { profiles: [p.id] }, 15000, { spawnPriority: 'background' })
-          if (response && response.ok && response.profiles) {
-            Object.assign(snapshots, response.profiles)
-          } else {
-            lifecycleStatusError = (response && (response.error || response.code)) || 'Lifecycle status RPC returned no profile states'
-          }
-        } catch (e) {
-          lifecycleStatusError = (e && e.message) ? String(e.message) : String(e)
+    const route = controllerRouteRef.current
+    if (!route || typeof host.requestProfile !== 'function') {
+      lifecycleStatusError = controllerRouteErrorRef.current || 'Lifecycle controller unavailable'
+    } else {
+      try {
+        const response = await host.requestProfile(
+          route,
+          'plugin.agent-parking.lifecycle.status',
+          { profiles: roster.map((p) => p.id) },
+          20000,
+          { spawnPriority: 'background' }
+        )
+        if (response && response.ok === true && response.profiles && typeof response.profiles === 'object') {
+          snapshots = response.profiles
+        } else {
+          lifecycleStatusError = (response && (response.error || response.code)) || 'Lifecycle status returned no profile states'
         }
+      } catch (e) {
+        lifecycleStatusError = (e && e.message) ? String(e.message) : String(e)
       }
-    } catch (e) {
-      lifecycleStatusError = (e && e.message) ? String(e.message) : String(e)
     }
     if (lifecycleStatusError) {
       if (statusErrorRef.current !== lifecycleStatusError) {
@@ -4410,9 +4428,9 @@ function ParkingPane() {
     forceRef.current.delete(id)
     const mode = modeRef.current.get(id) || 'manual'
     modeRef.current.delete(id)
-    const route = routeMapRef.current.get(id)
+    const route = controllerRouteRef.current
     if (!route || typeof host.requestProfile !== 'function') {
-      host.notify({ kind: 'warning', message: `parking: no source-qualified route for ${id}` })
+      host.notify({ kind: 'warning', message: `parking: lifecycle controller unavailable — ${id} was not changed` })
       return
     }
     let res = null
@@ -4425,8 +4443,8 @@ function ParkingPane() {
       res = { ok: false, error: (e && e.message) ? String(e.message) : String(e) }
     }
     if (!aliveRef.current) return
-    if (!res || !res.ok) {
-      const why = (res && (res.error || res.code || res.refused)) || 'controller did not confirm the operation'
+    if (res?.ok !== true || res?.verified !== true) {
+      const why = res?.error || res?.code || 'target state was not verified'
       host.notify({ kind: 'warning', message: `parking: ${leaving ? 'park' : 'wake'} ${id} failed — ${why}` })
       refreshStatus()
       return
