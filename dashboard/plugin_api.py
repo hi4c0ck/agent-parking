@@ -422,6 +422,7 @@ def _profile_entry(name, profile_dir: Path, host_pid, served_list, parked_keys, 
         "mode": "standalone" if standalone else "multiplex",
         "rssMB": rss_mb,  # None in multiplex: per-profile RSS does not exist there
         "lastActive": _last_active(profile_dir),
+        "hasAvatar": (profile_dir / "assets" / "avatar.png").exists() or (profile_dir / "assets" / "app-avatar.png").exists(),
         # background-operations exposure: cron jobs this profile owns;
         # parked => these are excluded from dispatch (access control)
         "cronJobs": _cron_job_count(profile_dir),

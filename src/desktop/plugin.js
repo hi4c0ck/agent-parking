@@ -1525,7 +1525,7 @@ function avatarImage(id, appAv) {
       if (!dataUrl) {
         e.failed = true
         e.retryAt = Date.now() + 4000
-        if (!e.logged) { e.logged = true; parkErr('avatar load failed:', id) }
+        // Missing avatar is expected (fallback to orb) — don't spam console
         return
       }
       const img = new Image()
@@ -1552,7 +1552,8 @@ function avatarImage(id, appAv) {
         if (avatarCache.get(key) !== e) { img.onload = null; img.onerror = null; img.removeAttribute('src'); return }
         e.failed = true
         e.retryAt = Date.now() + 4000
-        if (!e.logged) { e.logged = true; parkErr('avatar load failed:', id) }
+        // Image decode failure — log once
+        if (!e.logged) { e.logged = true; parkErr('avatar decode failed:', id) }
         img.onload = null
         img.onerror = null
         img.removeAttribute('src')

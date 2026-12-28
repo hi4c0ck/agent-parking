@@ -2485,10 +2485,6 @@ function avatarImage(id, appAv) {
       if (!dataUrl) {
         e.failed = true;
         e.retryAt = Date.now() + 4e3;
-        if (!e.logged) {
-          e.logged = true;
-          parkErr("avatar load failed:", id);
-        }
         return;
       }
       const img = new Image();
@@ -2531,7 +2527,7 @@ function avatarImage(id, appAv) {
         e.retryAt = Date.now() + 4e3;
         if (!e.logged) {
           e.logged = true;
-          parkErr("avatar load failed:", id);
+          parkErr("avatar decode failed:", id);
         }
         img.onload = null;
         img.onerror = null;
