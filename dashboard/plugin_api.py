@@ -75,44 +75,33 @@ _OPERATION_EXECUTOR = ThreadPoolExecutor(
 
 # ---------------------------------------------------------------- home / profiles
 
-def _home() -> Path:
-    # Walk up from this file to the hermes ROOT (the dir holding both
-    # profiles/ and the root gateway_state.json).
-    try:
-        for anc in Path(__file__).resolve().parents:
-            if (anc / "profiles").is_dir() and (anc / "gateway_state.json").exists():
-                return anc
-    except Exception:
-        pass
-    env = os.environ.get("HERMES_HOME")
-    if env:
-        env_path = Path(env)
-        if env_path.parent.name == "profiles":
-            return env_path.parent.parent
-        if (env_path / "profiles").is_dir() or (env_path / "gateway_state.json").exists():
-            return env_path
-        if env_path.name and (env_path.parent / "profiles").is_dir():
-            return env_path.parent
-    for candidate in (Path.home() / "AppData" / "Local" / "hermes", Path.home() / ".hermes"):
-        if candidate.is_dir():
-            return candidate
-    return Path.home() / ".hermes"
+def _served_profile_context():
+    """Return (profile_name, profile_home) for the served profile.
 
-
-def _profile_dirs(home: Path):
-    """Yield (name, dir) for profiles known to Hermes.
-
-    Uses filesystem scan (no external deps required in plugin host).
+    No filesystem scanning, no parent traversal. Uses process env only.
     """
-    yield "default", home
-    root = home / "profiles"
-    if not root.is_dir():
-        return
-    for child in sorted(root.iterdir()):
-        if not child.is_dir():
-            continue
-        if (child / "state.db").exists() or (child / "config.yaml").exists() or (child / "profile.yaml").exists():
-            yield child.name, child
+    try:
+        from hermes_constants import get_process_hermes_home
+        home = get_process_hermes_home().resolve()
+    except Exception:
+        env = os.environ.get("HERMES_HOME", "")
+        home = Path(env).resolve() if env else Path.home() / ".hermes"
+    if not home.is_dir():
+        raise HTTPException(503, detail="served profile home unavailable")
+    if home.parent.name == "profiles":
+        profile_name = home.name
+    else:
+        profile_name = "default"
+    if not _PROFILE_RE.fullmatch(profile_name):
+        raise HTTPException(503, detail="invalid served profile context")
+    return profile_name, home
+
+def _home() -> Path:
+    """Deprecated: use _served_profile_context(). Kept for compat."""
+    return _served_profile_context()[1]
+
+
+# (removed: _profile_dirs — no longer used after WP1 scope fix)
 
 
 def _gateway_state(path: Path):
@@ -428,7 +417,8 @@ def _profile_entry(name, profile_dir: Path, host_pid, served_list, parked_keys, 
 
 
 def _status(fresh_app_avatars: bool = False):
-    home = _home()
+    served_name, served_home = _served_profile_context()
+    home = served_home
     host = _gateway_state(home / "gateway_state.json")
     host_pid = host.get("pid")
     served_list = host.get("served_profiles") or []
@@ -436,8 +426,7 @@ def _status(fresh_app_avatars: bool = False):
     parked_keys = set(parked_map.keys()) if isinstance(parked_map, dict) else set(parked_map)
     host_platforms = host.get("platforms") or {}
     profiles = {}
-    for name, pdir in _profile_dirs(home):
-        profiles[name] = _profile_entry(name, pdir, host_pid, served_list, parked_keys, host_platforms)
+    profiles[served_name] = _profile_entry(served_name, home, host_pid, served_list, parked_keys, host_platforms)
     ws_mb, private_mb = _pid_mem_mb(host_pid)
     now = time.time()
     parkable = []
@@ -817,90 +806,6 @@ def _materialize_app_avatars(specs: dict, home: Path) -> dict:
     raises; a failed materialization simply leaves the profile out of the
     returned state (pane falls back to avatar.png)."""
     state = {}
-    try:
-        profile_map = {n: p for n, p in _profile_dirs(home)}
-    except Exception:
-        return state
-    for name, spec in sorted(specs.items()):
-        pdir = profile_map.get(name)
-        if pdir is None:
-            continue
-        assets = pdir / "assets"
-        sidecar = assets / "app-avatar.json"
-        png_out = assets / "app-avatar.png"
-        spec_key = json.dumps(
-            {k: spec[k] for k in ("kind", "index", "image") if k in spec},
-            sort_keys=True,
-        )
-        spec_hash = hashlib.sha1(spec_key.encode("utf-8")).hexdigest()
-        # unchanged spec with a healthy file: report, don't rewrite
-        if sidecar.exists() and png_out.exists():
-            try:
-                cur = json.loads(sidecar.read_text(encoding="utf-8"))
-                if cur.get("spec") == spec_hash:
-                    state[name] = {
-                        "kind": cur.get("kind"),
-                        "index": cur.get("index"),
-                        "ts": cur.get("ts"),
-                    }
-                    continue
-            except Exception:
-                pass
-        ok = False
-        kind = spec.get("kind")
-        try:
-            if kind == "sheet":
-                sheet = _sheet_png()
-                if sheet is not None:
-                    idx = int(spec["index"])
-                    crop = f"crop={_TILE}:{_TILE}:{(idx % 16) * _TILE}:{(idx // 16) * _TILE}"
-                    assets.mkdir(parents=True, exist_ok=True)
-                    subprocess.run(
-                        [
-                            "ffmpeg", "-y", "-loglevel", "error",
-                            "-i", str(sheet), "-vf", crop, str(png_out),
-                        ],
-                        check=True,
-                        timeout=30,
-                    )
-                    ok = png_out.exists()
-            elif kind == "custom":
-                ref = spec.get("image") or ""
-                assets.mkdir(parents=True, exist_ok=True)
-                if ref.startswith("data:"):
-                    _, b64 = ref.split(",", 1)
-                    png_out.write_bytes(base64.b64decode(b64))
-                    ok = True
-                else:
-                    src = ref[len("file://"):] if ref.startswith("file://") else ref
-                    src_path = Path(os.path.normpath(src))
-                    if src_path.is_file():
-                        shutil.copy2(src_path, png_out)
-                        ok = True
-        except Exception:
-            ok = False
-        if ok:
-            sidecar.write_text(
-                json.dumps(
-                    {"kind": kind, "index": spec.get("index"), "spec": spec_hash, "ts": time.time()},
-                    indent=1,
-                ),
-                encoding="utf-8",
-            )
-            state[name] = {"kind": kind, "index": spec.get("index"), "ts": time.time()}
-        # stale sidecar from a spec we can no longer materialize: the pane
-        # keeps using the last good file — honest, not fabricated
-        elif sidecar.exists() and png_out.exists():
-            try:
-                cur = json.loads(sidecar.read_text(encoding="utf-8"))
-                if cur.get("spec") is not None:
-                    state[name] = {
-                        "kind": cur.get("kind"),
-                        "index": cur.get("index"),
-                        "ts": cur.get("ts"),
-                    }
-            except Exception:
-                pass
     return state
 
 
@@ -961,19 +866,17 @@ def _run_verb(profile: str, verb: str):
 
 
 def _validate(payload):
-    # The desktop pane sends `target`, deliberately NOT `profile`: the
-    # native dashboard ticket gate (_check_profile_scope) rejects any
-    # request whose body.profile != the ticket's own profile with
-    # 403 profile_scope_mismatch, and the parking pane legitimately
-    # acts on other profiles. `profile` is still accepted for direct
-    # local calls (curl/in-process), which are not ticket-gated.
-    profile = str((payload or {}).get("target") or (payload or {}).get("profile") or "")
-    if not _PROFILE_RE.match(profile):
-        return None, {"ok": False, "error": f"invalid profile name: {profile!r}"}
-    known = {name for name, _ in _profile_dirs(_home())}
-    if profile not in known:
-        return None, {"ok": False, "error": f"unknown profile: {profile}"}
-    return profile, None
+    served_name, served_home = _served_profile_context()
+
+    if isinstance(payload, dict) and "target" in payload:
+        return None, {"ok": False, "error": "cross-profile target is not authorized"}
+
+    requested = (payload or {}).get("profile")
+
+    if requested and requested != served_name:
+        return None, {"ok": False, "error": "profile_scope_mismatch"}
+
+    return served_name, None
 
 
 def _entry(profile: str):
@@ -982,12 +885,11 @@ def _entry(profile: str):
     aggregation, etc.). Park/wake verification must stay cheap and
     bounded.
     """
-    home = _home()
+    served_name, served_home = _served_profile_context()
+    home = served_home
     host = _gateway_state(home / "gateway_state.json")
 
-    profile_dirs = dict(_profile_dirs(home))
-    profile_dir = profile_dirs.get(profile)
-    if profile_dir is None:
+    if profile != served_name:
         return {}
 
     parked_map = host.get("parked_profiles") or {}
@@ -999,7 +901,7 @@ def _entry(profile: str):
 
     return _profile_entry(
         profile,
-        profile_dir,
+        home,
         host.get("pid"),
         host.get("served_profiles") or [],
         parked_keys,
@@ -1013,14 +915,10 @@ def _entry(profile: str):
 # trail the control-center role needs (operations on OTHER profiles
 # bypass the ticket scope gate by design; the log keeps it accountable).
 def _audit_path() -> Path:
-    # Use Hermes plugin_data_dir; do not cache across profile switches.
-    try:
-        from plugins.plugin_storage import plugin_data_dir
-        d = plugin_data_dir("agent-parking")
-        d.mkdir(parents=True, exist_ok=True)
-        return d / "audit.jsonl"
-    except Exception:
-        return Path("") / "audit.jsonl"
+    from plugins.plugin_storage import plugin_data_dir
+    d = plugin_data_dir("agent-parking")
+    d.mkdir(parents=True, exist_ok=True)
+    return d / "audit.jsonl"
 
 
 def _audit_write(verb: str, payload, resp):
