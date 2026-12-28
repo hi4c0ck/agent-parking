@@ -188,7 +188,7 @@ check_no_symlink() {
 }
 
 # Validate source files exist.
-for f in desktop/plugin.js dashboard/plugin_api.py dashboard/leveldb_reader.py dashboard/manifest.json; do
+for f in desktop/plugin.js dashboard/plugin_api.py dashboard/manifest.json; do
   if [ ! -f "$ROOT/$f" ]; then
     echo "error: missing source file: $ROOT/$f" >&2
     exit 2
@@ -242,7 +242,7 @@ if [ "$CHECK" -eq 1 ]; then
     echo "desktop marker: OK (absent)"
   fi
   # Root backend
-  for f in plugin_api.py leveldb_reader.py manifest.json; do
+  for f in plugin_api.py manifest.json; do
     if [ -f "$BACKEND_DEST/$f" ] && cmp -s "$ROOT/dashboard/$f" "$BACKEND_DEST/$f"; then
       echo "backend $f: OK"
     else
@@ -255,7 +255,7 @@ if [ "$CHECK" -eq 1 ]; then
     [ -d "$prof" ] || continue
     PD="${prof}plugins/agent-parking/dashboard"
     check_no_symlink "$PD"
-    for f in plugin_api.py leveldb_reader.py manifest.json; do
+    for f in plugin_api.py manifest.json; do
       if [ -f "$PD/$f" ] && cmp -s "$ROOT/dashboard/$f" "$PD/$f"; then
         : # ok
       else
@@ -291,7 +291,6 @@ echo "deployed: $ROOT/desktop/plugin.js -> $DEST/plugin.js (bundled, standalone,
 # Backend
 mkdir -p "$BACKEND_DEST"
 cp "$ROOT/dashboard/plugin_api.py" "$BACKEND_DEST/plugin_api.py"
-cp "$ROOT/dashboard/leveldb_reader.py" "$BACKEND_DEST/leveldb_reader.py"
 cp "$ROOT/dashboard/manifest.json" "$BACKEND_DEST/manifest.json"
 echo "deployed backend: $ROOT/dashboard -> $BACKEND_DEST (needs plugins.enabled: agent-parking)"
 
@@ -302,7 +301,6 @@ for prof in "$HERMES_ROOT_FS"/profiles/*/; do
   check_no_symlink "$PD"
   mkdir -p "$PD"
   cp "$ROOT/dashboard/plugin_api.py" "$PD/plugin_api.py"
-  cp "$ROOT/dashboard/leveldb_reader.py" "$PD/leveldb_reader.py"
   cp "$ROOT/dashboard/manifest.json" "$PD/manifest.json"
   echo "deployed backend copy: $PD (needs agent-parking in that profile's plugins.enabled)"
 done
