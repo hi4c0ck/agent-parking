@@ -307,7 +307,7 @@ def _profile_gates(name: str, parked: bool, host_platforms: dict, own_platforms:
                 s = "unknown"
             else:
                 s = "down"
-            if rank.get(s, -1) > rank.get(best.get(plat), -1):
+            if rank.get(s, -1) > rank.get(best.get(plat), -1) or (s == "unknown" and best.get(plat) != "unknown"):
                 best[plat] = s
 
     if standalone:

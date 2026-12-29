@@ -103,3 +103,87 @@ def test_lifecycle_status_unknown_profile(plugin_module, tmp_path, monkeypatch):
     assert result["ok"] is True
     assert "nonexistent" in result["profiles"]
     assert result["profiles"]["nonexistent"].get("error") is not None
+
+
+def test_schedule_display_fallback(plugin_module):
+    """Test _schedule_display fallback from schedule dict."""
+    # Test schedule dict with display
+    assert plugin_module._schedule_display({"schedule": {"display": "every day at 09:00"}}) == "every day at 09:00"
+    # Test schedule dict with value
+    assert plugin_module._schedule_display({"schedule": {"value": "30m"}}) == "30m"
+    # Test schedule dict with expr
+    assert plugin_module._schedule_display({"schedule": {"expr": "*/15 * * * *"}}) == "*/15 * * * *"
+    # Test schedule dict with run_at
+    assert plugin_module._schedule_display({"schedule": {"run_at": "2026-01-01T00:00:00"}}) == "2026-01-01T00:00:00"
+    # Test schedule string
+    assert plugin_module._schedule_display({"schedule": "weekly"}) == "weekly"
+    # Test schedule_display direct
+    assert plugin_module._schedule_display({"schedule_display": "direct"}) == "direct"
+    # Test schedule empty dict
+    assert plugin_module._schedule_display({"schedule": {}}) == ""
+    # Test no schedule
+    assert plugin_module._schedule_display({}) == ""
+
+
+def test_profile_gates_multiplex_keys(plugin_module):
+    """Multiplex <profile>:<platform> keys scoped to correct profile."""
+    host_platforms = {
+        "worker:telegram": {"state": "connected"},
+        "worker:discord": {"state": "retrying"},
+        "default:email": {"state": "connected"},
+    }
+    result = plugin_module._profile_gates("worker", False, host_platforms, {}, False)
+    assert len(result) == 2
+    names = {g["p"] for g in result}
+    assert "telegram" in names
+    assert "discord" in names
+    assert "email" not in names
+
+
+def test_profile_gates_default_bare_keys(plugin_module):
+    """Default profile uses bare platform keys from host."""
+    host_platforms = {
+        "telegram": {"state": "connected"},
+        "discord": {"state": "connected"},
+    }
+    result = plugin_module._profile_gates("default", False, host_platforms, {}, False)
+    assert len(result) == 2
+
+
+def test_profile_gates_standalone_bare_keys(plugin_module):
+    """Standalone profile uses its own bare platform keys."""
+    own_platforms = {
+        "signal": {"state": "connected"},
+        "matrix": {"state": "down"},
+    }
+    result = plugin_module._profile_gates("worker", False, {}, own_platforms, True)
+    assert len(result) == 2
+
+
+def test_profile_gates_parked_silences(plugin_module):
+    """Parked profile gets silent for all adapters."""
+    host_platforms = {
+        "worker:telegram": {"state": "connected"},
+        "worker:discord": {"state": "connected"},
+    }
+    result = plugin_module._profile_gates("worker", True, host_platforms, {}, False)
+    assert len(result) == 2
+    for g in result:
+        assert g["s"] == "silent"
+
+
+def test_profile_gates_no_limit(plugin_module):
+    """No [:4] limit on gateway icons."""
+    host_platforms = {}
+    for i in range(21):
+        host_platforms[f"worker:p{i}"] = {"state": "connected"}
+    result = plugin_module._profile_gates("worker", False, host_platforms, {}, False)
+    assert len(result) == 21
+
+
+def test_profile_gates_unknown_state(plugin_module):
+    """Unknown platform state maps to unknown."""
+    host_platforms = {"worker:weird": {"state": "unknown"}}
+    result = plugin_module._profile_gates("worker", False, host_platforms, {}, False)
+    assert len(result) == 1
+    assert result[0]["s"] == "unknown"
