@@ -1823,7 +1823,7 @@ function drawGateRow(ctx, cx, cy, gates, tNow, color) {
   try {
     ctx.globalAlpha = 0.55;
     ctx.fillStyle = "#101318";
-    ctx.fillRect(startX - 2, startY - 2, cellW + 4, rowH + 4);
+    ctx.fillRect(startX - 2, startY - 2, contentW + 4, rowH + 4);
     ctx.globalAlpha = 1;
     ctx.imageSmoothingEnabled = false;
     for (const g of gates) {
