@@ -249,10 +249,14 @@ def _snapshot(services: Any, name: str, home: Path) -> dict[str, Any]:
     cron = _cron(home)
     parked_flag = state == "parked"
     served_flag = state == "active"
+    host_platforms = root_state.get("platforms") or {}
+    own_state = _json(home / "gateway_state.json") if standalone else {}
+    own_platforms = own_state.get("platforms") or {}
+    gates = _profile_gates(name, parked_flag, host_platforms, own_platforms, standalone)
     return {"state": state, "mode": "standalone" if standalone else "multiplex",
             "lastActive": _last_active(home), "cronJobs": len(cron), "cron": cron,
             "rssMB": None, "parked": parked_flag, "served": served_flag,
-            "gates": [], "authorized": True}
+            "gates": gates, "authorized": True}
 
 
 def _audit(services: Any, row: dict[str, Any]) -> None:
@@ -263,6 +267,40 @@ def _audit(services: Any, row: dict[str, Any]) -> None:
             out.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
     except (AttributeError, OSError, TypeError, ValueError):
         pass
+
+
+def _profile_gates(name: str, parked: bool, host_platforms: dict, own_platforms: dict, standalone: bool) -> list[dict[str, str]]:
+    best: dict[str, str] = {}
+    rank = {"up": 2, "retry": 1, "down": 0}
+
+    def absorb(plat_map, bare):
+        for key, info in (plat_map or {}).items():
+            if not isinstance(info, dict):
+                continue
+            if ":" in key:
+                prof, plat = key.split(":", 1)
+                if prof != name:
+                    continue
+            else:
+                if not bare:
+                    continue
+                plat = key
+            state = (info.get("state") or "").lower()
+            if state == "connected":
+                s = "up"
+            elif info.get("needs_attention") or info.get("retrying_since"):
+                s = "retry"
+            else:
+                s = "down"
+            if rank[s] > rank.get(best.get(plat), -1):
+                best[plat] = s
+
+    if standalone:
+        absorb(own_platforms, True)
+    absorb(host_platforms, name == "default")
+    if parked:
+        best = {k: "silent" for k in best}
+    return [{"p": k, "s": v} for k, v in sorted(best.items())][:4]
 
 
 def _child(services: Any, home: Path) -> tuple[str | None, dict[str, str] | None]:
