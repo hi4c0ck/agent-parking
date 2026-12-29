@@ -96,15 +96,31 @@ def _standalone(home: Path) -> bool:
     return bool(re.search(r"^\s*standalone:\s*true\b", raw, re.MULTILINE))
 
 
-def _pid_matches(home: Path, pid: Any) -> bool:
-    """Passive identity check scoped to the target home; never signal-probe."""
-    if not pid:
-        return False
+def _runtime_pid(home: Path) -> tuple[bool, int | None]:
+    """Return (known, pid) for the gateway belonging to this exact home.
+
+    An unavailable runtime-status lookup is unknown, not evidence that the
+    gateway is stopped.
+    """
     try:
         from gateway.status import get_runtime_status_running_pid
+    except (ImportError, AttributeError):
+        return False, None
+    try:
         actual = get_runtime_status_running_pid(expected_home=home.resolve())
-        return actual is not None and int(actual) == int(pid)
-    except (ImportError, OSError, TypeError, ValueError):
+        return True, int(actual) if actual is not None else None
+    except (OSError, TypeError, ValueError):
+        return False, None
+
+
+def _pid_matches(home: Path, pid: Any) -> bool:
+    """Passively confirm that the PID belongs to this exact Hermes home."""
+    if not pid:
+        return False
+    known, actual = _runtime_pid(home)
+    try:
+        return known and actual is not None and actual == int(pid)
+    except (TypeError, ValueError):
         return False
 
 
@@ -128,12 +144,22 @@ def _cron(home: Path) -> list[dict[str, Any]]:
 
 def _observed_state(services: Any, name: str, home: Path) -> str:
     if _standalone(home):
+        known, actual = _runtime_pid(home)
+        if not known:
+            return "unknown"
+        if actual is None:
+            return "parked"
         own = _json(home / "gateway_state.json")
-        return "active" if _pid_matches(home, own.get("pid")) else "parked"
+        try:
+            recorded = int(own.get("pid"))
+        except (TypeError, ValueError):
+            return "unknown"
+        return "active" if actual == recorded else "unknown"
     root_home = _root(services)
     root_state = _json(root_home / "gateway_state.json")
     host_live = _pid_matches(root_home, root_state.get("pid"))
-    served = set(root_state.get("served_profiles") or []) if host_live else set()
+    served_value = root_state.get("served_profiles") or []
+    served = set(served_value) if host_live and isinstance(served_value, list) else set()
     parked_value = root_state.get("parked_profiles") or {}
     if host_live and isinstance(parked_value, dict):
         parked = set(parked_value)
@@ -141,26 +167,66 @@ def _observed_state(services: Any, name: str, home: Path) -> str:
         parked = set(parked_value)
     else:
         parked = set()
-    if name in served:
+
+    if name == "default" and host_live:
+        return "active"
+    # Hermes writes gateway.parked before asking the live host to unserve the
+    # profile. A live served_profiles entry therefore wins until teardown ends.
+    if host_live and name in served:
         return "active"
     if (home / "gateway.parked").is_file() or name in parked:
         return "parked"
     return "unknown"
 
 
+def _wait_for_state(services: Any, name: str, home: Path, expected: str,
+                    timeout: float = 15.0) -> str:
+    """Poll live Hermes state; never infer completion from the CLI return code."""
+    deadline = time.monotonic() + timeout
+    observed = _observed_state(services, name, home)
+    while observed != expected and time.monotonic() < deadline:
+        time.sleep(0.25)
+        observed = _observed_state(services, name, home)
+    return observed
+
+
 def _snapshot(services: Any, name: str, home: Path) -> dict[str, Any]:
-    root_state = _json(_root(services) / "gateway_state.json")
-    served = set(root_state.get("served_profiles") or [])
+    root_home = _root(services)
+    root_state = _json(root_home / "gateway_state.json")
+    # gateway_state.json survives process exit; its profile roster is valid
+    # only while the recorded PID belongs to this Hermes home.
+    host_live = _pid_matches(root_home, root_state.get("pid"))
+    served_value = root_state.get("served_profiles") or []
+    served = set(served_value) if host_live and isinstance(served_value, list) else set()
     parked_value = root_state.get("parked_profiles") or {}
-    parked = set(parked_value) if isinstance(parked_value, dict) else set(parked_value)
+    if host_live and isinstance(parked_value, dict):
+        parked = set(parked_value)
+    elif host_live and isinstance(parked_value, list):
+        parked = set(parked_value)
+    else:
+        parked = set()
+
     standalone = _standalone(home)
-    own = _json(home / "gateway_state.json") if standalone else {}
-    live = _pid_matches(home, own.get("pid")) if standalone else False
-    if (home / "gateway.parked").is_file() or name in parked:
-        state = "parked"
-    elif name == "default" or name in served or live:
+    if standalone:
+        known, actual = _runtime_pid(home)
+        own = _json(home / "gateway_state.json")
+        try:
+            recorded = int(own.get("pid"))
+        except (TypeError, ValueError):
+            recorded = None
+        if not known:
+            state = "unknown"
+        elif actual is None:
+            state = "parked"
+        elif recorded is not None and actual == recorded:
+            state = "active"
+        else:
+            state = "unknown"
+    elif name == "default" and host_live:
         state = "active"
-    elif standalone:
+    elif host_live and name in served:
+        state = "active"
+    elif (home / "gateway.parked").is_file() or name in parked:
         state = "parked"
     else:
         state = "unknown"
@@ -234,55 +300,81 @@ def lifecycle_submit(ctx: Any, params: dict[str, Any] | None = None) -> dict[str
         if action == "wake" and (mode != "manual" or interrupt):
             raise ValueError("wake does not accept bulk or interrupt options")
         home = _target_home(services, profile)
-        if action == "park":
-            # Re-read the full target activity threshold immediately before
-            # every stop. Never trust a timestamp supplied by the Desktop UI.
-            last = _last_active(home)
-            age = None if last is None else time.time() - last
-            if age is not None and (not math.isfinite(age) or age < 0):
-                age = None
-            if mode == "bulk_idle":
-                if interrupt:
-                    raise ValueError("bulk parking cannot interrupt active work")
-                if age is None:
-                    result = _err("activity_unknown", "Bulk park skipped: activity age is unknown", refused="activity_unknown")
-                    raise _Refusal(result)
-                if age <= IDLE_SECONDS:
-                    result = _err("not_idle_24h", "Bulk park requires more than 24 hours of inactivity", refused="not_idle_24h")
-                    raise _Refusal(result)
-            elif age is not None and age < RECENT_SECONDS and not interrupt:
-                result = _err("recent_activity", f"Recent activity {int(age)} seconds ago; use Force Park to confirm interruption", refused="recent")
-                raise _Refusal(result)
-        executable, env = _child(services, home)
-        if not executable or env is None:
-            result = _err("hermes_cli_unavailable", "Hermes CLI was not found in the SDK child environment")
+        expected = "parked" if action == "park" else "active"
+        before = _observed_state(services, profile, home)
+        if before == expected:
+            # Idempotence is safe only when Hermes already reports the target state.
+            result = {"ok": True, "operationId": operation_id, "profile": profile,
+                      "action": action, "verified": True, "state": before,
+                      "already": True, "returncode": None}
         else:
-            command = [executable, "gateway", "stop" if action == "park" else "start"]
-            if action == "park" and interrupt:
-                command.append("--interrupt")
-            try:
-                child = subprocess.run(command, cwd=str(home), env=env,
-                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                       stderr=subprocess.DEVNULL, shell=False, check=False,
-                                       timeout=CLI_TIMEOUT)
-                expected = "parked" if action == "park" else "active"
-                observed = expected
-                deadline = time.monotonic() + 15.0
-                while observed != expected and time.monotonic() < deadline:
-                    time.sleep(0.25)
-                    observed = _observed_state(services, profile, home)
-                if observed == expected:
-                    result = {"ok": True, "operationId": operation_id, "profile": profile,
-                              "action": action, "verified": True, "state": observed}
-                else:
-                    result = _err("state_not_confirmed",
-                                  f"{action} was not confirmed: expected {expected}, observed {observed}",
-                                  operationId=operation_id, profile=profile,
-                                  expected=expected, observed=observed, verified=False)
-            except subprocess.TimeoutExpired:
-                result = _err("hermes_cli_timeout", "Hermes lifecycle command exceeded 45 seconds", operationId=operation_id)
-            except OSError:
-                result = _err("hermes_cli_spawn_failed", "Hermes lifecycle command could not be started", operationId=operation_id)
+            if action == "park":
+                # Re-read target activity immediately before every stop. Never
+                # trust a timestamp supplied by the Desktop UI.
+                last = _last_active(home)
+                age = None if last is None else time.time() - last
+                if age is not None and (not math.isfinite(age) or age < 0):
+                    age = None
+                if mode == "bulk_idle":
+                    if interrupt:
+                        raise ValueError("bulk parking cannot interrupt active work")
+                    if age is None:
+                        result = _err("activity_unknown", "Bulk park skipped: activity age is unknown", refused="activity_unknown")
+                        raise _Refusal(result)
+                    if age <= IDLE_SECONDS:
+                        result = _err("not_idle_24h", "Bulk park requires more than 24 hours of inactivity", refused="not_idle_24h")
+                        raise _Refusal(result)
+                elif age is not None and age < RECENT_SECONDS and not interrupt:
+                    result = _err("recent_activity", f"Recent activity {int(age)} seconds ago; use Force Park to confirm interruption", refused="recent")
+                    raise _Refusal(result)
+
+            executable, env = _child(services, home)
+            if not executable or env is None:
+                result = _err("hermes_cli_unavailable",
+                              "Hermes CLI was not found in the SDK child environment",
+                              operationId=operation_id, profile=profile, verified=False)
+            else:
+                command = [executable, "gateway", "stop" if action == "park" else "start"]
+                if action == "park" and interrupt:
+                    command.append("--interrupt")
+                try:
+                    child = subprocess.run(command, cwd=str(home), env=env,
+                                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                           stderr=subprocess.DEVNULL, shell=False, check=False,
+                                           timeout=CLI_TIMEOUT)
+                    observed = _wait_for_state(services, profile, home, expected)
+                    if child.returncode != 0:
+                        result = _err("hermes_cli_failed",
+                                      f"Hermes CLI exited with status {child.returncode}; observed state is {observed}",
+                                      operationId=operation_id, profile=profile,
+                                      expected=expected, observed=observed,
+                                      returncode=child.returncode,
+                                      stateObserved=(observed == expected), verified=False)
+                    elif observed == expected:
+                        result = {"ok": True, "operationId": operation_id, "profile": profile,
+                                  "action": action, "verified": True, "state": observed,
+                                  "returncode": child.returncode}
+                    else:
+                        result = _err("state_not_confirmed",
+                                      f"{action} was not confirmed: expected {expected}, observed {observed}",
+                                      operationId=operation_id, profile=profile,
+                                      expected=expected, observed=observed,
+                                      returncode=child.returncode, verified=False)
+                except subprocess.TimeoutExpired:
+                    observed = _wait_for_state(services, profile, home, expected)
+                    if observed == expected:
+                        result = {"ok": True, "operationId": operation_id, "profile": profile,
+                                  "action": action, "verified": True, "state": observed,
+                                  "timedOut": True, "returncode": None}
+                    else:
+                        result = _err("hermes_cli_timeout",
+                                      f"Hermes lifecycle command exceeded {CLI_TIMEOUT} seconds; observed state is {observed}",
+                                      operationId=operation_id, profile=profile,
+                                      expected=expected, observed=observed, verified=False)
+                except OSError as exc:
+                    result = _err("hermes_cli_spawn_failed",
+                                  f"Hermes lifecycle command could not be started: {str(exc)[:120]}",
+                                  operationId=operation_id, profile=profile, verified=False)
     except _Refusal as refusal:
         result = refusal.result
         result.update({"operationId": operation_id, "profile": profile})

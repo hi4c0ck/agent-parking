@@ -23,7 +23,8 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install pytest fastapi httpx
-      - run: python -m pytest tests/test_park_operations.py -q
+      - run: python -m pytest --rootdir=. --import-mode=importlib test_park_operations.py test_lifecycle_rpc.py -q
+        working-directory: tests
   build:
     strategy:
       fail-fast: false
@@ -41,9 +42,3 @@ jobs:
       # a stale bundle means a source change was not rebuilt.
       - run: git diff --exit-code -- desktop/plugin.js
         name: Verify generated bundle is up to date
-  deploy:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: deploy.sh --help
-        run: sh tools/deploy.sh --help
