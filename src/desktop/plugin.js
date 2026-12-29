@@ -100,6 +100,28 @@ const GATE_COLORS = {
   whatsapp: '#25d366',
   signal: '#3a76f0',
   matrix: '#eb4599',
+  whatsapp_cloud: '#25d366',
+}
+
+// Compact monogram for unknown platform adapters: colored square with
+// the first letter of the platform id. Distinct from the gear so the
+// user knows a provider exists without needing the exact icon.
+function drawGateBadge(ctx, cx, cy, size, color, label) {
+  const r = size / 2
+  ctx.save()
+  ctx.fillStyle = color || '#888'
+  ctx.fillRect(cx - r, cy - r, size, size)
+  ctx.strokeStyle = 'rgba(255,255,255,0.3)'
+  ctx.lineWidth = 1
+  ctx.strokeRect(cx - r + 0.5, cy - r + 0.5, size - 1, size - 1)
+  ctx.fillStyle = '#fff'
+  ctx.font = '700 ' + (size * 0.62) + 'px monospace'
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  const letter = (label || '?').charAt(0).toUpperCase()
+  ctx.fillText(letter, cx, cy + 0.5)
+  ctx.restore()
+  return { x: cx - r - 2, y: cy - r - 2, w: size + 4, h: size + 4 }
 }
 let gateSprite = null
 // Runtime tint: the strip bakes off-white, but pane themes (dark/light/wet)
@@ -846,14 +868,21 @@ function drawGateRow(ctx, cx, cy, gates, tNow, color) {
   ctx.globalAlpha = 1
   ctx.imageSmoothingEnabled = false
   for (const g of gates) {
-    const idx = g.p != null && g.p in GATE_ICON_IDX ? GATE_ICON_IDX[g.p] : 7
-    const spr = gateTinted(GATE_COLORS[g.p] || color)
+    const isKnown = g.p != null && g.p in GATE_ICON_IDX
     let alpha = 1
     if (g.s === 'down') alpha = 0.35
     else if (g.s === 'silent') alpha = 0.18
     else if (g.s === 'retry') alpha = 0.45 + 0.55 * Math.abs(Math.sin(tNow / 260))
     ctx.globalAlpha = alpha
-    ctx.drawImage(spr, idx * 32, 0, 32, 32, x, cy - size / 2, size, size)
+    if (isKnown) {
+      const idx = GATE_ICON_IDX[g.p]
+      const spr = gateTinted(GATE_COLORS[g.p] || color)
+      ctx.drawImage(spr, idx * 32, 0, 32, 32, x, cy - size / 2, size, size)
+    } else {
+      // monogram badge for unknown platforms
+      const col = GATE_COLORS[g.p] || color
+      drawGateBadge(ctx, x + size / 2, cy, size, col, g.p)
+    }
     if (g.s === 'silent') {
       ctx.globalAlpha = 0.5
       ctx.fillStyle = '#e5484d'
