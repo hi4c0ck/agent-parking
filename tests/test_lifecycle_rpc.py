@@ -396,3 +396,43 @@ def test_cli_timeout_without_observed_state_is_not_success(
     assert result["verified"] is False
     assert result["code"] == "hermes_cli_timeout"
     assert result["observed"] == "unknown"
+
+
+def test_transport_profile_does_not_override_target_profile(plugin_module, tmp_path, monkeypatch):
+    ctx = make_context(tmp_path)
+    plugin_module._last_active = lambda _home: None
+    plugin_module._child = lambda _services, _home: ("hermes", {"PATH": ""})
+    monkeypatch.setattr(
+        plugin_module.subprocess, "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0),
+    )
+    plugin_module._wait_for_state = lambda *args, **kwargs: "parked"
+
+    result = plugin_module.lifecycle_submit(
+        ctx, {"action": "park", "profile": "default", "target_profile": "worker"}
+    )
+
+    assert result["ok"] is True
+    assert result["profile"] == "worker"
+
+
+def test_missing_target_profile_is_rejected(plugin_module, tmp_path, monkeypatch):
+    ctx = make_context(tmp_path)
+    monkeypatch.setattr(plugin_module, "_child", lambda *_args: pytest.fail("CLI must not run"))
+
+    result = plugin_module.lifecycle_submit(
+        ctx, {"action": "park", "profile": "default"}
+    )
+
+    assert result["ok"] is False
+
+
+def test_default_target_is_rejected(plugin_module, tmp_path, monkeypatch):
+    ctx = make_context(tmp_path)
+    monkeypatch.setattr(plugin_module, "_child", lambda *_args: pytest.fail("CLI must not run"))
+
+    result = plugin_module.lifecycle_submit(
+        ctx, {"action": "park", "target_profile": "default"}
+    )
+
+    assert result["ok"] is False
