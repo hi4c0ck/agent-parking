@@ -4858,8 +4858,33 @@ function ParkingPane() {
       }
     } else statusErrorRef.current = "";
     const st = await park_rest("/status");
-    if (st && st.profiles) gwRef.current = st;
-    else if (gwRef.current) gwRef.current = { ...gwRef.current, staleAt: nowSec() };
+    const prevGw = gwRef.current || {};
+    const prevProfiles = prevGw.profiles && typeof prevGw.profiles === "object" ? prevGw.profiles : {};
+    const mergedProfiles = { ...prevProfiles };
+    for (const [pid, snap] of Object.entries(snapshots || {})) {
+      const s = snap || {};
+      mergedProfiles[pid] = {
+        ...mergedProfiles[pid] || {},
+        parked: s.parked === true,
+        served: s.served === true,
+        state: s.state || "unknown",
+        mode: s.mode || "unknown",
+        lastActive: Number.isFinite(s.lastActive) ? s.lastActive : mergedProfiles[pid] && mergedProfiles[pid].lastActive,
+        cron: Array.isArray(s.cron) ? s.cron : mergedProfiles[pid] && mergedProfiles[pid].cron || [],
+        cronJobs: Number.isFinite(s.cronJobs) ? s.cronJobs : mergedProfiles[pid] && mergedProfiles[pid].cronJobs || 0,
+        gates: Array.isArray(s.gates) ? s.gates : mergedProfiles[pid] && mergedProfiles[pid].gates || [],
+        authorized: s.authorized === true,
+        rssMB: Number.isFinite(s.rssMB) ? s.rssMB : mergedProfiles[pid] && mergedProfiles[pid].rssMB
+      };
+    }
+    gwRef.current = {
+      ...prevGw,
+      profiles: mergedProfiles,
+      staleAt: nowSec()
+    };
+    if (st && st.profiles && gwRef.current) {
+      gwRef.current = { ...gwRef.current, globalMetrics: st };
+    }
     const local = st && st.profiles ? st.profiles[currentProfile] || {} : {};
     setSlots((prev) => {
       const byId = new Map(prev.map((s) => [s.id, s]));
