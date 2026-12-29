@@ -1817,38 +1817,41 @@ function drawGateRow(ctx, cx, cy, gates, tNow, color) {
   const startY = cy - rowH / 2;
   let idx = 0;
   ctx.save();
-  ctx.globalAlpha = 0.55;
-  ctx.fillStyle = "#101318";
-  ctx.fillRect(startX - 2, startY - 2, cellW + 4, rowH + 4);
-  ctx.globalAlpha = 1;
-  ctx.imageSmoothingEnabled = false;
-  for (const g of gates) {
-    const col = idx % colsPerRow;
-    const row = Math.floor(idx / colsPerRow);
-    const gx = startX + col * (size + gap);
-    const gy = startY + row * (size + gap) + size / 2;
-    const isKnown = g.p != null && g.p in GATE_ICON_IDX;
-    let alpha = 1;
-    if (g.s === "down") alpha = 0.35;
-    else if (g.s === "silent") alpha = 0.18;
-    else if (g.s === "retry") alpha = 0.45 + 0.55 * Math.abs(Math.sin(tNow / 260));
-    ctx.globalAlpha = alpha;
-    if (isKnown) {
-      const i = GATE_ICON_IDX[g.p];
-      const spr = gateTinted(GATE_COLORS[g.p] || color);
-      ctx.drawImage(spr, i * 32, 0, 32, 32, gx, gy - size / 2, size, size);
-    } else {
-      const c = GATE_COLORS[g.p] || color;
-      drawGateBadge(ctx, gx + size / 2, gy, size, c, g.p);
+  try {
+    ctx.globalAlpha = 0.55;
+    ctx.fillStyle = "#101318";
+    ctx.fillRect(startX - 2, startY - 2, cellW + 4, rowH + 4);
+    ctx.globalAlpha = 1;
+    ctx.imageSmoothingEnabled = false;
+    for (const g of gates) {
+      const col = idx % colsPerRow;
+      const row = Math.floor(idx / colsPerRow);
+      const gx = startX + col * (size + gap);
+      const gy = startY + row * (size + gap) + size / 2;
+      const isKnown = g.p != null && g.p in GATE_ICON_IDX;
+      let alpha = 1;
+      if (g.s === "down") alpha = 0.35;
+      else if (g.s === "silent") alpha = 0.18;
+      else if (g.s === "retry") alpha = 0.45 + 0.55 * Math.abs(Math.sin(tNow / 260));
+      ctx.globalAlpha = alpha;
+      if (isKnown) {
+        const i = GATE_ICON_IDX[g.p];
+        const spr = gateTinted(GATE_COLORS[g.p] || color);
+        ctx.drawImage(spr, i * 32, 0, 32, 32, gx, gy - size / 2, size, size);
+      } else {
+        const c = GATE_COLORS[g.p] || color;
+        drawGateBadge(ctx, gx + size / 2, gy, size, c, g.p);
+      }
+      if (g.s === "silent") {
+        ctx.globalAlpha = 0.5;
+        ctx.fillStyle = "#e5484d";
+        ctx.fillRect(gx - 1, gy - 0.5, size + 2, 1);
+      }
+      idx++;
     }
-    if (g.s === "silent") {
-      ctx.globalAlpha = 0.5;
-      ctx.fillStyle = "#e5484d";
-      ctx.fillRect(gx - 1, gy - 0.5, size + 2, 1);
-    }
-    idx++;
+  } finally {
+    ctx.restore();
   }
-  ctx.restore();
   return { x: startX - 2, y: startY - 6, w: cellW + 4, h: rowH + 12 };
 }
 var CRON_GLYPH = ["..###..", "#......#", "#..#..#", "#..####", "#......#", "#......#", "..###.."];
@@ -3913,7 +3916,6 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
       0
     );
   }
-  ctx.restore();
   const NEAR = 2.2;
   const STREAM_SPAN = 120;
   const STREAM_MIN_REL = -12;
@@ -5251,6 +5253,8 @@ function ParkingPane() {
       if (canvas.width !== bw) canvas.width = bw;
       if (canvas.height !== bh) canvas.height = bh;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = "source-over";
       ctx.clearRect(0, 0, W, H);
       hoverRef.current = null;
       if (mouseRef.current) {
