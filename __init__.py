@@ -262,8 +262,15 @@ def _snapshot(services: Any, name: str, home: Path) -> dict[str, Any]:
     host_platforms = root_state.get("platforms") or {}
     own_state = _json(home / "gateway_state.json")
     own_gateway_live = _pid_matches(home, own_state.get("pid"))
-    own_platforms = own_state.get("platforms") or {} if own_gateway_live else {}
-    gates = _profile_gates(name, parked_flag, host_platforms, own_platforms, standalone)
+    # When the gateway is off (not parked, not live), keep the last-known
+    # platforms visible in "down" state instead of disappearing.
+    if own_gateway_live:
+        own_platforms = own_state.get("platforms") or {}
+    elif not parked_flag:
+        own_platforms = own_state.get("platforms") or {}
+    else:
+        own_platforms = {}
+    gates = _profile_gates(name, parked_flag, host_platforms, own_platforms, standalone, own_gateway_live)
     return {"state": state, "mode": "standalone" if standalone else "multiplex",
             "lastActive": _last_active(home), "cronJobs": len(cron), "cron": cron,
             "rssMB": None, "parked": parked_flag, "served": served_flag,
@@ -280,11 +287,11 @@ def _audit(services: Any, row: dict[str, Any]) -> None:
         pass
 
 
-def _profile_gates(name: str, parked: bool, host_platforms: dict, own_platforms: dict, standalone: bool) -> list[dict[str, str]]:
+def _profile_gates(name: str, parked: bool, host_platforms: dict, own_platforms: dict, standalone: bool, own_live: bool = True) -> list[dict[str, str]]:
     best: dict[str, str] = {}
     rank = {"up": 2, "retry": 1, "down": 0}
 
-    def absorb(plat_map, bare):
+    def absorb(plat_map, bare, force_down=False):
         for key, info in (plat_map or {}).items():
             if not isinstance(info, dict):
                 continue
@@ -296,22 +303,25 @@ def _profile_gates(name: str, parked: bool, host_platforms: dict, own_platforms:
                 if not bare:
                     continue
                 plat = key
-            state = (info.get("state") or "").lower()
-            if state in ("connected", "running", "ok"):
-                s = "up"
-            elif state in ("connecting", "retrying") or info.get("needs_attention") or info.get("retrying_since"):
-                s = "retry"
-            elif state in ("disabled", "disconnected", "fatal", "paused"):
+            if force_down:
                 s = "down"
-            elif state == "unknown":
-                s = "unknown"
             else:
-                s = "down"
+                state = (info.get("state") or "").lower()
+                if state in ("connected", "running", "ok"):
+                    s = "up"
+                elif state in ("connecting", "retrying") or info.get("needs_attention") or info.get("retrying_since"):
+                    s = "retry"
+                elif state in ("disabled", "disconnected", "fatal", "paused"):
+                    s = "down"
+                elif state == "unknown":
+                    s = "unknown"
+                else:
+                    s = "down"
             if rank.get(s, -1) > rank.get(best.get(plat), -1) or (s == "unknown" and best.get(plat) != "unknown"):
                 best[plat] = s
 
     if standalone:
-        absorb(own_platforms, True)
+        absorb(own_platforms, True, force_down=not own_live)
     absorb(host_platforms, name == "default")
     if parked:
         best = {k: "silent" for k in best}
