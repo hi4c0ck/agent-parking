@@ -4949,7 +4949,7 @@ function ParkingPane() {
     forceRef.current.delete(id);
     const mode = modeRef.current.get(id) || "manual";
     modeRef.current.delete(id);
-    const route = routesByProfileRef.current.get(id);
+    const route = controllerRouteRef.current;
     if (!route || typeof host.requestProfile !== "function") {
       host.notify({ kind: "warning", message: `parking: lifecycle controller unavailable \u2014 ${id} was not changed` });
       return;
@@ -4959,7 +4959,7 @@ function ParkingPane() {
       res = await host.requestProfile(
         route,
         "plugin.agent-parking.lifecycle.submit",
-        { action: leaving ? "park" : "wake", profile: id, interrupt: force, mode },
+        { action: leaving ? "park" : "wake", target_profile: id, interrupt: force, mode },
         75e3,
         { spawnPriority: "foreground" }
       );

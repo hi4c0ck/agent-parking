@@ -287,7 +287,8 @@ def lifecycle_status(ctx: Any, params: dict[str, Any] | None = None) -> dict[str
 def lifecycle_submit(ctx: Any, params: dict[str, Any] | None = None) -> dict[str, Any]:
     params = params if isinstance(params, dict) else {}
     services = ctx.services
-    action, profile = params.get("action"), params.get("profile")
+    action = params.get("action")
+    target_profile = params.get("target_profile")
     mode, interrupt = params.get("mode", "manual"), params.get("interrupt", False)
     operation_id, started = str(uuid.uuid4()), time.monotonic()
     try:
@@ -299,12 +300,12 @@ def lifecycle_submit(ctx: Any, params: dict[str, Any] | None = None) -> dict[str
             raise ValueError("interrupt must be boolean")
         if action == "wake" and (mode != "manual" or interrupt):
             raise ValueError("wake does not accept bulk or interrupt options")
-        home = _target_home(services, profile)
+        home = _target_home(services, target_profile)
         expected = "parked" if action == "park" else "active"
-        before = _observed_state(services, profile, home)
+        before = _observed_state(services, target_profile, home)
         if before == expected:
             # Idempotence is safe only when Hermes already reports the target state.
-            result = {"ok": True, "operationId": operation_id, "profile": profile,
+            result = {"ok": True, "operationId": operation_id, "profile": target_profile,
                       "action": action, "verified": True, "state": before,
                       "already": True, "returncode": None}
         else:
@@ -332,7 +333,7 @@ def lifecycle_submit(ctx: Any, params: dict[str, Any] | None = None) -> dict[str
             if not executable or env is None:
                 result = _err("hermes_cli_unavailable",
                               "Hermes CLI was not found in the SDK child environment",
-                              operationId=operation_id, profile=profile, verified=False)
+                              operationId=operation_id, profile=target_profile, verified=False)
             else:
                 command = [executable, "gateway", "stop" if action == "park" else "start"]
                 if action == "park" and interrupt:
@@ -342,50 +343,50 @@ def lifecycle_submit(ctx: Any, params: dict[str, Any] | None = None) -> dict[str
                                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                            stderr=subprocess.DEVNULL, shell=False, check=False,
                                            timeout=CLI_TIMEOUT)
-                    observed = _wait_for_state(services, profile, home, expected)
+                    observed = _wait_for_state(services, target_profile, home, expected)
                     if child.returncode != 0:
                         result = _err("hermes_cli_failed",
                                       f"Hermes CLI exited with status {child.returncode}; observed state is {observed}",
-                                      operationId=operation_id, profile=profile,
+                                      operationId=operation_id, profile=target_profile,
                                       expected=expected, observed=observed,
                                       returncode=child.returncode,
                                       stateObserved=(observed == expected), verified=False)
                     elif observed == expected:
-                        result = {"ok": True, "operationId": operation_id, "profile": profile,
+                        result = {"ok": True, "operationId": operation_id, "profile": target_profile,
                                   "action": action, "verified": True, "state": observed,
                                   "returncode": child.returncode}
                     else:
                         result = _err("state_not_confirmed",
                                       f"{action} was not confirmed: expected {expected}, observed {observed}",
-                                      operationId=operation_id, profile=profile,
+                                      operationId=operation_id, profile=target_profile,
                                       expected=expected, observed=observed,
                                       returncode=child.returncode, verified=False)
                 except subprocess.TimeoutExpired:
-                    observed = _wait_for_state(services, profile, home, expected)
+                    observed = _wait_for_state(services, target_profile, home, expected)
                     if observed == expected:
-                        result = {"ok": True, "operationId": operation_id, "profile": profile,
+                        result = {"ok": True, "operationId": operation_id, "profile": target_profile,
                                   "action": action, "verified": True, "state": observed,
                                   "timedOut": True, "returncode": None}
                     else:
                         result = _err("hermes_cli_timeout",
                                       f"Hermes lifecycle command exceeded {CLI_TIMEOUT} seconds; observed state is {observed}",
-                                      operationId=operation_id, profile=profile,
+                                      operationId=operation_id, profile=target_profile,
                                       expected=expected, observed=observed, verified=False)
                 except OSError as exc:
                     result = _err("hermes_cli_spawn_failed",
                                   f"Hermes lifecycle command could not be started: {str(exc)[:120]}",
-                                  operationId=operation_id, profile=profile, verified=False)
+                                  operationId=operation_id, profile=target_profile, verified=False)
     except _Refusal as refusal:
         result = refusal.result
-        result.update({"operationId": operation_id, "profile": profile})
+        result.update({"operationId": operation_id, "profile": target_profile})
     except PermissionError as exc:
-        result = _err("fleet_access_denied", str(exc), operationId=operation_id, profile=profile)
+        result = _err("fleet_access_denied", str(exc), operationId=operation_id, profile=target_profile)
     except (AttributeError, OSError, TypeError, ValueError) as exc:
         result = _err("invalid_lifecycle_request", str(exc)[:180], operationId=operation_id,
-                      profile=profile if isinstance(profile, str) else None)
+                      profile=target_profile if isinstance(target_profile, str) else None)
     _audit(services, {"ts": time.time(), "operationId": operation_id,
                       "action": action if action in ("park", "wake") else None,
-                      "profile": profile if isinstance(profile, str) else None,
+                      "profile": target_profile if isinstance(target_profile, str) else None,
                       "mode": mode if mode in ("manual", "bulk_idle") else None,
                       "interrupt": interrupt is True, "ok": bool(result.get("ok")),
                       "code": result.get("code"), "returncode": result.get("returncode"),

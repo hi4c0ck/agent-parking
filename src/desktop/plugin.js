@@ -4461,11 +4461,10 @@ function ParkingPane() {
     forceRef.current.delete(id)
     const mode = modeRef.current.get(id) || 'manual'
     modeRef.current.delete(id)
-    // Route to the target profile's own route, not the hardcoded 'default'
-    // controller route. The routing layer uses route.profile for profile
-    // scope, so using the 'default' route would override params.profile to
-    // 'default' instead of the intended target.
-    const route = routesByProfileRef.current.get(id)
+    // Route through the default controller's own route (the RPC handler is
+    // registered in the default profile's plugin). The operation target is
+    // passed as target_profile so Hermes's routing layer cannot overwrite it.
+    const route = controllerRouteRef.current
     if (!route || typeof host.requestProfile !== 'function') {
       host.notify({ kind: 'warning', message: `parking: lifecycle controller unavailable — ${id} was not changed` })
       return
@@ -4473,7 +4472,7 @@ function ParkingPane() {
     let res = null
     try {
       res = await host.requestProfile(route, 'plugin.agent-parking.lifecycle.submit',
-        { action: leaving ? 'park' : 'wake', profile: id, interrupt: force, mode },
+        { action: leaving ? 'park' : 'wake', target_profile: id, interrupt: force, mode },
         75000, { spawnPriority: 'foreground' })
     } catch (e) {
       res = { ok: false, error: (e && e.message) ? String(e.message) : String(e) }
