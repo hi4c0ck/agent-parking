@@ -421,7 +421,8 @@ def lifecycle_submit(ctx: Any, params: dict[str, Any] | None = None) -> dict[str
                         result = _err("not_idle_24h", "Bulk park requires more than 24 hours of inactivity", refused="not_idle_24h")
                         raise _Refusal(result)
                 elif age is not None and age < RECENT_SECONDS and not interrupt:
-                    result = _err("recent_activity", f"Recent activity {int(age)} seconds ago; use Force Park to confirm interruption", refused="recent")
+                    remaining = max(0, RECENT_SECONDS - int(age))
+                    result = _err("recent_activity", f"Recent activity {int(age)}s ago (threshold {RECENT_SECONDS}s); wait {remaining}s or use Force Park to confirm interruption", refused="recent")
                     raise _Refusal(result)
 
             executable, env = _child(services, home)
