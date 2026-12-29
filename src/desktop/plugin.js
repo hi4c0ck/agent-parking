@@ -870,7 +870,7 @@ function drawGateRow(ctx, cx, cy, gates, tNow, color) {
   ctx.save()
   ctx.globalAlpha = 0.55
   ctx.fillStyle = '#101318'
-  ctx.fillRect(cx - rowW - 2, cy - size / 2 - 2, rowW + 4, size + 4)
+  ctx.fillRect(startX - 2, startY - 2, cellW + 4, rowH + 4)
   ctx.globalAlpha = 1
   ctx.imageSmoothingEnabled = false
   for (const g of gates) {
