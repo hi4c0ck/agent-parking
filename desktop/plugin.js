@@ -1809,8 +1809,13 @@ function drawGateRow(ctx, cx, cy, gates, tNow, color) {
   if (!gateSprite || !gates || !gates.length) return;
   const size = 8;
   const gap = 2;
-  const rowW = gates.length * size + (gates.length - 1) * gap;
-  let x = cx - rowW;
+  const colsPerRow = 12;
+  const rows = Math.ceil(gates.length / colsPerRow);
+  const cellW = colsPerRow * size + (colsPerRow - 1) * gap;
+  const rowH = rows * size + (rows - 1) * gap;
+  const startX = cx - cellW;
+  const startY = cy - rowH / 2;
+  let idx = 0;
   ctx.save();
   ctx.globalAlpha = 0.55;
   ctx.fillStyle = "#101318";
@@ -1818,6 +1823,10 @@ function drawGateRow(ctx, cx, cy, gates, tNow, color) {
   ctx.globalAlpha = 1;
   ctx.imageSmoothingEnabled = false;
   for (const g of gates) {
+    const col = idx % colsPerRow;
+    const row = Math.floor(idx / colsPerRow);
+    const gx = startX + col * (size + gap);
+    const gy = startY + row * (size + gap) + size / 2;
     const isKnown = g.p != null && g.p in GATE_ICON_IDX;
     let alpha = 1;
     if (g.s === "down") alpha = 0.35;
@@ -1825,22 +1834,22 @@ function drawGateRow(ctx, cx, cy, gates, tNow, color) {
     else if (g.s === "retry") alpha = 0.45 + 0.55 * Math.abs(Math.sin(tNow / 260));
     ctx.globalAlpha = alpha;
     if (isKnown) {
-      const idx = GATE_ICON_IDX[g.p];
+      const i = GATE_ICON_IDX[g.p];
       const spr = gateTinted(GATE_COLORS[g.p] || color);
-      ctx.drawImage(spr, idx * 32, 0, 32, 32, x, cy - size / 2, size, size);
+      ctx.drawImage(spr, i * 32, 0, 32, 32, gx, gy - size / 2, size, size);
     } else {
-      const col = GATE_COLORS[g.p] || color;
-      drawGateBadge(ctx, x + size / 2, cy, size, col, g.p);
+      const c = GATE_COLORS[g.p] || color;
+      drawGateBadge(ctx, gx + size / 2, gy, size, c, g.p);
     }
     if (g.s === "silent") {
       ctx.globalAlpha = 0.5;
       ctx.fillStyle = "#e5484d";
-      ctx.fillRect(x - 1, cy - 0.5, size + 2, 1);
+      ctx.fillRect(gx - 1, gy - 0.5, size + 2, 1);
     }
-    x += size + gap;
+    idx++;
   }
   ctx.restore();
-  return { x: cx - rowW - 2, y: cy - 6, w: rowW + 4, h: 12 };
+  return { x: startX - 2, y: startY - 6, w: cellW + 4, h: rowH + 12 };
 }
 var CRON_GLYPH = ["..###..", "#......#", "#..#..#", "#..####", "#......#", "#......#", "..###.."];
 function drawCronMark(ctx, cx, cy, n, blocked, theme, currentProfileId) {
