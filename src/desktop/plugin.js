@@ -993,7 +993,7 @@ function drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow) {
   // narrow list: two-line blocks per page = what the pane height can show
   const per = clamp(Math.floor((H - 2 * PAD - 20) / (2 * lh)), 1, 10)
   const pages = Math.max(1, Math.ceil(rows.length / per))
-  const page = pages > 1 ? Math.floor((tNow || 0) / 900) % pages : 0
+  const page = pages > 1 ? Math.floor((tNow || 0) / 7000) % pages : 0
   const shown = rows.slice(page * per, page * per + per)
   ctx.font = '8px ' + mono
   let maxW = 0

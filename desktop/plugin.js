@@ -1939,7 +1939,7 @@ function drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow) {
   const lh = 11;
   const per = clamp2(Math.floor((H - 2 * PAD - 20) / (2 * lh)), 1, 10);
   const pages = Math.max(1, Math.ceil(rows.length / per));
-  const page = pages > 1 ? Math.floor((tNow || 0) / 900) % pages : 0;
+  const page = pages > 1 ? Math.floor((tNow || 0) / 7e3) % pages : 0;
   const shown = rows.slice(page * per, page * per + per);
   ctx.font = "8px " + mono;
   let maxW = 0;
