@@ -4769,6 +4769,7 @@ function ParkingPane() {
     };
   }, []);
   const controllerRouteRef = useRef(null);
+  const routesByProfileRef = useRef(/* @__PURE__ */ new Map());
   const sourceConnectionRef = useRef(null);
   const controllerRouteErrorRef = useRef("");
   const rosterErrorRef = useRef("");
@@ -4798,8 +4799,31 @@ function ParkingPane() {
     const controller = direct.length === 1 ? direct[0] : direct.length === 0 && matches.length === 1 ? matches[0] : null;
     controllerRouteRef.current = controller;
     sourceConnectionRef.current = connectionId;
+    routesByProfileRef.current = /* @__PURE__ */ new Map();
+    for (const r of routes || []) {
+      if (r && typeof r.profile === "string") {
+        routesByProfileRef.current.set(r.profile, r);
+      }
+    }
     controllerRouteErrorRef.current = controller ? "" : `No unique default lifecycle controller on connection ${connectionId}`;
-    return result.profiles.filter((p) => p && typeof p.name === "string" && /^[a-z0-9][a-z0-9_-]*$/.test(p.name)).map((p) => ({ id: p.name, displayName: p.display_name || p.name, model: p.model || "", provider: p.provider || "", hasAvatar: Boolean(p.has_avatar) }));
+    const profileNameFromPath = (p) => {
+      const path = String(p && p.path || "");
+      const m = path.match(/[\\\\/]profiles[\\\\/]+([^\\\\/]+)[\\\\/]*$/i);
+      if (m && m[1]) return m[1];
+      return "default";
+    };
+    const _rosterResult = result.profiles.map((p) => {
+      if (!p) return null;
+      const realName = typeof p.name === "string" && p.name && p.name !== "default" ? p.name : profileNameFromPath(p);
+      if (!/^[a-z0-9][a-z0-9_-]*$/.test(realName)) return null;
+      return { id: realName, displayName: p.display_name || realName, model: p.model || "", provider: p.provider || "", hasAvatar: Boolean(p.has_avatar) };
+    }).filter(Boolean);
+    try {
+      console.log("PARKING_DIAG STAGE2 roster=" + JSON.stringify(_rosterResult.map((p) => ({ id: p.id, displayName: p.displayName }))));
+      host.notify({ kind: "info", message: "PARKING_DIAG STAGE2 (see console F12)" });
+    } catch (e) {
+    }
+    return _rosterResult;
   };
   const toggleQueueRef = useRef([]);
   const queueWorkerRef = useRef(false);
@@ -4925,7 +4949,7 @@ function ParkingPane() {
     forceRef.current.delete(id);
     const mode = modeRef.current.get(id) || "manual";
     modeRef.current.delete(id);
-    const route = controllerRouteRef.current;
+    const route = routesByProfileRef.current.get(id);
     if (!route || typeof host.requestProfile !== "function") {
       host.notify({ kind: "warning", message: `parking: lifecycle controller unavailable \u2014 ${id} was not changed` });
       return;
