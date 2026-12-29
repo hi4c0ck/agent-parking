@@ -23,7 +23,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install pytest fastapi httpx
-      - run: python -m pytest --rootdir=. --import-mode=importlib test_lifecycle_rpc.py -q
+      - run: python -m pytest --rootdir=. --import-mode=importlib test_lifecycle_rpc.py test_lifecycle_status.py -q
         working-directory: tests
   build:
     strategy:
