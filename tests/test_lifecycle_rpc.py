@@ -40,16 +40,24 @@ def plugin_module(monkeypatch):
 
 
 def make_context(tmp_path):
-    home = tmp_path / "profile"
-    home.mkdir()
+    root = tmp_path / "hermes"
+    default_home = root / "profiles" / "default"
+    worker_home = root / "profiles" / "worker"
+    default_home.mkdir(parents=True)
+    worker_home.mkdir(parents=True)
     data_dir = tmp_path / "plugin-data"
     data_dir.mkdir()
 
+    (data_dir / "fleet-control.json").write_text(
+        json.dumps({"enabled": True, "allowed_profiles": ["worker"]}),
+        encoding="utf-8",
+    )
+
     services = SimpleNamespace(
-        profile="profile",
-        profile_home=home,
+        profile="default",
+        profile_home=default_home,
         data_dir=data_dir,
-        profiles=SimpleNamespace(names=["profile"]),
+        profiles=SimpleNamespace(names=["default", "worker"]),
     )
     services.process_env = lambda: {"PATH": os.environ.get("PATH", "")}
     return SimpleNamespace(services=services)
@@ -72,7 +80,7 @@ def test_lifecycle_submit_does_not_claim_success_when_state_did_not_change(
     plugin_module._wait_for_state = lambda *args, **kwargs: "unknown"
 
     result = plugin_module.lifecycle_submit(
-        ctx, {"action": "park", "profile": "profile"}
+        ctx, {"action": "park", "target_profile": "worker"}
     )
 
     assert result["ok"] is False
@@ -95,7 +103,7 @@ def test_lifecycle_submit_verifies_only_the_observed_target_state(
     plugin_module._wait_for_state = lambda *args, **kwargs: "parked"
 
     result = plugin_module.lifecycle_submit(
-        ctx, {"action": "park", "profile": "profile"}
+        ctx, {"action": "park", "target_profile": "worker"}
     )
 
     assert result["ok"] is True
@@ -117,7 +125,7 @@ def test_lifecycle_submit_does_not_hide_cli_failure_without_observed_state(
     plugin_module._wait_for_state = lambda *args, **kwargs: "unknown"
 
     result = plugin_module.lifecycle_submit(
-        ctx, {"action": "park", "profile": "profile"}
+        ctx, {"action": "park", "target_profile": "worker"}
     )
 
     assert result["ok"] is False
@@ -135,7 +143,7 @@ def test_recent_activity_refuses_manual_park_without_interrupt(
     monkeypatch.setattr(plugin_module, "_child", lambda *_args: pytest.fail("CLI must not run"))
 
     result = plugin_module.lifecycle_submit(
-        ctx, {"action": "park", "profile": "profile"}
+        ctx, {"action": "park", "target_profile": "worker"}
     )
 
     assert result["ok"] is False
@@ -150,7 +158,7 @@ def test_bulk_idle_refuses_unknown_activity(plugin_module, tmp_path, monkeypatch
     monkeypatch.setattr(plugin_module, "_child", lambda *_args: pytest.fail("CLI must not run"))
 
     result = plugin_module.lifecycle_submit(
-        ctx, {"action": "park", "profile": "profile", "mode": "bulk_idle"}
+        ctx, {"action": "park", "target_profile": "worker", "mode": "bulk_idle"}
     )
 
     assert result["ok"] is False
@@ -168,7 +176,7 @@ def test_already_in_expected_state_is_idempotent_without_cli(
     )
 
     result = plugin_module.lifecycle_submit(
-        ctx, {"action": "park", "profile": "profile"}
+        ctx, {"action": "park", "target_profile": "worker"}
     )
 
     assert result["ok"] is True
@@ -192,7 +200,7 @@ def test_nonzero_cli_is_not_success_even_if_target_state_is_observed(
     plugin_module._wait_for_state = lambda *args, **kwargs: "parked"
 
     result = plugin_module.lifecycle_submit(
-        ctx, {"action": "park", "profile": "profile"}
+        ctx, {"action": "park", "target_profile": "worker"}
     )
 
     assert result["ok"] is False
@@ -212,7 +220,7 @@ def test_wait_for_state_polls_until_hermes_reports_the_expected_state(
     monkeypatch.setattr(plugin_module.time, "sleep", lambda _delay: None)
 
     result = plugin_module._wait_for_state(
-        make_context(tmp_path).services, "profile", tmp_path, "parked", timeout=1
+        make_context(tmp_path).services, "worker", tmp_path, "parked", timeout=1
     )
 
     assert result == "parked"
@@ -333,13 +341,13 @@ def test_cli_unavailable_never_returns_verified_success(plugin_module, tmp_path,
     monkeypatch.setattr(plugin_module, "_last_active", lambda _home: None)
     monkeypatch.setattr(plugin_module, "_child", lambda *_args: (None, None))
 
-    result = plugin_module.lifecycle_submit(ctx, {"action": "park", "profile": "profile"})
+    result = plugin_module.lifecycle_submit(ctx, {"action": "park", "target_profile": "worker"})
 
     assert result["ok"] is False
     assert result["verified"] is False
     assert result["code"] == "hermes_cli_unavailable"
     assert result["operationId"]
-    assert result["profile"] == "profile"
+    assert result["profile"] == "worker"
 
 
 def test_cli_timeout_is_success_only_when_live_state_is_confirmed(
@@ -358,7 +366,7 @@ def test_cli_timeout_is_success_only_when_live_state_is_confirmed(
     )
     monkeypatch.setattr(plugin_module, "_wait_for_state", lambda *_args, **_kwargs: "parked")
 
-    result = plugin_module.lifecycle_submit(ctx, {"action": "park", "profile": "profile"})
+    result = plugin_module.lifecycle_submit(ctx, {"action": "park", "target_profile": "worker"})
 
     assert result["ok"] is True
     assert result["verified"] is True
@@ -382,7 +390,7 @@ def test_cli_timeout_without_observed_state_is_not_success(
     )
     monkeypatch.setattr(plugin_module, "_wait_for_state", lambda *_args, **_kwargs: "unknown")
 
-    result = plugin_module.lifecycle_submit(ctx, {"action": "park", "profile": "profile"})
+    result = plugin_module.lifecycle_submit(ctx, {"action": "park", "target_profile": "worker"})
 
     assert result["ok"] is False
     assert result["verified"] is False
