@@ -1083,21 +1083,11 @@ function drawPopup(ctx, slot, px, py, theme, W, H, hoverBtn, hitOut, backendDown
     const cx = x + pw / 2
     const cy = by + btnH / 2 + 3.5
     const pcol = hov ? pal.btnTextHov : pal.btnText
-    let drew = false
-    if (b.id === 'toggle') {
-      drew = drawIconPixel(ctx, slot.state === 'active' ? ICON_UNPARK : ICON_PARK, cx, cy, btnH * 0.66, pcol)
-    } else if (b.id === 'new') {
-      drew = drawIconPixel(ctx, ICON_NEW_CHAT, cx, cy, btnH * 0.66, pcol)
-    } else if (b.id === 'last') {
-      drew = drawIconPixel(ctx, ICON_LAST_CHAT, cx, cy, btnH * 0.66, pcol)
-    } else if (b.id === 'force') {
-      drew = drawIconPixel(ctx, ICON_FORCE_PARK, cx, cy, btnH * 0.66, pcol)
-    }
-    if (!drew) {
-      ctx.font = '700 10px ' + theme.mono
-      ctx.fillStyle = pcol
-      ctx.fillText(b.label, cx, cy)
-    }
+    ctx.font = '700 10px ' + theme.mono
+    ctx.fillStyle = pcol
+    ctx.textAlign = 'center'
+    ctx.fillText(b.label, cx, cy)
+    ctx.textAlign = 'left'
     btns.push({ id: b.id, x: bx, y: by, w: bw, h: btnH })
   })
   ctx.restore()
