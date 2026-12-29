@@ -135,10 +135,26 @@ def _cron(home: Path) -> list[dict[str, Any]]:
         if not isinstance(job, dict):
             continue
         lines = str(job.get("prompt") or job.get("script") or "").splitlines()
-        result.append({"name": str(job.get("name") or job.get("id") or "?")[:64],
-                       "enabled": bool(job.get("enabled", True)),
-                       "excerpt": lines[0].strip()[:60] if lines else "",
-                       "lastStatus": str(job.get("last_status") or "")[:40]})
+        name = str(job.get("name") or job.get("id") or "?")[:64]
+        enabled = bool(job.get("enabled", True))
+        excerpt = lines[0].strip()[:60] if lines else ""
+        last_status = str(job.get("last_status") or "")[:40]
+        result.append({
+            "name": name,
+            "enabled": enabled,
+            "excerpt": excerpt,
+            "lastStatus": last_status,
+            # Desktop tooltip contract
+            "n": name,
+            "s": str(job.get("schedule") or "")[:40],
+            "on": enabled,
+            "st": str(job.get("status") or "unknown")[:20],
+            "d": excerpt,
+            "last": last_status or "unknown",
+            "lts": str(job.get("last_run") or "")[:20],
+            "nts": str(job.get("next_run") or "")[:20],
+            "fs": int(job.get("failure_streak") or 0),
+        })
     return result
 
 
@@ -231,9 +247,12 @@ def _snapshot(services: Any, name: str, home: Path) -> dict[str, Any]:
     else:
         state = "unknown"
     cron = _cron(home)
+    parked_flag = state == "parked"
+    served_flag = state == "active"
     return {"state": state, "mode": "standalone" if standalone else "multiplex",
             "lastActive": _last_active(home), "cronJobs": len(cron), "cron": cron,
-            "rssMB": None}
+            "rssMB": None, "parked": parked_flag, "served": served_flag,
+            "gates": [], "authorized": True}
 
 
 def _audit(services: Any, row: dict[str, Any]) -> None:
