@@ -1887,7 +1887,7 @@ function drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow) {
           c = theme.quat;
         }
         const desc = j.d ? String(j.d).replace(/\s+/g, " ").slice(0, 26) : "";
-        const sub = [j.lts, j.nts, desc].filter(Boolean).join(" \xB7 ");
+        const sub = [j.s ? "Schedule: " + j.s : "", j.lts ? "Last: " + j.lts : "Last: never", j.nts ? "Next: " + j.nts : "", desc].filter(Boolean).join(" \xB7 ");
         rows.push({ main: j.n || "?", word, c, sub, sc: gp.parked ? "#e5484d" : theme.quat });
       }
     } else if (gp.cronJobs > 0) {
@@ -3255,7 +3255,6 @@ var _driveCarLoadTried = false;
   const img = new Image();
   img.src = DRIVE_CAR_IMAGE_PATH;
   img.onload = () => {
-    console.log("[drive] external car image loaded", img.naturalWidth, "x", img.naturalHeight);
     const sourceW = img.naturalWidth || img.width;
     const sourceH = img.naturalHeight || img.height;
     const downsample = Math.min(1, 1024 / Math.max(sourceW, sourceH));
@@ -4804,8 +4803,6 @@ function ParkingPane() {
       return { id: realName, displayName: p.display_name || realName, model: p.model || "", provider: p.provider || "", hasAvatar: Boolean(p.has_avatar) };
     }).filter(Boolean);
     try {
-      console.log("PARKING_DIAG STAGE2 roster=" + JSON.stringify(_rosterResult.map((p) => ({ id: p.id, displayName: p.displayName }))));
-      host.notify({ kind: "info", message: "PARKING_DIAG STAGE2 (see console F12)" });
     } catch (e) {
     }
     return _rosterResult;

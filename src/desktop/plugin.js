@@ -933,7 +933,7 @@ function drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow) {
         else if (j.last) { word = 'FAIL' + (j.fs > 1 ? '\u00d7' + j.fs : ''); c = '#e5484d' }
         else { word = 'NEW'; c = theme.quat }
         const desc = j.d ? String(j.d).replace(/\s+/g, ' ').slice(0, 26) : ''
-        const sub = [j.lts, j.nts, desc].filter(Boolean).join(' \u00b7 ')
+        const sub = [j.s ? 'Schedule: ' + j.s : '', j.lts ? 'Last: ' + j.lts : 'Last: never', j.nts ? 'Next: ' + j.nts : '', desc].filter(Boolean).join(' \u00b7 ')
         rows.push({ main: j.n || '?', word, c, sub, sc: gp.parked ? '#e5484d' : theme.quat })
       }
     } else if (gp.cronJobs > 0) {
@@ -2454,7 +2454,6 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
     const img = new Image()
     img.src = DRIVE_CAR_IMAGE_PATH
     img.onload = () => {
-      console.log('[drive] external car image loaded', img.naturalWidth, 'x', img.naturalHeight)
       const sourceW = img.naturalWidth || img.width
       const sourceH = img.naturalHeight || img.height
       const downsample = Math.min(1, 1024 / Math.max(sourceW, sourceH))
@@ -4314,8 +4313,7 @@ function ParkingPane() {
       .filter(Boolean)
     // STAGE 2: roster result
     try {
-      console.log('PARKING_DIAG STAGE2 roster=' + JSON.stringify(_rosterResult.map(p => ({ id: p.id, displayName: p.displayName }))))
-      host.notify({ kind: 'info', message: 'PARKING_DIAG STAGE2 (see console F12)' })
+      // roster loaded
     } catch (e) {}
     return _rosterResult
   }

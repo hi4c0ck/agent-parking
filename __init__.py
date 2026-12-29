@@ -156,7 +156,7 @@ def _cron(home: Path) -> list[dict[str, Any]]:
             "lastStatus": last_status,
             # Desktop tooltip contract (actual Hermes cron schema)
             "n": name,
-            "s": str(job.get("schedule_display") or "")[:40],
+            "s": _schedule_display(job),
             "on": enabled,
             "st": state,
             "d": excerpt,
@@ -260,8 +260,9 @@ def _snapshot(services: Any, name: str, home: Path) -> dict[str, Any]:
     parked_flag = state == "parked"
     served_flag = state == "active"
     host_platforms = root_state.get("platforms") or {}
-    own_state = _json(home / "gateway_state.json") if standalone else {}
-    own_platforms = own_state.get("platforms") or {}
+    own_state = _json(home / "gateway_state.json")
+    own_gateway_live = _pid_matches(home, own_state.get("pid"))
+    own_platforms = own_state.get("platforms") or {} if own_gateway_live else {}
     gates = _profile_gates(name, parked_flag, host_platforms, own_platforms, standalone)
     return {"state": state, "mode": "standalone" if standalone else "multiplex",
             "lastActive": _last_active(home), "cronJobs": len(cron), "cron": cron,
@@ -296,13 +297,17 @@ def _profile_gates(name: str, parked: bool, host_platforms: dict, own_platforms:
                     continue
                 plat = key
             state = (info.get("state") or "").lower()
-            if state == "connected":
+            if state in ("connected", "running", "ok"):
                 s = "up"
-            elif info.get("needs_attention") or info.get("retrying_since"):
+            elif state in ("connecting", "retrying") or info.get("needs_attention") or info.get("retrying_since"):
                 s = "retry"
+            elif state in ("disabled", "disconnected", "fatal", "paused"):
+                s = "down"
+            elif state == "unknown":
+                s = "unknown"
             else:
                 s = "down"
-            if rank[s] > rank.get(best.get(plat), -1):
+            if rank.get(s, -1) > rank.get(best.get(plat), -1):
                 best[plat] = s
 
     if standalone:
@@ -310,7 +315,26 @@ def _profile_gates(name: str, parked: bool, host_platforms: dict, own_platforms:
     absorb(host_platforms, name == "default")
     if parked:
         best = {k: "silent" for k in best}
-    return [{"p": k, "s": v} for k, v in sorted(best.items())][:4]
+    return [{"p": k, "s": v} for k, v in sorted(best.items())]
+
+
+def _schedule_display(job: dict) -> str:
+    """Mirror Hermes _schedule_display_for_job for direct jobs.json reads."""
+    sched = job.get("schedule")
+    if isinstance(sched, dict):
+        for key in ("display", "value", "expr", "run_at"):
+            val = sched.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()[:40]
+            if val is not None and not isinstance(val, (dict, list)):
+                return str(val).strip()[:40]
+    if isinstance(sched, str) and sched.strip():
+        return sched.strip()[:40]
+    for key in ("schedule_display", "schedule"):
+        val = job.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()[:40]
+    return ""
 
 
 def _child(services: Any, home: Path) -> tuple[str | None, dict[str, str] | None]:
