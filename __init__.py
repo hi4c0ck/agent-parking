@@ -35,7 +35,12 @@ def _allowlist(services: Any) -> set[str]:
     if not isinstance(value, dict) or value.get("enabled") is not True:
         return set()
     names = value.get("allowed_profiles")
-    return {n for n in names if isinstance(n, str) and PROFILE_RE.fullmatch(n)} if isinstance(names, list) else set()
+    if not isinstance(names, list):
+        return set()
+    if "*" in names:
+        # Wildcard expands dynamically to all SDK roster names except default
+        return _names(services) - {"default"}
+    return {n for n in names if isinstance(n, str) and PROFILE_RE.fullmatch(n)}
 
 
 def _target_home(services: Any, name: Any) -> Path:
@@ -138,22 +143,27 @@ def _cron(home: Path) -> list[dict[str, Any]]:
         name = str(job.get("name") or job.get("id") or "?")[:64]
         enabled = bool(job.get("enabled", True))
         excerpt = lines[0].strip()[:60] if lines else ""
-        last_status = str(job.get("last_status") or "")[:40]
+        last_status = str(job.get("last_status") or "")
+        state = str(job.get("state") or "unknown")
+        try:
+            failure_streak = max(0, int(job.get("failure_streak") or 0))
+        except (TypeError, ValueError):
+            failure_streak = 0
         result.append({
             "name": name,
             "enabled": enabled,
             "excerpt": excerpt,
             "lastStatus": last_status,
-            # Desktop tooltip contract
+            # Desktop tooltip contract (actual Hermes cron schema)
             "n": name,
-            "s": str(job.get("schedule") or "")[:40],
+            "s": str(job.get("schedule_display") or "")[:40],
             "on": enabled,
-            "st": str(job.get("status") or "unknown")[:20],
+            "st": state,
             "d": excerpt,
-            "last": last_status or "unknown",
-            "lts": str(job.get("last_run") or "")[:20],
-            "nts": str(job.get("next_run") or "")[:20],
-            "fs": int(job.get("failure_streak") or 0),
+            "last": last_status,
+            "lts": str(job.get("last_run_at") or "")[:20],
+            "nts": str(job.get("next_run_at") or "")[:20],
+            "fs": failure_streak,
         })
     return result
 

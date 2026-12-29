@@ -1876,15 +1876,15 @@ function drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow) {
         } else if (j.on === false) {
           word = "OFF";
           c = theme.quat;
-        } else if (!j.last) {
-          word = "NEW";
-          c = theme.quat;
-        } else if (j.last === "ok") {
+        } else if (j.last === "ok" || j.last === "delivery_queued") {
           word = "OK";
           c = "#4bdd94";
-        } else {
+        } else if (j.last) {
           word = "FAIL" + (j.fs > 1 ? "\xD7" + j.fs : "");
           c = "#e5484d";
+        } else {
+          word = "NEW";
+          c = theme.quat;
         }
         const desc = j.d ? String(j.d).replace(/\s+/g, " ").slice(0, 26) : "";
         const sub = [j.lts, j.nts, desc].filter(Boolean).join(" \xB7 ");
@@ -4922,22 +4922,6 @@ function ParkingPane() {
     const iv = setInterval(refreshStatus, 15e3);
     return () => clearInterval(iv);
   }, []);
-  const waitForParkOperation = async (operationId) => {
-    const deadline = Date.now() + 7e4;
-    while (aliveRef.current && Date.now() < deadline) {
-      const snapshot = await park_rest(`/operations/${encodeURIComponent(operationId)}`);
-      if (!aliveRef.current) return null;
-      if (!snapshot || !snapshot.ok || !snapshot.operation) {
-        return { ok: false, error: snapshot && snapshot.error ? snapshot.error : "operation status unavailable" };
-      }
-      const operation = snapshot.operation;
-      if (operation.status === "completed" || operation.status === "failed") {
-        return operation.result || { ok: false, error: "operation finished without a result" };
-      }
-      await sleep(650);
-    }
-    return aliveRef.current ? { ok: false, error: "park/wake is still running; refresh status before retrying" } : null;
-  };
   const runToggle = async (id) => {
     if (id === "default") {
       host.notify({ kind: "warning", message: "parking: the default profile cannot be parked or woken" });

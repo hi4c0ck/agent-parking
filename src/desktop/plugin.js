@@ -929,9 +929,9 @@ function drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow) {
         if (gp.parked) { word = 'SILENCED'; c = '#e5484d' }
         else if (j.st === 'paused') { word = 'PAUSED'; c = '#e5484d' }
         else if (j.on === false) { word = 'OFF'; c = theme.quat }
-        else if (!j.last) { word = 'NEW'; c = theme.quat }
-        else if (j.last === 'ok') { word = 'OK'; c = '#4bdd94' }
-        else { word = 'FAIL' + (j.fs > 1 ? '\u00d7' + j.fs : ''); c = '#e5484d' }
+        else if (j.last === 'ok' || j.last === 'delivery_queued') { word = 'OK'; c = '#4bdd94' }
+        else if (j.last) { word = 'FAIL' + (j.fs > 1 ? '\u00d7' + j.fs : ''); c = '#e5484d' }
+        else { word = 'NEW'; c = theme.quat }
         const desc = j.d ? String(j.d).replace(/\s+/g, ' ').slice(0, 26) : ''
         const sub = [j.lts, j.nts, desc].filter(Boolean).join(' \u00b7 ')
         rows.push({ main: j.n || '?', word, c, sub, sc: gp.parked ? '#e5484d' : theme.quat })
@@ -4441,25 +4441,6 @@ function ParkingPane() {
   // finalize -> next. A second click on a still-QUEUED id cancels it
   // (park+unpark pair nets to zero); a click on the RUNNING id queues
   // its inverse, resolved from fresh state when dequeued.
-  const waitForParkOperation = async (operationId) => {
-    const deadline = Date.now() + 70000
-    while (aliveRef.current && Date.now() < deadline) {
-      const snapshot = await park_rest(`/operations/${encodeURIComponent(operationId)}`)
-      if (!aliveRef.current) return null
-      if (!snapshot || !snapshot.ok || !snapshot.operation) {
-        return { ok: false, error: snapshot && snapshot.error ? snapshot.error : 'operation status unavailable' }
-      }
-      const operation = snapshot.operation
-      if (operation.status === 'completed' || operation.status === 'failed') {
-        return operation.result || { ok: false, error: 'operation finished without a result' }
-      }
-      await sleep(650)
-    }
-    return aliveRef.current
-      ? { ok: false, error: 'park/wake is still running; refresh status before retrying' }
-      : null
-  }
-
   const runToggle = async (id) => {
     if (id === 'default') {
       host.notify({ kind: 'warning', message: 'parking: the default profile cannot be parked or woken' })
