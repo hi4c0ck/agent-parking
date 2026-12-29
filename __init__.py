@@ -1,6 +1,6 @@
 """Agent Parking Python plugin half. Fleet control is opt-in and target-scoped."""
 from __future__ import annotations
-import json, math, re, shutil, sqlite3, subprocess, threading, time, uuid
+import json, math, os, re, shutil, sqlite3, subprocess, threading, time, uuid
 from pathlib import Path
 from typing import Any
 from hermes_sdk import Plugin
@@ -247,7 +247,11 @@ def _audit(services: Any, row: dict[str, Any]) -> None:
 
 
 def _child(services: Any, home: Path) -> tuple[str | None, dict[str, str] | None]:
-    env = services.process_env()
+    process_env = getattr(services, "process_env", None)
+    if callable(process_env):
+        env = process_env()
+    else:
+        env = dict(os.environ)
     if not isinstance(env, dict):
         return None, None
     env.pop("HERMES_YOLO", None)
