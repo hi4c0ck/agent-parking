@@ -67,11 +67,14 @@ Only listed profiles may be read or controlled through the default controller. A
 - **Fuel column click** — park/unpark: the car drives out to the right
   (or back in from the left) with a turn manoeuvre; the bay keeps its
   painted profile disc.
-- **Power icon** (disc SE rim) — gateway status at a glance, from the
-  backend: filled paint glyph = served, filled + corner dot =
-  standalone own-process, hollow grey = parked, blinking = park/wake
-  in flight, red = gateway down. Clicking it parks/wakes directly;
-  the car/disc click still opens the popup.
+- **Gateway status** — expressed by bay lighting (served = lit bay,
+  parked = dimmed bay). No separate power glyph.
+- **Gateway adapter icons** — per-profile row of observed gateway
+  adapters (telegram, discord, etc.) with states: up (connected),
+  down (disconnected), retry (needs attention), silent (parked).
+  Maximum four icons per profile.
+- **Cron count glyph** — appears when the profile has background cron
+  jobs; hover shows job name, schedule, status, and last/next run.
 - **Toggle queue** — park/wake clicks are never dropped: they enqueue
   FIFO and one worker runs them strictly sequentially (backend call →
   drive animation → finalize → next). A click on a still-queued bay
