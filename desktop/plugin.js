@@ -1811,9 +1811,12 @@ function drawGateRow(ctx, cx, cy, gates, tNow, color) {
   const gap = 2;
   const colsPerRow = 12;
   const rows = Math.ceil(gates.length / colsPerRow);
-  const cellW = colsPerRow * size + (colsPerRow - 1) * gap;
+  const lastRowCols = gates.length % colsPerRow || colsPerRow;
+  const firstRowCols = gates.length >= colsPerRow ? colsPerRow : gates.length;
+  const contentCols = Math.min(gates.length, colsPerRow);
+  const contentW = contentCols * size + (contentCols - 1) * gap;
   const rowH = rows * size + (rows - 1) * gap;
-  const startX = cx - cellW;
+  const startX = cx - contentW;
   const startY = cy - rowH / 2;
   let idx = 0;
   ctx.save();
@@ -1852,7 +1855,7 @@ function drawGateRow(ctx, cx, cy, gates, tNow, color) {
   } finally {
     ctx.restore();
   }
-  return { x: startX - 2, y: startY - 6, w: cellW + 4, h: rowH + 12 };
+  return { x: startX - 2, y: startY - 6, w: contentW + 4, h: rowH + 12 };
 }
 var CRON_GLYPH = ["..###..", "#......#", "#..#..#", "#..####", "#......#", "#......#", "..###.."];
 function drawCronMark(ctx, cx, cy, n, blocked, theme, currentProfileId) {

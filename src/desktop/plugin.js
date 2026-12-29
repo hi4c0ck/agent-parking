@@ -861,10 +861,13 @@ function drawGateRow(ctx, cx, cy, gates, tNow, color) {
   const gap = 2
   const colsPerRow = 12
   const rows = Math.ceil(gates.length / colsPerRow)
-  const cellW = colsPerRow * size + (colsPerRow - 1) * gap
+  const lastRowCols = gates.length % colsPerRow || colsPerRow
+  const firstRowCols = gates.length >= colsPerRow ? colsPerRow : gates.length
+  // Right-align based on actual content width, not the full 12-column grid.
+  const contentCols = Math.min(gates.length, colsPerRow)
+  const contentW = contentCols * size + (contentCols - 1) * gap
   const rowH = rows * size + (rows - 1) * gap
-  // Right-align the whole grid block; within each row, centers the items.
-  const startX = cx - cellW
+  const startX = cx - contentW
   const startY = cy - rowH / 2
   let idx = 0
   ctx.save()
@@ -904,7 +907,7 @@ function drawGateRow(ctx, cx, cy, gates, tNow, color) {
     ctx.restore()
   }
   // hover rect = the grid block
-  return { x: startX - 2, y: startY - 6, w: cellW + 4, h: rowH + 12 }
+  return { x: startX - 2, y: startY - 6, w: contentW + 4, h: rowH + 12 }
 }
 
 // Pixel clock + job count: background ops the profile owns (cron jobs).
