@@ -63,7 +63,7 @@ jobs:
           export HERMES_HOME="$RUNNER_TEMP/hermes-home"
           rm -rf "$HERMES_HOME"
           mkdir -p "$HERMES_HOME"
-          printf 'plugins:\n  enabled: [agent-parking]\n' > "$HERMES_HOME/config.yaml"
+          printf 'plugins:\n  enabled: []\n' > "$HERMES_HOME/config.yaml"
           echo "HERMES_HOME=$HERMES_HOME" >> "$GITHUB_ENV"
       - name: deploy.sh --dry-run (must not create destinations)
         run: |
