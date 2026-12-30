@@ -1092,7 +1092,6 @@ function drawPopup(ctx, slot, px, py, theme, W, H, hoverBtn, hitOut, backendDown
   const labels = [
     { id: 'toggle', label: slot.state === 'active' ? 'Unpark' : 'Park' },
     { id: 'new', label: 'New Chat' },
-    { id: 'last', label: 'Last Chat' },
   ]
   // Confirmed override: only for a live profile whose last activity is
   // inside the backend's recent window, and only for park (wake has no
@@ -1925,7 +1924,6 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
   // Tight icon-sized toolbar buttons (solidly visible, 22px).
   const S = 22
   const btnIdle = drawButton(ctx, W - PAD - S, 4, S, 'PARK IDLE >24H', theme, false, hoverBtn === 'parkIdle', ICON_PARK_IDLE)
-  const btnAdd = drawButton(ctx, W - PAD - S - 6 - S, 4, S, '+ CUR', theme, false, hoverBtn === 'addCur', ICON_ADD_CUR)
   // ZOO button: suspends ambient critters. Filled = on, outline = off.
   const zooOn = !!(zoo && zoo.on)
   const btnZooW = S
@@ -1990,7 +1988,6 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
         { id: 'zoo', rect: btnZoo, label: 'ZOO effects' },
         { id: 'fx', rect: btnFx, label: 'FX mode' },
         { id: 'parkIdle', rect: btnIdle, label: 'PARK IDLE >24H' },
-        { id: 'addCur', rect: btnAdd, label: 'Add current' },
         { id: 'compact', rect: btnCompact, label: compactOn ? 'Full view' : 'Compact' }
       )
     }
@@ -4639,8 +4636,6 @@ function ParkingPane() {
     host.notify({ kind: 'info', message: `parking: queued ${candidates.length} verified idle profile(s); the server will recheck each age before stopping` })
   }
 
-  const addCurrent = () => { /* removed: no fake profiles */ }
-
   const chatNew = (id) => {
     const s0 = slotsRef.current.find((s) => s.id === id)
     if (gwDown || (s0 && s0.health === 'down')) {
@@ -4691,7 +4686,6 @@ function ParkingPane() {
           const id = popup.slot ? popup.slot.id : popup.id
           if (btn.id === 'toggle') startToggle(id)
           else if (btn.id === 'new') chatNew(id)
-          else if (btn.id === 'last') { /* removed: no session API */ }
           else if (btn.id === 'force') startToggle(id, { interrupt: true })
         }
       }
@@ -4779,8 +4773,6 @@ function ParkingPane() {
               } catch (e) { parkErr('reload visual caches THREW:', e && e.stack ? e.stack : String(e)) }
             } else if (b.id === 'parkIdle') {
               parkIdle()
-            } else if (b.id === 'addCur') {
-              /* addCurrent removed */
             } else if (b.id === 'compact') {
               compactRef.current.on = !compactRef.current.on
               try {

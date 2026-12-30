@@ -2018,8 +2018,7 @@ function drawPopup(ctx, slot, px, py, theme, W, H, hoverBtn, hitOut, backendDown
   const pal = theme && theme.wet ? { panel: "#1d2129", border: "#cfd6e4", btn: "#262c36", btnHov: "#3a4656", btnBord: "rgba(207,214,228,0.55)", btnBordHov: "#ffffff", btnText: "#cfd6e4", btnTextHov: "#ffffff" } : { panel: "#f2f3f5", border: "#3a4048", btn: "#ffffff", btnHov: "#d7dce3", btnBord: "rgba(38,43,51,0.4)", btnBordHov: "#15181d", btnText: "#262b33", btnTextHov: "#15181d" };
   const labels = [
     { id: "toggle", label: slot.state === "active" ? "Unpark" : "Park" },
-    { id: "new", label: "New Chat" },
-    { id: "last", label: "Last Chat" }
+    { id: "new", label: "New Chat" }
   ];
   if (slot.state === "active" && nowSec() - (slot.lastActive || 0) < 120) {
     labels.push({ id: "force", label: "Force Park (interrupt)" });
@@ -2237,7 +2236,6 @@ function drawColumn(ctx, slot, x, y, tNow, theme, colH, alphaMul) {
   return { x: x - 3, y: y - ISO - 2, w: FW + ISO + 16, h: colH + ISO + 6 };
 }
 var ICON_PARK_IDLE = 0;
-var ICON_ADD_CUR = 1;
 var ICON_ZOO = 2;
 var ICON_FX = 3;
 var ICON_RELOAD = 4;
@@ -2833,7 +2831,6 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
   }
   const S = 22;
   const btnIdle = drawButton(ctx, W - PAD - S, 4, S, "PARK IDLE >24H", theme, false, hoverBtn === "parkIdle", ICON_PARK_IDLE);
-  const btnAdd = drawButton(ctx, W - PAD - S - 6 - S, 4, S, "+ CUR", theme, false, hoverBtn === "addCur", ICON_ADD_CUR);
   const zooOn = !!(zoo && zoo.on);
   const btnZooW = S;
   const btnZoo = drawButton(ctx, W - PAD - S - 6 - S - 6 - btnZooW, 4, btnZooW, "ZOO", theme, zooOn, hoverBtn === "zoo", ICON_ZOO);
@@ -2886,7 +2883,6 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
       { id: "zoo", rect: btnZoo, label: "ZOO effects" },
       { id: "fx", rect: btnFx, label: "FX mode" },
       { id: "parkIdle", rect: btnIdle, label: "PARK IDLE >24H" },
-      { id: "addCur", rect: btnAdd, label: "Add current" },
       { id: "compact", rect: btnCompact, label: compactOn ? "Full view" : "Compact" }
     );
   }
@@ -5092,8 +5088,6 @@ function ParkingPane() {
     for (const slot of candidates) startToggle(slot.id, { mode: "bulk_idle" });
     host.notify({ kind: "info", message: `parking: queued ${candidates.length} verified idle profile(s); the server will recheck each age before stopping` });
   };
-  const addCurrent = () => {
-  };
   const chatNew = (id) => {
     const s0 = slotsRef.current.find((s) => s.id === id);
     if (gwDown || s0 && s0.health === "down") {
@@ -5137,8 +5131,7 @@ function ParkingPane() {
             const id = popup.slot ? popup.slot.id : popup.id;
             if (btn.id === "toggle") startToggle(id);
             else if (btn.id === "new") chatNew(id);
-            else if (btn.id === "last") {
-            } else if (btn.id === "force") startToggle(id, { interrupt: true });
+            else if (btn.id === "force") startToggle(id, { interrupt: true });
           }
         }
         return;
@@ -5234,7 +5227,6 @@ function ParkingPane() {
             }
           } else if (b.id === "parkIdle") {
             parkIdle();
-          } else if (b.id === "addCur") {
           } else if (b.id === "compact") {
             compactRef.current.on = !compactRef.current.on;
             try {
