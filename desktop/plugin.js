@@ -4638,6 +4638,7 @@ function ParkingPane() {
   const fadesRef = useRef(/* @__PURE__ */ new Map());
   const popupRef = useRef(null);
   const tipStartRef2 = useRef(0);
+  const lastTipRef = useRef(null);
   const fallsRef = useRef(/* @__PURE__ */ new Map());
   const mouseRef = useRef(null);
   const hoverRef = useRef(null);
@@ -5316,6 +5317,11 @@ function ParkingPane() {
           if (tip) break;
         }
       }
+      const tipKey = tip ? tip.kind + ":" + tip.slotId : null;
+      if (tipKey && tipKey !== lastTipRef.current) {
+        tipStartRef2.current = tNow;
+      }
+      lastTipRef.current = tipKey;
       const cv2 = canvasRef.current;
       if (cv2) {
         const inR = (r) => !!(m2 && r && m2.x >= r.x && m2.x <= r.x + r.w && m2.y >= r.y && m2.y <= r.y + r.h);

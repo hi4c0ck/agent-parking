@@ -4096,6 +4096,11 @@ function ParkingPane() {
   const fadesRef = useRef(new Map())
   const popupRef = useRef(null)
   const tipStartRef = useRef(0)
+  // Tracks the currently hovered bay-target (kind+slotId) so a fresh hover
+  // restarts the tooltip pagination at page 0 (see drawHoverTip). cron/gate
+  // tooltips are hover-only, so this — not tipStartRef's car-click default —
+  // is what drives the auto-rotation page index.
+  const lastTipRef = useRef(null)
   const fallsRef = useRef(new Map())
   const mouseRef = useRef(null)
   const hoverRef = useRef(null)
@@ -4842,6 +4847,14 @@ function ParkingPane() {
           if (tip) break
         }
       }
+      // Restart the tooltip pagination whenever a NEW target is hovered, so
+      // the first page (most recent jobs) is shown immediately instead of a
+      // random auto-rotation page based on wall-clock time.
+      const tipKey = tip ? (tip.kind + ':' + tip.slotId) : null
+      if (tipKey && tipKey !== lastTipRef.current) {
+        tipStartRef.current = tNow
+      }
+      lastTipRef.current = tipKey
       // specific targets (icon rows, columns, cars, buttons, popup) own
       // their hover info — suppress the overall hint over them
       const cv = canvasRef.current
