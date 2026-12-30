@@ -1,7 +1,7 @@
 {
   "name": "agent-parking",
   "label": "Agent Parking",
-  "description": "Backend for the Agent Parking desktop pane: real served/parked state, gateway RSS, per-profile last activity, and native multiplex park/wake via the hermes CLI.",
+  "description": "Backend for the Agent Parking desktop pane: real served/parked state, gateway RSS, per-profile last activity, and a read-only audit view. Lifecycle control (park/wake) is handled by the Agent SDK RPC plugin (__init__.py), which calls the hermes CLI; this backend only serves metrics and audit.",
   "version": "0.2.2",
   "icon": "Car",
   "tab": { "hidden": true },

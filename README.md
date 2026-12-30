@@ -72,7 +72,7 @@ Only listed profiles may be read or controlled through the default controller. A
 - **Gateway adapter icons** — per-profile row of observed gateway
   adapters (telegram, discord, etc.) with states: up (connected),
   down (disconnected), retry (needs attention), silent (parked).
-  Maximum four icons per profile.
+  Up to 12 columns per row (more rows as needed).
 - **Cron count glyph** — appears when the profile has background cron
   jobs; hover shows job name, schedule, status, and last/next run.
 - **Toggle queue** — park/wake clicks are never dropped: they enqueue
@@ -82,11 +82,9 @@ Only listed profiles may be read or controlled through the default controller. A
   inverse. The 15 s status poll never flips a busy bay's state
   mid-animation.
 - **Car / empty-disc click** — pixel popup: profile name + memory/idle
-  line, buttons **Park/Unpark**, **New Chat** (`host.newChat(profile)`),
-  **Last Chat** (`session.list` -> `host.openSession`). The first
-  button reads **Park** when the bay is empty.
+  line, buttons **Park/Unpark** and **New Chat** (`host.newChat(profile)`).
+  The first button reads **Park** when the bay is empty.
 - **PARK IDLE >24H** — bulk-parks profiles idle over 24 h (staggered).
-- **+ CUR** — adds the current profile as a new bay.
 - **Wheel** — pans the lot horizontally when bays overflow.
 - **Health signs** — yellow warning triangle (degraded) / red octagon
   (backend down) at the disc rim. When down, all operations are
@@ -201,18 +199,10 @@ Real backend (`dashboard/plugin_api.py`, mounted at
   removes any `.hermes-package.json` marker on purpose — a plain
   standalone folder activates on every load/reload (the app hot-reloads
   it; fallback: ⌘K -> Reload desktop plugins).
-- `tools/build-harness.py` slices the real draw code into standalone
-  dark/light harness pages under `harness/` (gitignored) for
-  screenshot verification at the exact pane size (188px default).
-- **Agent-side loading is intentionally absent.** Agent Parking is a
-  Desktop pane plus a hosted dashboard backend
-  (`dashboard/plugin_api.py`, mounted at `/api/plugins/agent-parking/…`).
-  It registers no agent-side Python surface — no tools, hooks, or skills
-  (the catalogue entry's `caps` are empty) — so there is no `__init__.py`
-  and the agent loader correctly reports nothing to load. That is by
-  design, not a gap.
-- **`dashboard/` is the single canonical backend source.** `tools/deploy.sh`
-  copies `dashboard/plugin_api.py`, `dashboard/leveldb_reader.py` and
-  `dashboard/manifest.json` into the deployed plugin layout
-  (`~/.hermes/plugins/agent-parking/dashboard/` and per-profile copies).
-  There is no second hand-maintained copy of the dashboard source.
+- `tools/deploy.sh` also deploys the agent-side Python half (`__init__.py`,
+  which registers `lifecycle.status` and `lifecycle.submit` RPCs) and the
+  plugin manifest (`plugin.yaml`) into `~/.hermes/plugins/agent-parking/`,
+  plus the dashboard backend (`plugin_api.py`, `manifest.json`) into the
+  `dashboard/` subdirectory. `leveldb_reader.py` is not part of this tree.
+- The harness pages under `harness/` (gitignored) are used for screenshot
+  verification at the exact pane size (188 px default).

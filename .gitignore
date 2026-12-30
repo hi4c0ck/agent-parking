@@ -1,6 +1,11 @@
 harness/
 *.png
 *.mp4
+!docs/media/**/*.png
+!docs/media/**/*.mp4
+!docs/media/**/*.jpg
+!docs/media/**/*.jpeg
+!docs/media/**/*.gif
 node_modules/
 .DS_Store
 __pycache__/
