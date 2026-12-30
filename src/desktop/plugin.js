@@ -71,6 +71,7 @@ import {
 import { updateSuspension, createSuspensionState } from '../drive/suspension.js'
 import { computeRigidTransform, computeUprightSpritePose } from '../drive/car.js'
 import { getDriveSceneState } from '../drive/scene-cycle.js'
+import { aggregateCronStatus, cronStatusColor, getCronJobState, getCronTooltipPage } from '../shared/cron-status.js'
 
 const ID = 'agent-parking'
 const STORAGE_KEY = 'slots.v1'
@@ -915,30 +916,7 @@ function drawGateRow(ctx, cx, cy, gates, tNow, color) {
 // parked (parking silences its cron — the backend's blockedCron truth).
 const CRON_GLYPH = ['..###..', '#......#', '#..#..#', '#..####', '#......#', '#......#', '..###..']
 
-// Aggregate the owning profile's jobs into a marker status:
-// - 'silenced'   : the profile is parked — jobs are excluded from dispatch
-// - 'running'    : at least one job is transiently running now
-// - 'mixed'      : jobs are scheduled/due but not all active/inactive
-// - 'active'     : at least one job enabled+schedulable, none running
-// - 'idle'       : all jobs paused/disabled/completed
-function cronAggregateStatus(jobs, parked) {
-  if (parked) return 'silenced'
-  if (!jobs || !jobs.length) return 'idle'
-  let running = 0, enabled = 0, paused = 0, disabled = 0, done = 0
-  for (const j of jobs) {
-    if (j.st === 'running') running += 1
-    else if (j.st === 'paused') paused += 1
-    else if (j.st === 'completed') done += 1
-    else if (j.on === false) disabled += 1
-    else enabled += 1
-  }
-  if (running > 0) return 'running'
-  if (enabled > 0 && (paused > 0 || disabled > 0 || done > 0)) return 'mixed'
-  if (enabled > 0) return 'active'
-  return 'idle'
-}
-
-function drawCronMark(ctx, cx, cy, n, status, theme) {
+function drawCronMark(ctx, cx, cy, n, status, theme, tNow) {
   const gs = 12
   ctx.save()
   ctx.font = '700 11px ' + (theme && theme.mono)
@@ -946,16 +924,18 @@ function drawCronMark(ctx, cx, cy, n, status, theme) {
   const total = gs + 2 + tw
   const x0 = cx - total
   const silenced = status === 'silenced'
-  const glyphCol = silenced ? '#e5484d'
-    : status === 'running' || status === 'active' ? '#4bdd94'
-    : status === 'mixed' ? '#e8b93c'
-    : '#7c8698'
-  const digitCol = silenced ? '#e5484d' : ((theme && theme.quat) || '#7c8698')
+  const muted = (theme && theme.quat) || '#7c8698'
+  const glyphCol = cronStatusColor(status, muted)
+  const digitCol = status === 'idle' || status === 'unknown' ? muted : glyphCol
+  // Running is deliberately brighter/pulsing; scheduled is blue, mixed amber,
+  // inactive muted, and only a parked profile is red/struck through.
+  const pulse = status === 'running'
+    ? 0.65 + 0.35 * (0.5 + 0.5 * Math.sin((tNow || 0) / 180))
+    : 1
   ctx.globalAlpha = 0.55
   ctx.fillStyle = '#101318'
   ctx.fillRect(x0 - 2, cy - 8, total + 4, 16)
-  // glyph (clock) = aggregate cron state colour
-  ctx.globalAlpha = silenced ? 0.95 : 1
+  ctx.globalAlpha = (silenced ? 0.95 : 1) * pulse
   ctx.fillStyle = glyphCol
   const cell = gs / 7
   for (let r = 0; r < 7; r++) {
@@ -968,7 +948,7 @@ function drawCronMark(ctx, cx, cy, n, status, theme) {
     ctx.globalAlpha = 0.5
     ctx.fillRect(x0 - 1, cy - 0.5, gs + 2, 1)
   }
-  ctx.globalAlpha = silenced ? 0.95 : 1
+  ctx.globalAlpha = (silenced ? 0.95 : 1) * pulse
   ctx.fillStyle = digitCol
   ctx.textAlign = 'left'
   ctx.textBaseline = 'middle'
@@ -997,16 +977,42 @@ function drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow, tipStart) {
     const jobs = gp.cron || []
     if (jobs.length) {
       for (const j of jobs) {
-        let word, c
-        if (gp.parked) { word = 'SILENCED'; c = '#e5484d' }
-        else if (j.st === 'paused') { word = 'PAUSED'; c = '#e5484d' }
-        else if (j.on === false) { word = 'OFF'; c = theme.quat }
-        else if (j.last === 'ok' || j.last === 'delivery_queued') { word = 'OK'; c = '#4bdd94' }
-        else if (j.last) { word = 'FAIL' + (j.fs > 1 ? '\u00d7' + j.fs : ''); c = '#e5484d' }
-        else { word = 'NEW'; c = theme.quat }
+        const state = getCronJobState(j, gp.parked)
+        const stateMeta = {
+          silenced: { word: 'SILENCED', color: '#e5484d' },
+          running: { word: 'RUNNING', color: '#4bdd94' },
+          scheduled: { word: 'SCHEDULED', color: '#58a6ff' },
+          paused: { word: 'PAUSED', color: theme.quat },
+          disabled: { word: 'OFF', color: theme.quat },
+          completed: { word: 'DONE', color: theme.quat },
+          unknown: { word: 'UNKNOWN', color: theme.quat },
+        }[state]
+        const lastStatus = String(j.last || '').toLowerCase()
+        const lastLabels = {
+          ok: 'OK',
+          delivery_queued: 'QUEUED',
+          error: 'ERROR',
+          delivery_failed: 'DELIVERY FAILED',
+          blocked_config: 'BLOCKED',
+        }
+        const lastLabel = lastStatus ? (lastLabels[lastStatus] || lastStatus.toUpperCase()) : 'never'
+        const failed = ['error', 'delivery_failed', 'blocked_config'].includes(lastStatus)
         const desc = j.d ? String(j.d).replace(/\s+/g, ' ').slice(0, 26) : ''
-        const sub = [j.s ? 'Schedule: ' + j.s : '', j.lts ? 'Last: ' + j.lts : 'Last: never', j.nts ? 'Next: ' + j.nts : '', desc].filter(Boolean).join(' \u00b7 ')
-        rows.push({ main: j.n || '?', word, c, sub, sc: gp.parked ? '#e5484d' : theme.quat })
+        const sub = [
+          j.s ? 'Schedule: ' + j.s : '',
+          'Last: ' + lastLabel,
+          j.lts ? 'At: ' + j.lts : '',
+          j.nts ? 'Next: ' + j.nts : '',
+          Number(j.fs) > 0 ? 'Failures: ' + j.fs : '',
+          desc,
+        ].filter(Boolean).join(' \u00b7 ')
+        rows.push({
+          main: j.n || '?',
+          word: stateMeta.word,
+          c: stateMeta.color,
+          sub,
+          sc: failed || gp.parked ? '#e5484d' : theme.quat,
+        })
       }
     } else if (gp.cronJobs > 0) {
       // serving backend predates the cron-detail fields: honest count,
@@ -1017,11 +1023,9 @@ function drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow, tipStart) {
   if (!rows.length) return
   const pal = theme.wet ? { panel: '#1d2129', border: '#cfd6e4' } : { panel: '#f2f3f5', border: '#3a4048' }
   const lh = 11
-  // narrow list: two-line blocks per page = what the pane height can show
-  const per = clamp(Math.floor((H - 2 * PAD - 20) / (2 * lh)), 1, 10)
-  const pages = Math.max(1, Math.ceil(rows.length / per))
-  const start = tipStart && tipStart > 0 ? tipStart : 0
-  const page = pages > 1 ? Math.floor(((tNow || 0) - start) / 7000) % pages : 0
+  // The pane-owned hover timer is passed into this module-level renderer.
+  const paging = getCronTooltipPage(rows.length, H, tNow, tipStart)
+  const { perPage: per, pages, page } = paging
   const shown = rows.slice(page * per, page * per + per)
   ctx.save()
   try {
@@ -1867,7 +1871,7 @@ function drawCritter(ctx, c, tNow) {
 }
 
 
-function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, creatures, fades, popup, hoverBtn, backendDown, plateFalls, driveUi, gwInfo, zoo, tip, effectsOn, compactOn = false) {
+function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, creatures, fades, popup, hoverBtn, backendDown, plateFalls, driveUi, gwInfo, zoo, tip, tipStart, effectsOn, compactOn = false) {
   const mono = theme.mono
   const activeSlots = slots.filter((s) => s.state === 'active')
   if (hitOut) {
@@ -2316,7 +2320,7 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
           cronX = x + BAY_W - 8
           cronY = topRow ? y + 9 : y + rowH - 9
         }
-        const crect = drawCronMark(ctx, cronX, cronY, cj, cronAggregateStatus(gp && gp.cron, gp && gp.parked), theme)
+        const crect = drawCronMark(ctx, cronX, cronY, cj, aggregateCronStatus(gp && gp.cron, gp && gp.parked), theme, tNow)
         if (crect && hitOut) hitOut.crons.set(slot.id, crect)
       }
 
@@ -2368,7 +2372,7 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
     if (pSlot) drawPopup(ctx, pSlot, popup.x, popup.y, theme, W, H, hoverBtn, hitOut, backendDown)
   }
   // hover tooltip on top of everything (gate row / cron mark details)
-  if (tip) drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow, tipStartRef.current)
+  if (tip) drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow, tipStart)
   return maxScroll
 
 }
@@ -4897,7 +4901,7 @@ function ParkingPane() {
         if (!over) for (const b of hits.buttons) if (b && inR(b.rect)) { over = true; btnLabel = b.label || ''; break }
         cv.title = over ? btnLabel : LOT_TITLE
       }
-      maxScrollRef.current = drawParking(ctx, W, H, slotsRef.current, scrollRef.current, theme, tNow, animsRef.current, hits, creatures, fadesRef.current, popupRef.current, hoverRef.current, gwDown, fallsRef.current, { palette: driveRef.current.palette, profileId: currentProfileRef.current }, gwRef.current ? { ...gwRef.current, pendingIds: pendingRef.current } : null, zoo, tip, effectsRef.current.on, compactRef.current.on)
+      maxScrollRef.current = drawParking(ctx, W, H, slotsRef.current, scrollRef.current, theme, tNow, animsRef.current, hits, creatures, fadesRef.current, popupRef.current, hoverRef.current, gwDown, fallsRef.current, { palette: driveRef.current.palette, profileId: currentProfileRef.current }, gwRef.current ? { ...gwRef.current, pendingIds: pendingRef.current } : null, zoo, tip, tipStartRef.current, effectsRef.current.on, compactRef.current.on)
       // pointer cursor over clickable toolbar buttons (and popup buttons)
       if (cv && !driveRef.current.active && m2) {
         let cur = 'default'

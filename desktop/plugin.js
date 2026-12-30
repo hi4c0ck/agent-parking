@@ -1141,6 +1141,54 @@ function getDriveSceneState(worldZ) {
   };
 }
 
+// src/shared/cron-status.js
+var STATUS_COLORS = Object.freeze({
+  silenced: "#e5484d",
+  running: "#4bdd94",
+  scheduled: "#58a6ff",
+  mixed: "#e8b93c"
+});
+function getCronJobState(job, parked = false) {
+  if (parked) return "silenced";
+  if (!job || typeof job !== "object") return "unknown";
+  const state = String(job.st || "").toLowerCase();
+  if (state === "running") return "running";
+  if (state === "scheduled" && job.on !== false) return "scheduled";
+  if (state === "paused") return "paused";
+  if (state === "completed") return "completed";
+  if (job.on === false) return "disabled";
+  return "unknown";
+}
+function aggregateCronStatus(jobs, parked = false) {
+  if (parked) return "silenced";
+  if (!Array.isArray(jobs) || jobs.length === 0) return "idle";
+  const states = jobs.map((job) => getCronJobState(job, false));
+  if (states.includes("running")) return "running";
+  const scheduled = states.filter((state) => state === "scheduled").length;
+  const inactive = states.some(
+    (state) => state === "paused" || state === "disabled" || state === "completed"
+  );
+  const unknown = states.includes("unknown");
+  if (scheduled > 0) return inactive || unknown ? "mixed" : "scheduled";
+  if (unknown) return "unknown";
+  return "idle";
+}
+function cronStatusColor(status, muted = "#7c8698") {
+  return STATUS_COLORS[status] || muted;
+}
+function getCronTooltipPage(rowCount, paneHeight, now, startedAt, pageDurationMs = 7e3) {
+  const count = Number.isFinite(rowCount) ? Math.max(0, Math.floor(rowCount)) : 0;
+  const height = Number.isFinite(paneHeight) ? paneHeight : 0;
+  const perPage = Math.max(1, Math.min(10, Math.floor((height - 2 * 8 - 20) / (2 * 11))));
+  const pages = Math.max(1, Math.ceil(count / perPage));
+  const currentTime = Number.isFinite(now) ? now : 0;
+  const startTime = Number.isFinite(startedAt) ? startedAt : currentTime;
+  const duration = Number.isFinite(pageDurationMs) && pageDurationMs > 0 ? pageDurationMs : 7e3;
+  const elapsed = Math.max(0, currentTime - startTime);
+  const page = pages > 1 ? Math.floor(elapsed / duration) % pages : 0;
+  return { perPage, pages, page };
+}
+
 // src/desktop/plugin.js
 function parkErr(...args) {
   if (typeof console !== "undefined") console.error("[agent-parking]", ...args);
@@ -1858,23 +1906,7 @@ function drawGateRow(ctx, cx, cy, gates, tNow, color) {
   return { x: startX - 2, y: startY - 6, w: contentW + 4, h: rowH + 12 };
 }
 var CRON_GLYPH = ["..###..", "#......#", "#..#..#", "#..####", "#......#", "#......#", "..###.."];
-function cronAggregateStatus(jobs, parked) {
-  if (parked) return "silenced";
-  if (!jobs || !jobs.length) return "idle";
-  let running = 0, enabled = 0, paused = 0, disabled = 0, done = 0;
-  for (const j of jobs) {
-    if (j.st === "running") running += 1;
-    else if (j.st === "paused") paused += 1;
-    else if (j.st === "completed") done += 1;
-    else if (j.on === false) disabled += 1;
-    else enabled += 1;
-  }
-  if (running > 0) return "running";
-  if (enabled > 0 && (paused > 0 || disabled > 0 || done > 0)) return "mixed";
-  if (enabled > 0) return "active";
-  return "idle";
-}
-function drawCronMark(ctx, cx, cy, n, status, theme) {
+function drawCronMark(ctx, cx, cy, n, status, theme, tNow) {
   const gs = 12;
   ctx.save();
   ctx.font = "700 11px " + (theme && theme.mono);
@@ -1882,12 +1914,14 @@ function drawCronMark(ctx, cx, cy, n, status, theme) {
   const total = gs + 2 + tw;
   const x0 = cx - total;
   const silenced = status === "silenced";
-  const glyphCol = silenced ? "#e5484d" : status === "running" || status === "active" ? "#4bdd94" : status === "mixed" ? "#e8b93c" : "#7c8698";
-  const digitCol = silenced ? "#e5484d" : theme && theme.quat || "#7c8698";
+  const muted = theme && theme.quat || "#7c8698";
+  const glyphCol = cronStatusColor(status, muted);
+  const digitCol = status === "idle" || status === "unknown" ? muted : glyphCol;
+  const pulse = status === "running" ? 0.65 + 0.35 * (0.5 + 0.5 * Math.sin((tNow || 0) / 180)) : 1;
   ctx.globalAlpha = 0.55;
   ctx.fillStyle = "#101318";
   ctx.fillRect(x0 - 2, cy - 8, total + 4, 16);
-  ctx.globalAlpha = silenced ? 0.95 : 1;
+  ctx.globalAlpha = (silenced ? 0.95 : 1) * pulse;
   ctx.fillStyle = glyphCol;
   const cell = gs / 7;
   for (let r = 0; r < 7; r++) {
@@ -1900,7 +1934,7 @@ function drawCronMark(ctx, cx, cy, n, status, theme) {
     ctx.globalAlpha = 0.5;
     ctx.fillRect(x0 - 1, cy - 0.5, gs + 2, 1);
   }
-  ctx.globalAlpha = silenced ? 0.95 : 1;
+  ctx.globalAlpha = (silenced ? 0.95 : 1) * pulse;
   ctx.fillStyle = digitCol;
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
@@ -1922,29 +1956,42 @@ function drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow, tipStart) {
     const jobs = gp.cron || [];
     if (jobs.length) {
       for (const j of jobs) {
-        let word, c;
-        if (gp.parked) {
-          word = "SILENCED";
-          c = "#e5484d";
-        } else if (j.st === "paused") {
-          word = "PAUSED";
-          c = "#e5484d";
-        } else if (j.on === false) {
-          word = "OFF";
-          c = theme.quat;
-        } else if (j.last === "ok" || j.last === "delivery_queued") {
-          word = "OK";
-          c = "#4bdd94";
-        } else if (j.last) {
-          word = "FAIL" + (j.fs > 1 ? "\xD7" + j.fs : "");
-          c = "#e5484d";
-        } else {
-          word = "NEW";
-          c = theme.quat;
-        }
+        const state = getCronJobState(j, gp.parked);
+        const stateMeta = {
+          silenced: { word: "SILENCED", color: "#e5484d" },
+          running: { word: "RUNNING", color: "#4bdd94" },
+          scheduled: { word: "SCHEDULED", color: "#58a6ff" },
+          paused: { word: "PAUSED", color: theme.quat },
+          disabled: { word: "OFF", color: theme.quat },
+          completed: { word: "DONE", color: theme.quat },
+          unknown: { word: "UNKNOWN", color: theme.quat }
+        }[state];
+        const lastStatus = String(j.last || "").toLowerCase();
+        const lastLabels = {
+          ok: "OK",
+          delivery_queued: "QUEUED",
+          error: "ERROR",
+          delivery_failed: "DELIVERY FAILED",
+          blocked_config: "BLOCKED"
+        };
+        const lastLabel = lastStatus ? lastLabels[lastStatus] || lastStatus.toUpperCase() : "never";
+        const failed = ["error", "delivery_failed", "blocked_config"].includes(lastStatus);
         const desc = j.d ? String(j.d).replace(/\s+/g, " ").slice(0, 26) : "";
-        const sub = [j.s ? "Schedule: " + j.s : "", j.lts ? "Last: " + j.lts : "Last: never", j.nts ? "Next: " + j.nts : "", desc].filter(Boolean).join(" \xB7 ");
-        rows.push({ main: j.n || "?", word, c, sub, sc: gp.parked ? "#e5484d" : theme.quat });
+        const sub = [
+          j.s ? "Schedule: " + j.s : "",
+          "Last: " + lastLabel,
+          j.lts ? "At: " + j.lts : "",
+          j.nts ? "Next: " + j.nts : "",
+          Number(j.fs) > 0 ? "Failures: " + j.fs : "",
+          desc
+        ].filter(Boolean).join(" \xB7 ");
+        rows.push({
+          main: j.n || "?",
+          word: stateMeta.word,
+          c: stateMeta.color,
+          sub,
+          sc: failed || gp.parked ? "#e5484d" : theme.quat
+        });
       }
     } else if (gp.cronJobs > 0) {
       rows.push({ main: gp.cronJobs + " jobs", word: "", c: theme.quat, sub: (gp.parked ? "SILENCED \xB7 " : "") + "details offline (backend pending)", sc: gp.parked ? "#e5484d" : theme.quat });
@@ -1953,10 +2000,8 @@ function drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow, tipStart) {
   if (!rows.length) return;
   const pal = theme.wet ? { panel: "#1d2129", border: "#cfd6e4" } : { panel: "#f2f3f5", border: "#3a4048" };
   const lh = 11;
-  const per = clamp2(Math.floor((H - 2 * PAD - 20) / (2 * lh)), 1, 10);
-  const pages = Math.max(1, Math.ceil(rows.length / per));
-  const start = tipStart && tipStart > 0 ? tipStart : 0;
-  const page = pages > 1 ? Math.floor(((tNow || 0) - start) / 7e3) % pages : 0;
+  const paging = getCronTooltipPage(rows.length, H, tNow, tipStart);
+  const { perPage: per, pages, page } = paging;
   const shown = rows.slice(page * per, page * per + per);
   ctx.save();
   try {
@@ -2781,7 +2826,7 @@ function drawCritter(ctx, c, tNow) {
   ctx.restore();
   ctx.restore();
 }
-function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, creatures, fades, popup, hoverBtn, backendDown, plateFalls, driveUi, gwInfo, zoo, tip, effectsOn, compactOn = false) {
+function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, creatures, fades, popup, hoverBtn, backendDown, plateFalls, driveUi, gwInfo, zoo, tip, tipStart, effectsOn, compactOn = false) {
   const mono = theme.mono;
   const activeSlots = slots.filter((s) => s.state === "active");
   if (hitOut) {
@@ -3137,7 +3182,7 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
           cronX = x + BAY_W - 8;
           cronY = topRow ? y + 9 : y + rowH - 9;
         }
-        const crect = drawCronMark(ctx, cronX, cronY, cj, cronAggregateStatus(gp && gp.cron, gp && gp.parked), theme);
+        const crect = drawCronMark(ctx, cronX, cronY, cj, aggregateCronStatus(gp && gp.cron, gp && gp.parked), theme, tNow);
         if (crect && hitOut) hitOut.crons.set(slot.id, crect);
       }
     }
@@ -3176,7 +3221,7 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
     const pSlot = popup.slot || slots.find((s) => s.id === popup.id);
     if (pSlot) drawPopup(ctx, pSlot, popup.x, popup.y, theme, W, H, hoverBtn, hitOut, backendDown);
   }
-  if (tip) drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow, tipStartRef.current);
+  if (tip) drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow, tipStart);
   return maxScroll;
 }
 var DRIVE_STORAGE_KEY = "drive.v1";
@@ -4654,7 +4699,7 @@ function ParkingPane() {
   const animsRef = useRef(/* @__PURE__ */ new Map());
   const fadesRef = useRef(/* @__PURE__ */ new Map());
   const popupRef = useRef(null);
-  const tipStartRef2 = useRef(0);
+  const tipStartRef = useRef(0);
   const lastTipRef = useRef(null);
   const fallsRef = useRef(/* @__PURE__ */ new Map());
   const mouseRef = useRef(null);
@@ -5141,7 +5186,7 @@ function ParkingPane() {
           haptic("tap");
           const displayed = slotsRef.current.find((slot) => slot.id === id);
           popupRef.current = displayed ? { id, slot: { ...displayed }, x, y } : { id, x, y };
-          tipStartRef2.current = performance.now();
+          tipStartRef.current = performance.now();
           return;
         }
       }
@@ -5332,7 +5377,7 @@ function ParkingPane() {
       }
       const tipKey = tip ? tip.kind + ":" + tip.slotId : null;
       if (tipKey && tipKey !== lastTipRef.current) {
-        tipStartRef2.current = tNow;
+        tipStartRef.current = tNow;
       }
       lastTipRef.current = tipKey;
       const cv2 = canvasRef.current;
@@ -5360,7 +5405,7 @@ function ParkingPane() {
         }
         cv2.title = over ? btnLabel : LOT_TITLE;
       }
-      maxScrollRef.current = drawParking(ctx, W, H, slotsRef.current, scrollRef.current, theme, tNow, animsRef.current, hits, creatures, fadesRef.current, popupRef.current, hoverRef.current, gwDown, fallsRef.current, { palette: driveRef.current.palette, profileId: currentProfileRef.current }, gwRef.current ? { ...gwRef.current, pendingIds: pendingRef.current } : null, zoo, tip, effectsRef.current.on, compactRef.current.on);
+      maxScrollRef.current = drawParking(ctx, W, H, slotsRef.current, scrollRef.current, theme, tNow, animsRef.current, hits, creatures, fadesRef.current, popupRef.current, hoverRef.current, gwDown, fallsRef.current, { palette: driveRef.current.palette, profileId: currentProfileRef.current }, gwRef.current ? { ...gwRef.current, pendingIds: pendingRef.current } : null, zoo, tip, tipStartRef.current, effectsRef.current.on, compactRef.current.on);
       if (cv2 && !driveRef.current.active && m2) {
         let cur = "default";
         for (const b of hits.buttons) {
