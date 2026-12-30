@@ -955,7 +955,7 @@ function drawCronMark(ctx, cx, cy, n, blocked, theme, currentProfileId) {
 // pages by the pane's usable height, auto-rotating while the pointer
 // rests. Content comes from gwInfo (backend-observed truth); drawn after
 // the popup so it is always on top.
-function drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow) {
+function drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow, tipStart) {
   const gp = gwInfo && gwInfo.profiles ? gwInfo.profiles[tip.slotId] : null
   if (!gp) return
   const mono = theme.mono
@@ -988,13 +988,15 @@ function drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow) {
   }
   if (!rows.length) return
   const pal = theme.wet ? { panel: '#1d2129', border: '#cfd6e4' } : { panel: '#f2f3f5', border: '#3a4048' }
-  ctx.save()
   const lh = 11
   // narrow list: two-line blocks per page = what the pane height can show
   const per = clamp(Math.floor((H - 2 * PAD - 20) / (2 * lh)), 1, 10)
   const pages = Math.max(1, Math.ceil(rows.length / per))
-  const page = pages > 1 ? Math.floor(((tNow || 0) - tipStartRef.current) / 7000) % pages : 0
+  const start = tipStart && tipStart > 0 ? tipStart : 0
+  const page = pages > 1 ? Math.floor(((tNow || 0) - start) / 7000) % pages : 0
   const shown = rows.slice(page * per, page * per + per)
+  ctx.save()
+  try {
   ctx.font = '8px ' + mono
   let maxW = 0
   for (const r of shown) maxW = Math.max(maxW, ctx.measureText(r.main).width + 8 + ctx.measureText(r.word).width, ctx.measureText(r.sub).width + 8)
@@ -1045,7 +1047,9 @@ function drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow) {
     ctx.fillText('p' + (page + 1) + '/' + pages + ' \u00b7 auto', x + pw - 8, ly + 5)
     ctx.textAlign = 'left'
   }
-  ctx.restore()
+  } finally {
+    ctx.restore()
+  }
 }
 
 
@@ -2339,7 +2343,7 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
     if (pSlot) drawPopup(ctx, pSlot, popup.x, popup.y, theme, W, H, hoverBtn, hitOut, backendDown)
   }
   // hover tooltip on top of everything (gate row / cron mark details)
-  if (tip) drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow)
+  if (tip) drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow, tipStartRef.current)
   return maxScroll
 
 }

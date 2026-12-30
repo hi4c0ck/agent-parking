@@ -1891,7 +1891,7 @@ function drawCronMark(ctx, cx, cy, n, blocked, theme, currentProfileId) {
   ctx.restore();
   return { x: x0 - 2, y: cy - 8, w: total + 4, h: 16 };
 }
-function drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow) {
+function drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow, tipStart) {
   const gp = gwInfo && gwInfo.profiles ? gwInfo.profiles[tip.slotId] : null;
   if (!gp) return;
   const mono = theme.mono;
@@ -1935,63 +1935,67 @@ function drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow) {
   }
   if (!rows.length) return;
   const pal = theme.wet ? { panel: "#1d2129", border: "#cfd6e4" } : { panel: "#f2f3f5", border: "#3a4048" };
-  ctx.save();
   const lh = 11;
   const per = clamp2(Math.floor((H - 2 * PAD - 20) / (2 * lh)), 1, 10);
   const pages = Math.max(1, Math.ceil(rows.length / per));
-  const page = pages > 1 ? Math.floor(((tNow || 0) - tipStartRef.current) / 7e3) % pages : 0;
+  const start = tipStart && tipStart > 0 ? tipStart : 0;
+  const page = pages > 1 ? Math.floor(((tNow || 0) - start) / 7e3) % pages : 0;
   const shown = rows.slice(page * per, page * per + per);
-  ctx.font = "8px " + mono;
-  let maxW = 0;
-  for (const r of shown) maxW = Math.max(maxW, ctx.measureText(r.main).width + 8 + ctx.measureText(r.word).width, ctx.measureText(r.sub).width + 8);
-  ctx.font = "700 9px " + mono;
-  maxW = Math.max(maxW, ctx.measureText(tip.slotId.toUpperCase()).width + 8);
-  const pw = maxW + 16;
-  const ph = 20 + shown.length * 2 * lh + (pages > 1 ? lh : 0);
-  const x = clamp2(tip.x, PAD, Math.max(PAD, W - pw - PAD));
-  let y = tip.y + tip.h + 4;
-  if (y + ph > H - PAD) y = Math.max(PAD, tip.y - ph - 4);
-  ctx.fillStyle = "rgba(0,0,0,0.4)";
-  ctx.fillRect(x + 3, y + 4, pw, ph);
-  ctx.fillStyle = pal.panel;
-  ctx.fillRect(x, y, pw, ph);
-  ctx.strokeStyle = pal.border;
-  ctx.lineWidth = 2;
-  ctx.strokeRect(x + 1, y + 1, pw - 2, ph - 2);
-  ctx.textAlign = "left";
-  ctx.textBaseline = "middle";
-  ctx.font = "700 9px " + mono;
-  ctx.fillStyle = theme.sec;
-  ctx.fillText(tip.slotId.toUpperCase(), x + 8, y + 10);
-  let ly = y + 20;
-  for (const r of shown) {
+  ctx.save();
+  try {
     ctx.font = "8px " + mono;
-    const nw = ctx.measureText(r.main).width;
-    ctx.fillStyle = theme.sec;
-    ctx.fillText(r.main, x + 8, ly + 5);
-    if (r.word) {
-      ctx.font = "700 8px " + mono;
-      ctx.fillStyle = r.c;
-      ctx.fillText(r.word, x + 8 + nw + 8, ly + 5);
-    }
-    if (r.sub) {
-      let s = r.sub;
-      const avail = pw - 16;
-      while (s.length > 6 && ctx.measureText(s + "\u2026").width > avail) s = s.slice(0, -1);
-      ctx.font = "8px " + mono;
-      ctx.fillStyle = r.sc;
-      ctx.fillText(s + (s.length < r.sub.length ? "\u2026" : ""), x + 8, ly + 5 + lh);
-    }
-    ly += 2 * lh;
-  }
-  if (pages > 1) {
-    ctx.font = "8px " + mono;
-    ctx.fillStyle = theme.quat;
-    ctx.textAlign = "right";
-    ctx.fillText("p" + (page + 1) + "/" + pages + " \xB7 auto", x + pw - 8, ly + 5);
+    let maxW = 0;
+    for (const r of shown) maxW = Math.max(maxW, ctx.measureText(r.main).width + 8 + ctx.measureText(r.word).width, ctx.measureText(r.sub).width + 8);
+    ctx.font = "700 9px " + mono;
+    maxW = Math.max(maxW, ctx.measureText(tip.slotId.toUpperCase()).width + 8);
+    const pw = maxW + 16;
+    const ph = 20 + shown.length * 2 * lh + (pages > 1 ? lh : 0);
+    const x = clamp2(tip.x, PAD, Math.max(PAD, W - pw - PAD));
+    let y = tip.y + tip.h + 4;
+    if (y + ph > H - PAD) y = Math.max(PAD, tip.y - ph - 4);
+    ctx.fillStyle = "rgba(0,0,0,0.4)";
+    ctx.fillRect(x + 3, y + 4, pw, ph);
+    ctx.fillStyle = pal.panel;
+    ctx.fillRect(x, y, pw, ph);
+    ctx.strokeStyle = pal.border;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x + 1, y + 1, pw - 2, ph - 2);
     ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.font = "700 9px " + mono;
+    ctx.fillStyle = theme.sec;
+    ctx.fillText(tip.slotId.toUpperCase(), x + 8, y + 10);
+    let ly = y + 20;
+    for (const r of shown) {
+      ctx.font = "8px " + mono;
+      const nw = ctx.measureText(r.main).width;
+      ctx.fillStyle = theme.sec;
+      ctx.fillText(r.main, x + 8, ly + 5);
+      if (r.word) {
+        ctx.font = "700 8px " + mono;
+        ctx.fillStyle = r.c;
+        ctx.fillText(r.word, x + 8 + nw + 8, ly + 5);
+      }
+      if (r.sub) {
+        let s = r.sub;
+        const avail = pw - 16;
+        while (s.length > 6 && ctx.measureText(s + "\u2026").width > avail) s = s.slice(0, -1);
+        ctx.font = "8px " + mono;
+        ctx.fillStyle = r.sc;
+        ctx.fillText(s + (s.length < r.sub.length ? "\u2026" : ""), x + 8, ly + 5 + lh);
+      }
+      ly += 2 * lh;
+    }
+    if (pages > 1) {
+      ctx.font = "8px " + mono;
+      ctx.fillStyle = theme.quat;
+      ctx.textAlign = "right";
+      ctx.fillText("p" + (page + 1) + "/" + pages + " \xB7 auto", x + pw - 8, ly + 5);
+      ctx.textAlign = "left";
+    }
+  } finally {
+    ctx.restore();
   }
-  ctx.restore();
 }
 function drawPopup(ctx, slot, px, py, theme, W, H, hoverBtn, hitOut, backendDown) {
   const pal = theme && theme.wet ? { panel: "#1d2129", border: "#cfd6e4", btn: "#262c36", btnHov: "#3a4656", btnBord: "rgba(207,214,228,0.55)", btnBordHov: "#ffffff", btnText: "#cfd6e4", btnTextHov: "#ffffff" } : { panel: "#f2f3f5", border: "#3a4048", btn: "#ffffff", btnHov: "#d7dce3", btnBord: "rgba(38,43,51,0.4)", btnBordHov: "#15181d", btnText: "#262b33", btnTextHov: "#15181d" };
@@ -3159,7 +3163,7 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
     const pSlot = popup.slot || slots.find((s) => s.id === popup.id);
     if (pSlot) drawPopup(ctx, pSlot, popup.x, popup.y, theme, W, H, hoverBtn, hitOut, backendDown);
   }
-  if (tip) drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow);
+  if (tip) drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow, tipStartRef.current);
   return maxScroll;
 }
 var DRIVE_STORAGE_KEY = "drive.v1";
