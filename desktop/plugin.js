@@ -1858,19 +1858,36 @@ function drawGateRow(ctx, cx, cy, gates, tNow, color) {
   return { x: startX - 2, y: startY - 6, w: contentW + 4, h: rowH + 12 };
 }
 var CRON_GLYPH = ["..###..", "#......#", "#..#..#", "#..####", "#......#", "#......#", "..###.."];
-function drawCronMark(ctx, cx, cy, n, blocked, theme, currentProfileId) {
+function cronAggregateStatus(jobs, parked) {
+  if (parked) return "silenced";
+  if (!jobs || !jobs.length) return "idle";
+  let running = 0, enabled = 0, paused = 0, disabled = 0, done = 0;
+  for (const j of jobs) {
+    if (j.st === "running") running += 1;
+    else if (j.st === "paused") paused += 1;
+    else if (j.st === "completed") done += 1;
+    else if (j.on === false) disabled += 1;
+    else enabled += 1;
+  }
+  if (running > 0) return "running";
+  if (enabled > 0 && (paused > 0 || disabled > 0 || done > 0)) return "mixed";
+  if (enabled > 0) return "active";
+  return "idle";
+}
+function drawCronMark(ctx, cx, cy, n, status, theme) {
   const gs = 12;
   ctx.save();
   ctx.font = "700 11px " + (theme && theme.mono);
   const tw = ctx.measureText(String(n)).width;
   const total = gs + 2 + tw;
   const x0 = cx - total;
+  const silenced = status === "silenced";
+  const glyphCol = silenced ? "#e5484d" : status === "running" || status === "active" ? "#4bdd94" : status === "mixed" ? "#e8b93c" : "#7c8698";
+  const digitCol = silenced ? "#e5484d" : theme && theme.quat || "#7c8698";
   ctx.globalAlpha = 0.55;
   ctx.fillStyle = "#101318";
   ctx.fillRect(x0 - 2, cy - 8, total + 4, 16);
-  const glyphCol = blocked ? "#e5484d" : paintFor(currentProfileId || "default");
-  const digitCol = blocked ? "#e5484d" : theme && theme.quat || "#7c8698";
-  ctx.globalAlpha = blocked ? 0.95 : 1;
+  ctx.globalAlpha = silenced ? 0.95 : 1;
   ctx.fillStyle = glyphCol;
   const cell = gs / 7;
   for (let r = 0; r < 7; r++) {
@@ -1879,11 +1896,11 @@ function drawCronMark(ctx, cx, cy, n, blocked, theme, currentProfileId) {
       if (row[c2] === "#") ctx.fillRect(x0 + c2 * cell, cy - gs / 2 + r * cell, Math.ceil(cell), Math.ceil(cell));
     }
   }
-  if (blocked) {
+  if (silenced) {
     ctx.globalAlpha = 0.5;
     ctx.fillRect(x0 - 1, cy - 0.5, gs + 2, 1);
   }
-  ctx.globalAlpha = blocked ? 0.95 : 1;
+  ctx.globalAlpha = silenced ? 0.95 : 1;
   ctx.fillStyle = digitCol;
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
@@ -3124,7 +3141,7 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
           cronX = x + BAY_W - 8;
           cronY = topRow ? y + 9 : y + rowH - 9;
         }
-        const crect = drawCronMark(ctx, cronX, cronY, cj, !!(gp && gp.parked), theme, driveUiX.profileId);
+        const crect = drawCronMark(ctx, cronX, cronY, cj, cronAggregateStatus(gp && gp.cron, gp && gp.parked), theme);
         if (crect && hitOut) hitOut.crons.set(slot.id, crect);
       }
     }
