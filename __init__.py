@@ -54,21 +54,27 @@ def _fleet_access_path(services: Any) -> Path:
 
 
 def _load_fleet_access(services: Any) -> dict[str, Any]:
-    """Load and migrate fleet access config to version 2."""
+    """Load and migrate fleet access config to version 2.
+
+    Fail-closed by default: when no explicit config exists, no profile has
+    View or Control access, and future access is disabled. Access must be
+    explicitly granted.
+    """
     path = _fleet_access_path(services)
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):
-        all_profiles = sorted(_names(services) - {"default"})
+        # Missing or unreadable config: fail-closed.
         return {
             "version": FLEET_ACCESS_VERSION,
             "enabled": True,
-            "view_profiles": all_profiles,
-            "control_profiles": all_profiles,
-            "include_future_view": True,
-            "include_future_control": True,
+            "view_profiles": [],
+            "control_profiles": [],
+            "include_future_view": False,
+            "include_future_control": False,
         }
     if not isinstance(raw, dict):
+        # Malformed config: fail-closed.
         return {
             "version": FLEET_ACCESS_VERSION,
             "enabled": False,
@@ -83,14 +89,14 @@ def _load_fleet_access(services: Any) -> dict[str, Any]:
         legacy_names = raw.get("allowed_profiles", [])
         legacy_enabled = raw.get("enabled", False)
         if isinstance(legacy_names, list) and "*" in legacy_names:
-            all_profiles = sorted(_names(services) - {"default"})
+            # Wildcard previously granted all profiles; fail-closed now.
             migrated = {
                 "version": FLEET_ACCESS_VERSION,
-                "enabled": bool(legacy_enabled),
-                "view_profiles": all_profiles,
-                "control_profiles": all_profiles,
-                "include_future_view": True,
-                "include_future_control": True,
+                "enabled": False,
+                "view_profiles": [],
+                "control_profiles": [],
+                "include_future_view": False,
+                "include_future_control": False,
             }
         elif isinstance(legacy_names, list):
             migrated_names = [n for n in legacy_names
