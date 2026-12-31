@@ -2924,11 +2924,11 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
   const btnFleetX = compactOn ? W - PAD - 4 * S - 18 : btnCompactX - 6 - btnFleetW;
   const btnFleet = drawButton(ctx, btnFleetX, 4, btnFleetW, "FLEET", theme, false, hoverBtn === "fleet", ICON_FLEET);
   const btnDrive = compactOn ? null : drawButton(ctx, driveBtnX, 4, driveBtnW, "", theme, false, hoverBtn === "drive");
+  const radioRect = { x: driveBtnX + 2, y: 4.5, w: 16, h: 17 };
+  const radioCx = driveBtnX + 10;
+  const radioCy = 13;
+  const radioCol = driveUiX.palette === "gold" ? "#D4AF37" : paintFor(driveUiX.profileId || "default");
   if (!compactOn) {
-    const radioRect2 = { x: driveBtnX + 2, y: 4.5, w: 16, h: 17 };
-    const radioCx = driveBtnX + 10;
-    const radioCy = 13;
-    const radioCol = driveUiX.palette === "gold" ? "#D4AF37" : paintFor(driveUiX.profileId || "default");
     ctx.save();
     ctx.strokeStyle = radioCol;
     ctx.lineWidth = 1.4;
