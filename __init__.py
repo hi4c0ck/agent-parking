@@ -129,8 +129,8 @@ def _load_fleet_access(services: Any) -> dict[str, Any]:
     include_future_control = raw.get("include_future_control") is True
     # Prune grants for profiles no longer in roster.
     roster = _names(services)
-    view_profiles = [n for n in view_profiles if n in roster]
-    control_profiles = [n for n in control_profiles if n in roster]
+    view_profiles = [n for n in view_profiles if n in roster and n != "default"]
+    control_profiles = [n for n in control_profiles if n in roster and n != "default"]
     return {
         "version": FLEET_ACCESS_VERSION,
         "enabled": enabled,
@@ -694,21 +694,19 @@ def fleet_access_set(ctx: Any, params: dict[str, Any] | None = None) -> dict[str
         for name in list(raw_view) + list(raw_control):
             if not isinstance(name, str) or not PROFILE_RE.fullmatch(name):
                 return _err("invalid_profile_name", f"Invalid profile name: {name!r}")
+            if name == "default":
+                # Default is always grantable implicitly; skip validation.
+                continue
             if name not in roster:
                 return _err("unknown_profile", f"Profile {name!r} is not in the Hermes SDK roster")
-            if name == "default":
-                return _err("default_not_grantable", "The default profile cannot be granted fleet permissions")
 
-        # Normalize: Control implies View.
-        view_set = {n for n in raw_view if PROFILE_RE.fullmatch(str(n)) and str(n) in roster}
-        control_set = {n for n in raw_control if PROFILE_RE.fullmatch(str(n)) and str(n) in roster}
+        # Normalize: Control implies View. Filter out 'default' — it always has access implicitly.
+        view_set = {n for n in raw_view if isinstance(n, str) and PROFILE_RE.fullmatch(n) and n != "default" and n in roster}
+        control_set = {n for n in raw_control if isinstance(n, str) and PROFILE_RE.fullmatch(n) and n != "default" and n in roster}
         for cp in control_set:
             view_set.add(cp)
         new_config["view_profiles"] = sorted(view_set)
         new_config["control_profiles"] = sorted(control_set)
-
-        # Ensure at least the default profile always has access (for the controller itself).
-        new_config["view_profiles"] = sorted(set(new_config["view_profiles"]) | {"default"})
         # Persist atomically.
         _save_fleet_access(services, new_config)
 
