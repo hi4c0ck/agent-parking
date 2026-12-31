@@ -2878,11 +2878,29 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
     ctx.fillText(value, hx + 10 + lw, 13.5);
     hx += w + 6;
   };
-  const gwVal = gwInfo && (gwInfo.privateMB || gwInfo.rssMB) ? (gwInfo.staleAt ? "\u2248" : "") + fmtMem(gwInfo.privateMB || gwInfo.rssMB) : "\u2014";
-  if (!compactOn) {
+  const globalMetrics = gwInfo && gwInfo.globalMetrics ? gwInfo.globalMetrics : gwInfo;
+  const memoryMB = globalMetrics && Number.isFinite(globalMetrics.privateMB) && globalMetrics.privateMB > 0 ? globalMetrics.privateMB : globalMetrics && Number.isFinite(globalMetrics.rssMB) && globalMetrics.rssMB > 0 ? globalMetrics.rssMB : null;
+  const gwVal = memoryMB !== null ? (globalMetrics.staleAt ? "\u2248" : "") + fmtMem(memoryMB) : "\u2014";
+  const realSlots = slots.filter((s) => s && !s.placeholder);
+  const parkedCount = realSlots.filter((s) => s.state === "parked").length;
+  if (compactOn) {
+    const compactStat = (label, value) => {
+      ctx.font = "7px " + mono;
+      const labelWidth = ctx.measureText(label).width;
+      ctx.font = "600 8px " + mono;
+      const valueWidth = ctx.measureText(value).width;
+      ctx.fillStyle = theme.quat;
+      ctx.fillText(label, hx, 13.5);
+      ctx.fillStyle = theme.sec;
+      ctx.fillText(value, hx + labelWidth + 3, 13.5);
+      hx += labelWidth + valueWidth + 12;
+    };
+    compactStat("GW", gwVal);
+    compactStat("PARK", parkedCount + "/" + realSlots.length);
+  } else {
     chip("GW", gwVal);
-    chip("ON", activeSlots.length + "/" + slots.length);
-    const fleet = gwInfo && gwInfo.fleet;
+    chip("ON", activeSlots.length + "/" + realSlots.length);
+    const fleet = globalMetrics && globalMetrics.fleet;
     if (fleet && fleet.gates && fleet.gates.total > 0) chip("GATE", fleet.gates.up + "/" + fleet.gates.total);
     if (fleet && fleet.blockedCron > 0) chip("CRON", "\u2715" + fleet.blockedCron);
   }
@@ -2890,57 +2908,65 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
   const btnIdle = drawButton(ctx, W - PAD - S, 4, S, "PARK IDLE >24H", theme, false, hoverBtn === "parkIdle", ICON_PARK_IDLE);
   const zooOn = !!(zoo && zoo.on);
   const btnZooW = S;
-  const btnZoo = drawButton(ctx, W - PAD - S - 6 - S - 6 - btnZooW, 4, btnZooW, "ZOO", theme, zooOn, hoverBtn === "zoo", ICON_ZOO);
+  const btnZoo = compactOn ? null : drawButton(ctx, W - PAD - S - 6 - S - 6 - btnZooW, 4, btnZooW, "ZOO", theme, zooOn, hoverBtn === "zoo", ICON_ZOO);
   const btnFxW = S;
-  const btnFx = drawButton(ctx, W - PAD - S - 6 - S - 6 - btnZooW - 6 - btnFxW, 4, btnFxW, "FX", theme, effectsOn, hoverBtn === "fx", ICON_FX);
+  const btnFx = compactOn ? null : drawButton(ctx, W - PAD - S - 6 - S - 6 - btnZooW - 6 - btnFxW, 4, btnFxW, "FX", theme, effectsOn, hoverBtn === "fx", ICON_FX);
   const driveUiX = driveUi || { palette: "gold", profileId: "default" };
   const driveBtnW = 76;
-  const driveBtnX = W - PAD - S - 6 - S - 6 - btnZooW - 6 - btnFxW - 6 - driveBtnW;
+  const driveBtnX = compactOn ? 0 : W - PAD - S - 6 - S - 6 - btnZooW - 6 - btnFxW - 6 - driveBtnW;
   const btnReloadW = S;
-  const btnReload = drawButton(ctx, driveBtnX - 6 - btnReloadW, 4, btnReloadW, "RLD", theme, false, hoverBtn === "reload", ICON_RELOAD);
+  const btnReloadX = compactOn ? W - PAD - 2 * S - 6 : driveBtnX - 6 - btnReloadW;
+  const btnReload = drawButton(ctx, btnReloadX, 4, btnReloadW, "RLD", theme, false, hoverBtn === "reload", ICON_RELOAD);
   const btnCompactW = S;
-  const btnCompactX = driveBtnX - 6 - btnReloadW - 6 - btnCompactW;
+  const btnCompactX = compactOn ? W - PAD - 3 * S - 12 : driveBtnX - 6 - btnReloadW - 6 - btnCompactW;
   const btnCompact = drawButton(ctx, btnCompactX, 4, btnCompactW, compactOn ? "FULL" : "CMP", theme, compactOn, hoverBtn === "compact", ICON_COMPACT);
   const btnFleetW = S;
-  const btnFleet = drawButton(ctx, btnCompactX - 6 - btnFleetW, 4, btnFleetW, "FLEET", theme, false, hoverBtn === "fleet", ICON_FLEET);
-  const btnDrive = drawButton(ctx, driveBtnX, 4, driveBtnW, "", theme, false, hoverBtn === "drive");
-  const radioRect = { x: driveBtnX + 2, y: 4.5, w: 16, h: 17 };
-  const radioCx = driveBtnX + 10;
-  const radioCy = 13;
-  const radioCol = driveUiX.palette === "gold" ? "#D4AF37" : paintFor(driveUiX.profileId || "default");
-  ctx.save();
-  ctx.strokeStyle = radioCol;
-  ctx.lineWidth = 1.4;
-  ctx.beginPath();
-  ctx.arc(radioCx, radioCy, 4.6, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.fillStyle = radioCol;
-  ctx.beginPath();
-  ctx.arc(radioCx, radioCy, 2.7, 0, Math.PI * 2);
-  ctx.fill();
-  const gx = driveBtnX + 22;
-  ctx.fillStyle = theme.sec;
-  ctx.fillRect(gx, 8, 3, 2);
-  ctx.fillRect(gx + 1, 10, 2, 3);
-  ctx.fillRect(gx + 6, 10, 7, 2);
-  ctx.fillRect(gx, 12, 20, 3);
-  ctx.fillRect(gx + 17, 13, 3, 2);
-  ctx.fillStyle = theme.quat;
-  ctx.fillRect(gx + 3, 15, 3, 3);
-  ctx.fillRect(gx + 14, 15, 3, 3);
-  ctx.font = "700 7px " + mono;
-  ctx.fillStyle = theme.sec;
-  ctx.textAlign = "left";
-  ctx.textBaseline = "middle";
-  ctx.fillText("DRIVE", driveBtnX + 46, 12.5);
-  ctx.restore();
+  const btnFleetX = compactOn ? W - PAD - 4 * S - 18 : btnCompactX - 6 - btnFleetW;
+  const btnFleet = drawButton(ctx, btnFleetX, 4, btnFleetW, "FLEET", theme, false, hoverBtn === "fleet", ICON_FLEET);
+  const btnDrive = compactOn ? null : drawButton(ctx, driveBtnX, 4, driveBtnW, "", theme, false, hoverBtn === "drive");
+  if (!compactOn) {
+    const radioRect2 = { x: driveBtnX + 2, y: 4.5, w: 16, h: 17 };
+    const radioCx = driveBtnX + 10;
+    const radioCy = 13;
+    const radioCol = driveUiX.palette === "gold" ? "#D4AF37" : paintFor(driveUiX.profileId || "default");
+    ctx.save();
+    ctx.strokeStyle = radioCol;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(radioCx, radioCy, 4.6, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = radioCol;
+    ctx.beginPath();
+    ctx.arc(radioCx, radioCy, 2.7, 0, Math.PI * 2);
+    ctx.fill();
+    const gx = driveBtnX + 22;
+    ctx.fillStyle = theme.sec;
+    ctx.fillRect(gx, 8, 3, 2);
+    ctx.fillRect(gx + 1, 10, 2, 3);
+    ctx.fillRect(gx + 6, 10, 7, 2);
+    ctx.fillRect(gx, 12, 20, 3);
+    ctx.fillRect(gx + 17, 13, 3, 2);
+    ctx.fillStyle = theme.quat;
+    ctx.fillRect(gx + 3, 15, 3, 3);
+    ctx.fillRect(gx + 14, 15, 3, 3);
+    ctx.font = "700 7px " + mono;
+    ctx.fillStyle = theme.sec;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText("DRIVE", driveBtnX + 46, 12.5);
+    ctx.restore();
+  }
   if (hitOut) {
+    if (!compactOn) {
+      hitOut.buttons.push(
+        { id: "drivePalette", rect: radioRect, label: "DRIVE palette" },
+        { id: "drive", rect: btnDrive, label: "DRIVE" },
+        { id: "zoo", rect: btnZoo, label: "ZOO effects" },
+        { id: "fx", rect: btnFx, label: "FX mode" }
+      );
+    }
     hitOut.buttons.push(
-      { id: "drivePalette", rect: radioRect, label: "DRIVE palette" },
-      { id: "drive", rect: btnDrive, label: "DRIVE" },
       { id: "reload", rect: btnReload, label: "Reload caches" },
-      { id: "zoo", rect: btnZoo, label: "ZOO effects" },
-      { id: "fx", rect: btnFx, label: "FX mode" },
       { id: "parkIdle", rect: btnIdle, label: "PARK IDLE >24H" },
       { id: "compact", rect: btnCompact, label: compactOn ? "Full view" : "Compact" },
       { id: "fleet", rect: btnFleet, label: "Fleet Access" }
@@ -4940,7 +4966,12 @@ function ParkingPane() {
         rosterErrorRef.current = reason;
         host.notify({ kind: "warning", message: `parking: profile roster unavailable \u2014 ${reason}` });
       }
-      if (gwRef.current) gwRef.current = { ...gwRef.current, staleAt: nowSec() };
+      if (gwRef.current && gwRef.current.globalMetrics) {
+        gwRef.current = { ...gwRef.current, globalMetrics: {
+          ...gwRef.current.globalMetrics,
+          staleAt: gwRef.current.globalMetrics.staleAt || nowSec()
+        } };
+      }
       return null;
     }
     rosterErrorRef.current = "";
@@ -4994,14 +5025,13 @@ function ParkingPane() {
         rssMB: Number.isFinite(s.rssMB) ? s.rssMB : mergedProfiles[pid] && mergedProfiles[pid].rssMB
       };
     }
-    gwRef.current = {
-      ...prevGw,
-      profiles: mergedProfiles,
-      staleAt: nowSec()
-    };
-    if (st && st.profiles && gwRef.current) {
-      gwRef.current = { ...gwRef.current, globalMetrics: st };
+    const nextGw = { ...prevGw, profiles: mergedProfiles };
+    if (st && st.ok === true) {
+      nextGw.globalMetrics = { ...st, staleAt: null };
+    } else if (prevGw.globalMetrics) {
+      nextGw.globalMetrics = { ...prevGw.globalMetrics, staleAt: prevGw.globalMetrics.staleAt || nowSec() };
     }
+    gwRef.current = nextGw;
     const local = st && st.profiles ? st.profiles[currentProfile] || {} : {};
     setSlots((prev) => {
       const byId = new Map(prev.map((s) => [s.id, s]));
