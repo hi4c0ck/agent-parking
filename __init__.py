@@ -528,7 +528,12 @@ def lifecycle_status(ctx: Any, params: dict[str, Any] | None = None) -> dict[str
                 home = Path(ctx.services.profile_home).expanduser().resolve()
             else:
                 home = _target_home(ctx.services, name)
-            snapshots[name] = {**_snapshot(ctx.services, name, home), "authorized": True}
+            snap = _snapshot(ctx.services, name, home)
+            # Exclude profiles with missing activity data — never surface
+            # unknown last-active as if it were known.
+            if snap.get("lastActive") is None:
+                continue
+            snapshots[name] = {**snap, "authorized": True}
         except PermissionError:
             # Denied profiles are not read; missing activity is explicitly null.
             snapshots[name] = {"state": "unknown", "lastActive": None, "authorized": False}
