@@ -4921,6 +4921,7 @@ function ParkingPane() {
 
   useEffect(() => {
     const canvas = canvasRef.current
+    const cv = canvas
     if (!canvas || !canvas.getContext) return undefined
     const ctx = canvas.getContext('2d')
     if (!ctx) return undefined
@@ -5176,6 +5177,7 @@ function ParkingPane() {
         draw(ts)
       } catch (e) {
         const msg = (e && e.stack) ? e.stack : String(e)
+        console.error('PARKING RENDER ERROR:', msg)
         try { if (cv) cv.title = msg.slice(0, 200) } catch (_) {}
       }
     }

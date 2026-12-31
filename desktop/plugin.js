@@ -3602,7 +3602,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     const stw = Math.min(strip, spr.width - sx);
     const u = (sx + stw / 2) / spr.width;
     const cA = contactAt(u);
-    const cv2 = cA.cv;
+    const cv = cA.cv;
     const gy = cA.gy;
     const dy = springDyAt(u);
     const driftT = clamp2((u - rearW.u) / Math.max(0.05, frontW.u - rearW.u), 0, 1);
@@ -3616,7 +3616,7 @@ function drawDriveCar(ctx, pal, variant, cx, baseY, carW, tSec, bumpPx, pitchPx,
     const driftX = rawDriftX;
     let dh = destH;
     if (u <= rearW.u + 0.17) dh = destH * rearStretch;
-    const drawY = gy + dy - cv2 * dh + 7 + 11 * clamp2((rearW.u - u) / Math.max(0.05, rearW.u), 0, 1) - yLift;
+    const drawY = gy + dy - cv * dh + 7 + 11 * clamp2((rearW.u - u) / Math.max(0.05, rearW.u), 0, 1) - yLift;
     ctx.drawImage(
       spr,
       sx,
@@ -5355,9 +5355,9 @@ function ParkingPane() {
             driveRef.current.active = true;
             driveRef.current.enteredAt = performance.now();
             popupRef.current = null;
-            const cv2 = canvasRef.current;
-            if (cv2) {
-              cv2.focus({ preventScroll: true });
+            const cv = canvasRef.current;
+            if (cv) {
+              cv.focus({ preventScroll: true });
               drawDrive.cameraFocused = true;
             }
           } else if (b.id === "zoo") {
@@ -5422,6 +5422,7 @@ function ParkingPane() {
   };
   useEffect(() => {
     const canvas = canvasRef.current;
+    const cv = canvas;
     if (!canvas || !canvas.getContext) return void 0;
     const ctx = canvas.getContext("2d");
     if (!ctx) return void 0;
@@ -5686,6 +5687,7 @@ function ParkingPane() {
         draw(ts);
       } catch (e) {
         const msg = e && e.stack ? e.stack : String(e);
+        console.error("PARKING RENDER ERROR:", msg);
         try {
           if (cv) cv.title = msg.slice(0, 200);
         } catch (_) {
@@ -5727,9 +5729,9 @@ function ParkingPane() {
           handleClick(ox, oy);
         },
         onPointerDown: (e) => {
-          const cv2 = canvasRef.current;
-          if (cv2) {
-            cv2.focus({ preventScroll: true });
+          const cv = canvasRef.current;
+          if (cv) {
+            cv.focus({ preventScroll: true });
             drawDrive.cameraFocused = true;
           }
         },
