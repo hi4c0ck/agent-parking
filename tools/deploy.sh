@@ -188,7 +188,7 @@ check_no_symlink() {
 }
 
 # Validate source files exist.
-for f in desktop/plugin.js dashboard/plugin_api.py dashboard/leveldb_reader.py dashboard/manifest.json; do
+for f in desktop/plugin.js dashboard/plugin_api.py dashboard/manifest.json plugin.yaml; do
   if [ ! -f "$ROOT/$f" ]; then
     echo "error: missing source file: $ROOT/$f" >&2
     exit 2
@@ -212,11 +212,6 @@ if [ "$DRY_RUN" -eq 1 ]; then
   echo "Source root: $ROOT"
   echo "Desktop destination: $DEST"
   echo "Root backend destination: $BACKEND_DEST"
-  echo "Per-profile backend destinations:"
-  for prof in "$HERMES_ROOT_FS"/profiles/*/; do
-    [ -d "$prof" ] || continue
-    echo "  ${prof}plugins/agent-parking/dashboard"
-  done
   echo "Planned configuration changes: insert agent-parking into plugins.enabled (idempotent)."
   echo "No filesystem changes performed."
   exit 0
@@ -242,7 +237,7 @@ if [ "$CHECK" -eq 1 ]; then
     echo "desktop marker: OK (absent)"
   fi
   # Root backend
-  for f in plugin_api.py leveldb_reader.py manifest.json; do
+  for f in plugin_api.py manifest.json; do
     if [ -f "$BACKEND_DEST/$f" ] && cmp -s "$ROOT/dashboard/$f" "$BACKEND_DEST/$f"; then
       echo "backend $f: OK"
     else
@@ -250,19 +245,16 @@ if [ "$CHECK" -eq 1 ]; then
       rc=1
     fi
   done
-  # Per-profile backends
-  for prof in "$HERMES_ROOT_FS"/profiles/*/; do
-    [ -d "$prof" ] || continue
-    PD="${prof}plugins/agent-parking/dashboard"
-    check_no_symlink "$PD"
-    for f in plugin_api.py leveldb_reader.py manifest.json; do
-      if [ -f "$PD/$f" ] && cmp -s "$ROOT/dashboard/$f" "$PD/$f"; then
-        : # ok
-      else
-        echo "profile backend $f: MISMATCH or missing ($PD/$f)" >&2
-        rc=1
-      fi
-    done
+  # Per-profile backend check removed: only root-level backend is deployed.
+  # Python plugin half + manifest
+  for f in __init__.py plugin.yaml; do
+    pd="$HERMES_ROOT_FS/plugins/agent-parking/$f"
+    if [ -f "$pd" ] && cmp -s "$ROOT/$f" "$pd"; then
+      echo "plugin $f: OK"
+    else
+      echo "plugin $f: MISMATCH or missing ($pd)" >&2
+      rc=1
+    fi
   done
   if [ "$rc" -ne 0 ]; then
     echo "check FAILED" >&2
@@ -291,23 +283,22 @@ echo "deployed: $ROOT/desktop/plugin.js -> $DEST/plugin.js (bundled, standalone,
 # Backend
 mkdir -p "$BACKEND_DEST"
 cp "$ROOT/dashboard/plugin_api.py" "$BACKEND_DEST/plugin_api.py"
-cp "$ROOT/dashboard/leveldb_reader.py" "$BACKEND_DEST/leveldb_reader.py"
 cp "$ROOT/dashboard/manifest.json" "$BACKEND_DEST/manifest.json"
 echo "deployed backend: $ROOT/dashboard -> $BACKEND_DEST (needs plugins.enabled: agent-parking)"
 
-# Per-profile copies
-for prof in "$HERMES_ROOT_FS"/profiles/*/; do
-  [ -d "$prof" ] || continue
-  PD="${prof}plugins/agent-parking/dashboard"
-  check_no_symlink "$PD"
-  mkdir -p "$PD"
-  cp "$ROOT/dashboard/plugin_api.py" "$PD/plugin_api.py"
-  cp "$ROOT/dashboard/leveldb_reader.py" "$PD/leveldb_reader.py"
-  cp "$ROOT/dashboard/manifest.json" "$PD/manifest.json"
-  echo "deployed backend copy: $PD (needs agent-parking in that profile's plugins.enabled)"
-done
+# Python plugin half (SDK RPC entry point)
+cp "$ROOT/__init__.py" "$HERMES_ROOT_FS/plugins/agent-parking/__init__.py"
+echo "deployed plugin: $ROOT/__init__.py -> $HERMES_ROOT_FS/plugins/agent-parking/__init__.py"
 
-# Idempotent enable (Python) — uses HERMES_ROOT_PY (native path for Python)
+# Plugin manifest (required for Hermes plugin discovery)
+cp "$ROOT/plugin.yaml" "$HERMES_ROOT_FS/plugins/agent-parking/plugin.yaml"
+echo "deployed manifest: $ROOT/plugin.yaml -> $HERMES_ROOT_FS/plugins/agent-parking/plugin.yaml"
+
+# Idempotent enable (Python) — uses HERMES_ROOT_PY (native path for Python).
+# Handles every reasonable plugins.enabled YAML shape without reformatting
+# the rest of the file: empty inline [], non-empty inline [a, b], and a
+# block-style list. Only inserts when agent-parking is not already present
+# in that specific block (not a top-level grep across the whole file).
 export HERMES_ROOT_PY
 "$HERMES_PY" - <<'PYEOF'
 import re, pathlib, sys, os
@@ -320,50 +311,69 @@ root = pathlib.Path(os.environ["HERMES_ROOT_PY"])
 cfgs = []
 if (root / "config.yaml").exists():
     cfgs.append(root / "config.yaml")
-profiles_dir = root / "profiles"
-if profiles_dir.is_dir():
-    for c in sorted(profiles_dir.glob("*/config.yaml")):
-        cfgs.append(c)
-# Only modify configs that actually need changes.
-needs_change = []
-for cfg in cfgs:
-    if not cfg.exists():
-        continue
-    text = cfg.read_text(encoding="utf-8")
-    if re.search(r"^\s*-\s*agent-parking\s*$", text, re.M):
-        continue
-    needs_change.append(cfg)
-if not needs_change:
-    print("no configuration changes required")
-    sys.exit(0)
-for cfg in needs_change:
-    text = cfg.read_text(encoding="utf-8")
-    lines = text.splitlines(keepends=True)
-    idx = indent = None
-    inline_empty = False
+
+def find_enabled_block(lines):
+    """Locate the plugins.enabled mapping and its list form.
+
+    Returns ('block', plugins_idx, enabled_idx, indent) or
+    ('inline', plugins_idx, enabled_idx, indent, items, content) or None.
+    """
+    plugins_idx = None
     for i, l in enumerate(lines):
         if re.match(r"^plugins:\s*$", l):
-            for j in range(i + 1, min(i + 16, len(lines))):
-                m = re.match(r"^(\s*)enabled:\s*\[\s*\]\s*$", lines[j])
-                if m:
-                    idx, indent, inline_empty = j, m.group(1) + "  ", True
-                    break
-                m = re.match(r"^(\s*)enabled:\s*$", lines[j])
-                if m:
-                    idx, indent = j, m.group(1) + "  "
-                    break
+            plugins_idx = i
             break
-    if idx is None:
+    if plugins_idx is None:
+        return None
+    for j in range(plugins_idx + 1, min(plugins_idx + 16, len(lines))):
+        m = re.match(r"^(\s*)enabled:\s*\[(.*?)\]\s*$", lines[j])
+        if m:
+            items = [x.strip().strip('\'"') for x in m.group(2).split(",") if x.strip()]
+            return ("inline", plugins_idx, j, m.group(1), items, m.group(2))
+        m = re.match(r"^(\s*)enabled:\s*$", lines[j])
+        if m:
+            return ("block", plugins_idx, j, m.group(1) + "  ")
+    return None
+
+changed_any = False
+for cfg in cfgs:
+    text = cfg.read_text(encoding="utf-8")
+    lines = text.splitlines(keepends=True)
+    blk = find_enabled_block(lines)
+    if blk is None:
         print(f"error: {cfg}: no plugins.enabled block", file=sys.stderr)
         sys.exit(1)
-    if inline_empty:
-        lines[idx] = lines[idx].split("enabled:")[0] + "enabled:\n"
-        lines.insert(idx + 1, f"{indent}- agent-parking\n")
-    else:
-        lines.insert(idx + 1, f"{indent}- agent-parking\n")
+    if blk[0] == "block":
+        _, _, enabled_idx, base_indent = blk
+        item_re = re.compile(r"^(\s*)-\s*agent-parking\s*$")
+        existing = False
+        j = enabled_idx + 1
+        while j < len(lines):
+            if item_re.match(lines[j]):
+                existing = True
+                break
+            if lines[j].strip() and not lines[j].startswith(" "):
+                break
+            j += 1
+        if existing:
+            continue
+        lines.insert(enabled_idx + 1, f"{base_indent}- agent-parking\n")
+        changed_any = True
+    else:  # inline
+        _, _, enabled_idx, indent, items, content = blk
+        if "agent-parking" in items:
+            continue
+        new_content = (content + ", agent-parking") if content else "agent-parking"
+        lines[enabled_idx] = f"{indent}enabled: [{new_content}]\n"
+        changed_any = True
+    # validate before writing
     new = "".join(lines)
     yaml.safe_load(new)
     cfg.write_text(new, encoding="utf-8")
     print(f"enabled agent-parking in {cfg.parent.name}")
+
+if not changed_any:
+    print("no configuration changes required")
+    sys.exit(0)
 PYEOF
 echo "deployment complete"

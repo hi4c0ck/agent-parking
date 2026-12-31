@@ -1,250 +1,228 @@
-# Agent Parking — profile control center
+# Agent Parking
 
-Bottom-strip parking-lot widget for Hermes profiles (desktop plugin):
-each profile is a bay with a pixel car, a bubbling fuel column by the
-nose, a painted name on the asphalt, and the bay running vertically
-with a central driving aisle. Everything is drawn on a single canvas
-in the its-in-your-head portrait style (rAF loop, sprite-baked cars,
-theme vars resolved off the canvas element).
+**A local control centre for Hermes Agent profiles.** See which profiles are served, which are parked, how long they have been idle, which adapters and cron jobs are active, and control profile availability from a compact parking-lot pane.
 
-**Full stage-by-stage documentation:** see [docs/plugin.md](docs/plugin.md) —
-it covers every feature with description and media placeholders (screenshots,
-GIFs, video) where to drop captures. Catalog registration template:
-[hermes-plugin-catalogue.md](hermes-plugin-catalogue.md).
+Each profile is rendered as a parking bay with a pixel car, profile identity, gateway indicators and quick actions. The pane also includes a full-window 8-bit Drive mode.
 
-**Positioning:** Hermes operators juggle many profiles and lose track
-of what is actually running, what is doing work, and what is safe to
-quiet down. This pane is the control tower: live state analytics
-(served/parked, real idle ages, total gateway footprint, stale-data
-marker) plus one-click **parking = access control** — a parked
-profile's bots and cron are offline, so it cannot perform background
-operations until explicitly woken. In multiplex mode parking frees no
-RAM (measured) — its value is *blocking unnecessary operations*, not
-memory.
-
-## Screenshots
-
-The pane as it ships — hero banner, the parking lot, and the bay detail.
+> **Current repository version:** `0.2.2`  
+> **Minimum Hermes version:** `1.1.2`  
+> **License:** MIT  
+> **Repository:** <https://github.com/hi4c0ck/agent-parking>
 
 ![Agent Parking catalogue banner](docs/media/catalogue-banner.jpg)
 
-![The parking lot overview](docs/media/parking-lot-overview.jpg)
+## What it does
 
-![Profile bays detail](docs/media/profile-bays-detail.jpg)
+- **Fleet overview:** profile roster, served/parked state, real last-activity age, adapter state, cron preview and gateway-level memory metrics.
+- **Park / wake:** take a named profile's adapters and future cron dispatch offline, then bring it back.
+- **Bulk idle parking:** park eligible profiles whose last recorded activity is more than 24 hours old.
+- **Quick actions:** open a profile popup to park/unpark or start a new chat in that profile.
+- **Serialized actions:** park/wake requests run through a FIFO queue. A status refresh does not overwrite the state of a bay while its animation/action is in progress.
+- **Health feedback:** degraded or unavailable backend state is visible; unsafe actions are refused rather than represented as successful.
+- **Drive mode:** animated 8-bit road scene, car suspension, changing scenery and a three-tone palette.
+- **Ambient controls:** FX and ZOO toggles, visual-cache reload and horizontal lot panning when bays overflow.
 
-## Installation disclosures
+The full visual walkthrough is in [docs/plugin.md](docs/plugin.md).
 
-Everything this plugin reads and writes is **local to this machine** —
-no third-party network calls, no telemetry, no stored credentials, and no
-separate background service. Several reads reach *outside the plugin's own
-data directory* (the desktop app's LevelDB, the installed avatar sheet, and
-OS process memory); all of them stay on-machine, none are remote. This is
-the installation-relevant behavior to review before enabling the plugin.
+## Important behavior: parking is not always memory reclamation
 
-**Reads.**
-- Hermes profile config: `config.yaml` (`gateway.standalone` declaration,
-  checked per profile dir). The desktop code resolves each car's color from
-  a **hardcoded `ui_meta` color map in `src/desktop/plugin.js`** — it does not parse
-  `profile.yaml`'s `ui_meta` values.
-- Gateway state (`gateway_state.json`) plus the hosted plugin-API state.
-- Read-only session databases (`state.db` → `sessions.last_activity_at`).
-- Each profile's cron-job metadata (jobs, schedule, last-run status).
-- The Hermes **desktop app's Local Storage LevelDB**, read-only
-  (`AppData/Roaming/Hermes/Local Storage/leveldb` on Windows; the
-  equivalent Chromium/Electron Local Storage LevelDB under the active
-  Hermes home elsewhere), to resolve each
-  profile's selected agent avatar.
-- The **desktop-installed AVIF avatar sheet** files
-  (`agent-avatars-sheet-*.avif`), each profile's classic **`assets/avatar.png`**,
-  and — when a profile's avatar spec is a custom upload — that **custom
-  avatar image** read from a local path.
-- **OS process memory** (working-set / private-commit per the gateway pid)
-  to report gateway health + the total footprint.
+Hermes can run profiles through one shared multiplexing gateway. In that topology, parking a profile does **not** stop the shared gateway process and does not promise to reclaim RAM. It marks the profile parked, takes its messaging adapters out of service and excludes its cron jobs from future dispatch. Work that was already dispatched may continue.
 
-**Writes (all local; only the audit log lives in the plugin's own data dir).**
-- **Lifecycle state** — park/wake invoke the local `hermes gateway stop/start`
-  CLI; in multiplex mode that writes the target profile's `gateway.parked`
-  marker and re-serves / un-serves its adapters (a side effect of the CLI
-  verb, not a file the plugin writes directly).
-- **Avatar materialization** — `profiles/<id>/assets/app-avatar.png` +
-  `app-avatar.json`, under the profile's assets, not the plugin dir.
-- **Image cache** — the AVIF sheet decoded to PNG at
-  `cache/agent-parking/` under the active Hermes home (e.g.
-  `AppData/Local/hermes/cache/agent-parking/` on Windows,
-  `~/.hermes/cache/agent-parking/` elsewhere), under the Hermes cache, not
-  the plugin dir.
-- **Audit** — the park/wake log at `<root>/plugins/agent-parking/audit.jsonl`
-  (the only write inside the plugin's own data dir).
+A profile configured as a separate standalone gateway has its own process. Stopping that process can release its process memory, but it uses a different, more resource-intensive topology.
 
-**Commands (local CLI only).**
-- `hermes -p <profile> gateway stop` / `gateway start` for park/wake
-  (subprocess, 45 s bounded; a profile active within the last 120 s is
-  refused unless `interrupt` is passed).
-- Optional `ffmpeg` to decode/convert the avatar sheet (AVIF → PNG).
+Agent Parking reports one total gateway footprint in multiplex mode. It does not invent a per-profile RAM number when all profiles share one process. See [Operations and troubleshooting](docs/OPERATIONS.md#memory-and-multiplexing).
 
-**Network & credentials.** None. The plugin makes no third-party network
-calls, sends no telemetry, and never reads or stores credentials.
+## Requirements
 
-**Background work.** Park/wake run on a **bounded, in-process** worker pool
-(`ThreadPoolExecutor(max_workers=2)`); results are kept in memory for 5 min
-then pruned. There is no separate daemon or persistent background service —
-the plugin only runs while the Hermes desktop/gateway is up.
+### Runtime
 
-**Operational consequence of parking.** Parking takes that profile's
-adapters out of service and excludes its scheduled cron jobs (its bots +
-cron are offline until explicitly woken). In **multiplex mode this frees no
-measurable RAM** — it is access control, not memory reclamation. Only
-standalone profiles (`gateway.standalone: true`, each its own process) free
-their full process RSS on stop.
+- Hermes Agent **1.1.2 or newer** with the Desktop plugin runtime and Plugin SDK profile-routing/RPC APIs.
+- The Agent Parking Python plugin must be installed in the Hermes root home and enabled for the **default profile**, which acts as the cross-profile controller.
+- Node.js 20 and npm are required only to build and test the repository.
+- Python 3 is required by the deployment helper. PyYAML is required when the helper updates `plugins.enabled` in `config.yaml`.
 
-## Interactions
+The project does not require a separate database, service, daemon, cloud account, or third-party API.
 
-- **Fuel column click** — park/unpark: the car drives out to the right
-  (or back in from the left) with a turn manoeuvre; the bay keeps its
-  painted profile disc.
-- **Power icon** (disc SE rim) — gateway status at a glance, from the
-  backend: filled paint glyph = served, filled + corner dot =
-  standalone own-process, hollow grey = parked, blinking = park/wake
-  in flight, red = gateway down. Clicking it parks/wakes directly;
-  the car/disc click still opens the popup.
-- **Toggle queue** — park/wake clicks are never dropped: they enqueue
-  FIFO and one worker runs them strictly sequentially (backend call →
-  drive animation → finalize → next). A click on a still-queued bay
-  cancels its pending toggle; a click on the running bay queues its
-  inverse. The 15 s status poll never flips a busy bay's state
-  mid-animation.
-- **Car / empty-disc click** — pixel popup: profile name + memory/idle
-  line, buttons **Park/Unpark**, **New Chat** (`host.newChat(profile)`),
-  **Last Chat** (`session.list` -> `host.openSession`). The first
-  button reads **Park** when the bay is empty.
-- **PARK IDLE >24H** — bulk-parks profiles idle over 24 h (staggered).
-- **+ CUR** — adds the current profile as a new bay.
-- **Wheel** — pans the lot horizontally when bays overflow.
-- **Health signs** — yellow warning triangle (degraded) / red octagon
-  (backend down) at the disc rim. When down, all operations are
-  blocked with a warn notification (also drives from the real
-  `host.state.gateway` atom when the Hermes backend drops).
+## Installation
 
-## Visual rules (settled with the owner)
+The recommended path is the repository deployment helper. It installs the desktop and Python pieces into their separate Hermes plugin locations and enables the Python plugin in the root `config.yaml`.
 
-- Slot count is always even: odd profile counts get a `P` placeholder bay.
-- Bay names are painted on the asphalt **under** disc/car/plate/column —
-  the disc cuts a circle out of the lettering (Z-order is intentional).
-  Names fill the bay width (>=80%, centred, height-guarded), wrap into
-  up to 3 balanced rows (ragged last row < first/1.8 is rebalanced,
-  cuts land before consonants), hyphen breaks preferred, `...`
-  replaces the last letter on overflow.
-- Memory plate (torn paper) shows only when the slot is active with
-  `memMB > 0`. When memory is cleaned (parked / memMB -> 0) the plate
-  detaches and rolls off the bottom of the screen; the fall triggers
-  exactly once per loss event.
-- Car/disc identity colors come from the hardcoded `ui_meta` color map in
-  `src/desktop/plugin.js` (the `hermes-bots` fallback colors, resolved by `paintFor`) —
-  the pane does **not** parse each `profile.yaml`'s `ui_meta` values. Same
-  color in the chat list, the orb, and the car paint. Real
-  `assets/avatar.png` pictures are drawn into discs when loadable; orb
-  fallback otherwise.
-- Ambient critters (cats/dog/birds) stroll the lot with a
-  walk -> sit -> scratch/peck -> walk-elsewhere state machine.
+```bash
+git clone https://github.com/hi4c0ck/agent-parking.git
+cd agent-parking
 
-## Drive mode
+# Build the generated Desktop runtime bundle.
+npm ci
+npm run build
 
-Header **DRIVE** button (spoiler-car glyph; the dot at its left is a radio
-toggle) switches the whole pane — header included — to a full-window
-monochrome 8-bit driving scene. Only chrome left is the small down-arrow
-in the top-right corner, which returns to the parking lot.
+# Needed by tools/deploy.sh when it edits Hermes config.yaml.
+python -m pip install -r requirements-deploy.txt
 
-- **Palette (3 flat tones):** one accent fill (car, scenery silhouettes),
-  near-black (road, car shadow details, tyres), cream only for tiny
-  sparkle (centre dashes, lights, plate, stars). Default accent is the
-  art-deco dark-goldenrod set (`#D4AF37` on `#0F172A`); toggling the
-  radio dot off rebuilds the ramp from the current profile's paint.
-- **Road** enters wide from the **left border** under the car, crosses
-  the centre at half width and tapers to the vanishing point
-  (3/4 width, 1/3 height), landing on the horizon shelf at the VP;
-  centre dashes stream toward the viewer with speed. The road is
-  drawn **continuous at every phase** — no travelling crest crosses
-  it (hills stay behind the road columns).
-- **Car** is a rear three-quarter sports car (dark rear panel with
-  wrap taillights + plate, two-row spoiler wing, cabin offset right,
-  bigger/lower rear wheel) pinned to the left edge, built from the
-  authored polygon reference with the front stretched past the front
-  hub (proper hood overhang, no flattened snout). Both tyre bottoms
-  are anchored onto the road surface line at their own screen x
-  (contact-line metadata from the sprite), so all wheels stay on the
-  road while the spring suspension flexes the bodywork between the
-  hubs. The sprite is drawn as a grid of blocks with its-in-your-head
-  style animation: discrete 12fps stepped tile wobble plus whole
-  scanline-band sideways drift, damped at the planted tyres. Bumps
-  lift the rear first, periodic surges/lane wander keep the cruise
-  alive. Wing variants (big wing / ducktail / lower wing + roof box)
-  cycle while driving.
-- **Backgrounds cycle** every ~16 s as **local clusters** rising from
-  behind the horizon on the right third: tower cluster with comic
-  diagonal shadows, striped synthwave sun, two-row pine cluster,
-  aurora contour bands + stepped clouds. Sparse pixel tufts and speed
-  streaks rush past on the roadside.
+# Inspect the target first, then deploy.
+sh tools/deploy.sh --dry-run
+sh tools/deploy.sh
 
-Deploy note: keep the deployed **desktop** folder **standalone** (no
-`.hermes-package.json` marker) — a marker makes the loader treat it as
-an opt-in package half and reloads stop activating new incarnations
-(see `tools/deploy.sh`). The Python backend half lives separately in
-`~/.hermes/plugins/agent-parking/dashboard/` (manifest + `plugin_api.py`)
-and only imports when `agent-parking` is in `plugins.enabled`.
+# Confirm deployed files match this checkout.
+sh tools/deploy.sh --check
+```
 
-## Status / honesty
+After deployment, reload Desktop plugins from Hermes' command palette (or restart Desktop). The pane should appear in the Desktop plugin area.
 
-Real backend (`dashboard/plugin_api.py`, mounted at
-`/api/plugins/agent-parking/`, reached via `ctx.rest`, polled every
-15 s):
+### Select a non-default Hermes home
 
-- Slot served/parked state, per-profile last-activity (state.db
-  `sessions.last_activity_at`) and the **total gateway footprint**
-  (header `GW` chip: private commit preferred, working set swings
-  under OS trimming; a `≈` prefix means the last poll failed and the
-  figure is aging — the pane->host->gateway chain transiently fails
-  with `gateway ensure timed out` / `Gateway starting (deadline)`;
-  polls retry 3x with backoff, keep the last good payload and flag it
-  stale instead of silently freezing). There is no
-  per-profile MB in multiplex mode — that number does not exist for
-  one shared process — so plates show idle age and the fuel column is
-  a served indicator. Per-profile RSS appears only for standalone
-  profiles (own process).
-- Park/wake call the native `hermes -p <profile> gateway stop/start`
-  and animate only on a verified ok; without the backend the toggle
-  refuses with a warn instead of faking a park. `PARK IDLE >24H`
-  uses the real last-activity ages and never parks the current
-  profile; the backend additionally refuses profiles active within
-  120 s unless `interrupt` is passed.
-- **Measured multiplex effect (owner machine):** parking
-  `plugin-studio` moved the gateway working set 809 -> 817 MB
-  (noise) — parking frees no measurable RAM in multiplex mode; it
-  takes that profile's bots + cron offline (marker + unserve).
-  Standalone profiles (`gateway.standalone: true`) free their full
-  process RSS on stop, at the cost of one process per awake profile.
+`tools/deploy.sh` uses the normal Hermes home for the current OS unless `HERMES_HOME` is set. For a custom location:
 
-## Develop
+```bash
+HERMES_HOME="$HOME/.hermes" sh tools/deploy.sh --dry-run
+HERMES_HOME="$HOME/.hermes" sh tools/deploy.sh
+```
 
-- Canonical authoring source is `src/desktop/plugin.js` in this repo;
-  `tools/build.mjs` bundles it into `desktop/plugin.js` (the generated
-  runtime artifact — never edit it by hand; rebuild after source changes).
-- `tools/deploy.sh` copies the bundle into
-  `~/.hermes/desktop-plugins/agent-parking/` (as `plugin.js`) and
-  removes any `.hermes-package.json` marker on purpose — a plain
-  standalone folder activates on every load/reload (the app hot-reloads
-  it; fallback: ⌘K -> Reload desktop plugins).
-- `tools/build-harness.py` slices the real draw code into standalone
-  dark/light harness pages under `harness/` (gitignored) for
-  screenshot verification at the exact pane size (188px default).
-- **Agent-side loading is intentionally absent.** Agent Parking is a
-  Desktop pane plus a hosted dashboard backend
-  (`dashboard/plugin_api.py`, mounted at `/api/plugins/agent-parking/…`).
-  It registers no agent-side Python surface — no tools, hooks, or skills
-  (the catalogue entry's `caps` are empty) — so there is no `__init__.py`
-  and the agent loader correctly reports nothing to load. That is by
-  design, not a gap.
-- **`dashboard/` is the single canonical backend source.** `tools/deploy.sh`
-  copies `dashboard/plugin_api.py`, `dashboard/leveldb_reader.py` and
-  `dashboard/manifest.json` into the deployed plugin layout
-  (`~/.hermes/plugins/agent-parking/dashboard/` and per-profile copies).
-  There is no second hand-maintained copy of the dashboard source.
+On Windows, run the helper from **Git Bash**. It uses `cygpath` to translate Windows paths. Set `HERMES_HOME` to the Hermes root (normally `%LOCALAPPDATA%/hermes`), not to a profile's subfolder. If you do pass `.../profiles/<name>`, the helper normalizes it back to the root.
+
+See [Installation](docs/INSTALLATION.md) and [Environment configuration](docs/ENVIRONMENT.md) for platform-specific commands and the exact installation layout.
+
+## Two independently loaded plugin halves
+
+Agent Parking consists of three runtime pieces which live in two Hermes plugin trees:
+
+| Piece | Repository source | Installed location | Responsibility |
+|---|---|---|---|
+| Desktop pane | `desktop/plugin.js` (built from `src/desktop/plugin.js`) | `HERMES_HOME/desktop-plugins/agent-parking/plugin.js` | Canvas UI, profile roster, visual state, quick actions and lifecycle RPC client |
+| Agent SDK plugin | `__init__.py`, `plugin.yaml` | `HERMES_HOME/plugins/agent-parking/` | Lifecycle and fleet-access RPC methods; invokes the local Hermes CLI for park/wake |
+| Dashboard API | `dashboard/plugin_api.py`, `dashboard/manifest.json` | `HERMES_HOME/plugins/agent-parking/dashboard/` | Read-only status/metrics API used by the pane |
+
+These locations are intentionally separate. The deployed Desktop directory must remain a **standalone plugin folder**: do not add `.hermes-package.json` to it. The deployment script removes that marker because it changes how Hermes Desktop treats the directory and can prevent a new plugin incarnation from activating on reload.
+
+The helper enables `agent-parking` in the root `config.yaml` under `plugins.enabled`. Do not manually copy the Python plugin into every named profile. Cross-profile control is performed by the default-profile controller against profiles in the Hermes SDK roster.
+
+## Fleet permissions
+
+Fleet permissions are stored in `fleet-control.json` in the Agent Parking plugin data directory. They can be managed through the **FLEET** dialog from the default-profile pane or edited directly.
+
+Example version 2 configuration:
+
+```json
+{
+  "version": 2,
+  "enabled": true,
+  "view_profiles": ["work", "research"],
+  "control_profiles": ["work"],
+  "include_future_view": false,
+  "include_future_control": false
+}
+```
+
+- **View** permits status, activity, adapter and cron-preview reads.
+- **Control** permits park/wake and implies View.
+- `include_future_*` controls whether newly created profiles receive the corresponding permission.
+- The `default` profile is never a park/wake target.
+- Legacy version 1 `allowed_profiles` files are migrated to version 2 on read.
+
+**Default access is broad:** when `fleet-control.json` is absent, unreadable or invalid JSON, the current roster (excluding `default`) is granted View and Control, and future roster profiles are included. Create a valid restrictive configuration or use the FLEET dialog when least-privilege access is required; validate hand-edited JSON before restarting/reloading the plugin. A non-default profile is not a fleet controller for other profiles.
+
+## User interface
+
+| Control | Behavior |
+|---|---|
+| Fuel column | Park or wake the profile in that bay |
+| Car / profile disc | Open the quick-action popup |
+| Park / Unpark | Toggle the selected profile from the popup |
+| New Chat | Open a new chat in the selected profile |
+| PARK IDLE >24H | Queue eligible profiles idle for more than 24 hours |
+| FX | Toggle ambient visual effects |
+| ZOO | Toggle ambient animals |
+| RLD | Reload visual caches without stopping the render loop |
+| DRIVE | Enter the full-window 8-bit driving scene |
+| Mouse wheel | Pan the lot horizontally when there are more bays than fit |
+
+More detail, screenshots and staged media: [Plugin walkthrough](docs/plugin.md).
+
+## Data, privacy and safety
+
+Agent Parking is designed to operate locally inside Hermes:
+
+- No third-party network calls, telemetry service or separate background daemon.
+- The profile roster comes from the Hermes Plugin SDK; the plugin does not discover arbitrary folders and treat them as profiles.
+- Profile activity is read from the profile's `state.db` using a read-only SQLite connection.
+- Cron previews read `cron/jobs.json` and show only the first line of the prompt/script, truncated to 60 characters. Cron definitions are not changed.
+- Avatars use Hermes' supported `profiles.get_asset` RPC. The plugin does not inspect Desktop Local Storage LevelDB or materialize avatar files.
+- Lifecycle calls use a validated profile name, a fixed CLI argument list, `shell=False`, the SDK-filtered process environment and a bounded timeout.
+- A local JSONL audit trail records lifecycle attempts under the SDK-provided plugin data directory.
+
+See [Security and privacy](docs/SECURITY.md) for the trust boundaries and [Architecture](docs/ARCHITECTURE.md) for the data flow.
+
+## Development
+
+```bash
+# Install JavaScript development dependencies.
+npm ci
+
+# Run JavaScript unit tests.
+npm run test:unit
+
+# Check that package, lockfile, Hermes and dashboard versions agree.
+npm run version:check
+
+# Build desktop/plugin.js from src/desktop/plugin.js.
+npm run build
+
+# Run Python backend/lifecycle tests (Python 3.11 in CI).
+python -m pip install -r requirements-dev.txt
+python -m pytest --rootdir=tests --import-mode=importlib -q tests
+```
+
+`src/desktop/plugin.js` is the canonical Desktop authoring source. `desktop/plugin.js` is generated; never edit it manually. Rebuild after source changes and commit the generated bundle. The CI build job checks that the committed bundle is current.
+
+See [Development and testing](docs/DEVELOPMENT.md) and [Contributing](CONTRIBUTING.md).
+
+## Repository layout
+
+```text
+.
+├── __init__.py                  # Hermes Plugin SDK RPC entry point
+├── plugin.yaml                  # Hermes plugin manifest
+├── dashboard/
+│   ├── manifest.json            # Hidden dashboard API plugin manifest
+│   └── plugin_api.py            # Read-only status API
+├── src/
+│   ├── desktop/plugin.js        # Desktop pane source (canonical)
+│   ├── drive/                   # Drive mode scene, car, camera and motion
+│   ├── integration/             # Backend polling and serialized toggle queue
+│   ├── parking/                 # Bay layout and state helpers
+│   ├── shared/                  # Shared formatting, colors and math
+│   └── ui/                      # Pane entry component
+├── desktop/plugin.js            # Generated Desktop runtime bundle
+├── docs/                        # Installation, architecture and feature docs
+├── tests/                       # Python lifecycle and JavaScript unit tests
+└── tools/
+    ├── build.mjs                # esbuild bundler
+    ├── deploy.sh                # Cross-platform deployment helper
+    ├── run-unit-tests.mjs       # Node test discovery/runner
+    └── version_check.py         # Cross-manifest version check
+```
+
+## Troubleshooting
+
+- **Pane is missing:** verify the Desktop half exists at `desktop-plugins/agent-parking/plugin.js`, reload Desktop plugins, and check that the deployed folder does not contain `.hermes-package.json`.
+- **No live analytics:** confirm the Python plugin is deployed under the Hermes root, `agent-parking` appears in the root `plugins.enabled` list, and the dashboard API plugin is present in `plugins/agent-parking/dashboard/`.
+- **Profiles are missing:** confirm the Desktop SDK can list them and that the Hermes version supports the profile roster and routing APIs.
+- **Cross-profile controls are denied:** open the pane from the default profile and check the FLEET dialog's View/Control grants. The default profile cannot be parked.
+- **A bay shows stale data:** the UI keeps the last successful status snapshot and marks it stale after polling failures. Check Hermes gateway health and the Python/dashboard plugin load before treating the displayed numbers as current.
+- **`runtime_retired`:** this is a Hermes runtime/session-authority refusal, not a successful or failed park result from the Agent Parking handler. Reconnect Desktop or open a fresh chat, then inspect Hermes gateway status/logs. Do not delete `state.db`, session files or profile folders as a first-line repair.
+
+The operator runbook is [docs/OPERATIONS.md](docs/OPERATIONS.md).
+
+## Versioning and releases
+
+The version must match across:
+
+- `package.json`
+- `package-lock.json` (top-level and `packages[""]`)
+- `plugin.yaml`
+- `dashboard/manifest.json`
+
+Run `npm run version:check` before release. The generated `desktop/plugin.js` must also match `src/desktop/plugin.js` after a build.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

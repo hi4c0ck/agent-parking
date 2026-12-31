@@ -71,6 +71,7 @@ import {
 import { updateSuspension, createSuspensionState } from '../drive/suspension.js'
 import { computeRigidTransform, computeUprightSpritePose } from '../drive/car.js'
 import { getDriveSceneState } from '../drive/scene-cycle.js'
+import { aggregateCronStatus, cronStatusColor, getCronJobState, getCronTooltipPage } from '../shared/cron-status.js'
 
 const ID = 'agent-parking'
 const STORAGE_KEY = 'slots.v1'
@@ -100,6 +101,28 @@ const GATE_COLORS = {
   whatsapp: '#25d366',
   signal: '#3a76f0',
   matrix: '#eb4599',
+  whatsapp_cloud: '#25d366',
+}
+
+// Compact monogram for unknown platform adapters: colored square with
+// the first letter of the platform id. Distinct from the gear so the
+// user knows a provider exists without needing the exact icon.
+function drawGateBadge(ctx, cx, cy, size, color, label) {
+  const r = size / 2
+  ctx.save()
+  ctx.fillStyle = color || '#888'
+  ctx.fillRect(cx - r, cy - r, size, size)
+  ctx.strokeStyle = 'rgba(255,255,255,0.3)'
+  ctx.lineWidth = 1
+  ctx.strokeRect(cx - r + 0.5, cy - r + 0.5, size - 1, size - 1)
+  ctx.fillStyle = '#fff'
+  ctx.font = '700 ' + (size * 0.62) + 'px monospace'
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  const letter = (label || '?').charAt(0).toUpperCase()
+  ctx.fillText(letter, cx, cy + 0.5)
+  ctx.restore()
+  return { x: cx - r - 2, y: cy - r - 2, w: size + 4, h: size + 4 }
 }
 let gateSprite = null
 // Runtime tint: the strip bakes off-white, but pane themes (dark/light/wet)
@@ -248,25 +271,8 @@ const smoothstep = (a, b, t) => {
 // real served/parked state, real lastActive per profile — the seed
 // values below are only what paints before the first poll lands.
 function seedSlots() {
-  const t = nowSec()
-  const mk = (id, state, autoStart, idleSec) => ({
-    id,
-    state,
-    autoStart,
-    rssMB: 0,
-    lastActive: t - idleSec,
-  })
-  return [
-    mk('engine-workspace', 'active', true, 60),
-    mk('default', 'active', true, 1800),
-    mk('visionmachine', 'active', true, 3 * 3600),
-    mk('plugin-studio', 'active', false, 20 * 60),
-    mk('ironmate', 'active', true, 26 * 3600),
-    mk('nmark', 'parked', false, 9 * 86400),
-    mk('tradyme', 'parked', false, 30 * 86400),
-    mk('media-pipeline', 'parked', false, 2 * 86400),
-    mk('indiegamerockstar', 'parked', false, 14 * 86400),
-  ]
+  // No fake roster — real profiles come from the backend via SDK.
+  return []
 }
 
 function fmtMem(mb) {
@@ -854,53 +860,82 @@ function drawGateRow(ctx, cx, cy, gates, tNow, color) {
   if (!gateSprite || !gates || !gates.length) return
   const size = 8
   const gap = 2
-  const rowW = gates.length * size + (gates.length - 1) * gap
-  let x = cx - rowW
+  const colsPerRow = 12
+  const rows = Math.ceil(gates.length / colsPerRow)
+  const lastRowCols = gates.length % colsPerRow || colsPerRow
+  const firstRowCols = gates.length >= colsPerRow ? colsPerRow : gates.length
+  // Right-align based on actual content width, not the full 12-column grid.
+  const contentCols = Math.min(gates.length, colsPerRow)
+  const contentW = contentCols * size + (contentCols - 1) * gap
+  const rowH = rows * size + (rows - 1) * gap
+  const startX = cx - contentW
+  const startY = cy - rowH / 2
+  let idx = 0
   ctx.save()
-  ctx.globalAlpha = 0.55
-  ctx.fillStyle = '#101318'
-  ctx.fillRect(cx - rowW - 2, cy - size / 2 - 2, rowW + 4, size + 4)
-  ctx.globalAlpha = 1
-  ctx.imageSmoothingEnabled = false
-  for (const g of gates) {
-    const idx = g.p != null && g.p in GATE_ICON_IDX ? GATE_ICON_IDX[g.p] : 7
-    const spr = gateTinted(GATE_COLORS[g.p] || color)
-    let alpha = 1
-    if (g.s === 'down') alpha = 0.35
-    else if (g.s === 'silent') alpha = 0.18
-    else if (g.s === 'retry') alpha = 0.45 + 0.55 * Math.abs(Math.sin(tNow / 260))
-    ctx.globalAlpha = alpha
-    ctx.drawImage(spr, idx * 32, 0, 32, 32, x, cy - size / 2, size, size)
-    if (g.s === 'silent') {
-      ctx.globalAlpha = 0.5
-      ctx.fillStyle = '#e5484d'
-      ctx.fillRect(x - 1, cy - 0.5, size + 2, 1)
+  try {
+    ctx.globalAlpha = 0.55
+    ctx.fillStyle = '#101318'
+    ctx.fillRect(startX - 2, startY - 2, contentW + 4, rowH + 4)
+    ctx.globalAlpha = 1
+    ctx.imageSmoothingEnabled = false
+    for (const g of gates) {
+      const col = idx % colsPerRow
+      const row = Math.floor(idx / colsPerRow)
+      const gx = startX + col * (size + gap)
+      const gy = startY + row * (size + gap) + size / 2
+      const isKnown = g.p != null && g.p in GATE_ICON_IDX
+      let alpha = 1
+      if (g.s === 'down') alpha = 0.35
+      else if (g.s === 'silent') alpha = 0.18
+      else if (g.s === 'retry') alpha = 0.45 + 0.55 * Math.abs(Math.sin(tNow / 260))
+      ctx.globalAlpha = alpha
+      if (isKnown) {
+        const i = GATE_ICON_IDX[g.p]
+        const spr = gateTinted(GATE_COLORS[g.p] || color)
+        ctx.drawImage(spr, i * 32, 0, 32, 32, gx, gy - size / 2, size, size)
+      } else {
+        const c = GATE_COLORS[g.p] || color
+        drawGateBadge(ctx, gx + size / 2, gy, size, c, g.p)
+      }
+      if (g.s === 'silent') {
+        ctx.globalAlpha = 0.5
+        ctx.fillStyle = '#e5484d'
+        ctx.fillRect(gx - 1, gy - 0.5, size + 2, 1)
+      }
+      idx++
     }
-    x += size + gap
+  } finally {
+    ctx.restore()
   }
-  ctx.restore()
-  // hover rect = the row's own backing plate (12px tall)
-  return { x: cx - rowW - 2, y: cy - 6, w: rowW + 4, h: 12 }
+  // hover rect = the grid block
+  return { x: startX - 2, y: startY - 6, w: contentW + 4, h: rowH + 12 }
 }
 
 // Pixel clock + job count: background ops the profile owns (cron jobs).
 // Shown only when the profile owns jobs; RED + struck while the profile is
 // parked (parking silences its cron — the backend's blockedCron truth).
 const CRON_GLYPH = ['..###..', '#......#', '#..#..#', '#..####', '#......#', '#......#', '..###..']
-function drawCronMark(ctx, cx, cy, n, blocked, theme, currentProfileId) {
+
+function drawCronMark(ctx, cx, cy, n, status, theme, tNow) {
   const gs = 12
   ctx.save()
   ctx.font = '700 11px ' + (theme && theme.mono)
   const tw = ctx.measureText(String(n)).width
   const total = gs + 2 + tw
   const x0 = cx - total
+  const silenced = status === 'silenced'
+  const muted = (theme && theme.quat) || '#7c8698'
+  const glyphCol = cronStatusColor(status, muted)
+  const digitCol = status === 'idle' || status === 'unknown' ? muted : glyphCol
+  // Running is deliberately brighter/pulsing; scheduled is blue, mixed amber,
+  // inactive muted, and only a parked profile is red/struck through.
+  const pulse = status === 'running'
+    ? 0.65 + 0.35 * (0.5 + 0.5 * Math.sin((tNow || 0) / 180))
+    : 1
   ctx.globalAlpha = 0.55
   ctx.fillStyle = '#101318'
   ctx.fillRect(x0 - 2, cy - 8, total + 4, 16)
-  // glyph (clock) = current profile color (same as Drive mode); digit = theme base color
-  const glyphCol = blocked ? '#e5484d' : paintFor(currentProfileId || 'default')
-  const digitCol = blocked ? '#e5484d' : (theme && theme.quat) || '#7c8698'
-  ctx.globalAlpha = blocked ? 0.95 : 1
+  ctx.globalAlpha = (silenced ? 0.95 : 1) * pulse
   ctx.fillStyle = glyphCol
   const cell = gs / 7
   for (let r = 0; r < 7; r++) {
@@ -909,11 +944,11 @@ function drawCronMark(ctx, cx, cy, n, blocked, theme, currentProfileId) {
       if (row[c2] === '#') ctx.fillRect(x0 + c2 * cell, cy - gs / 2 + r * cell, Math.ceil(cell), Math.ceil(cell))
     }
   }
-  if (blocked) {
+  if (silenced) {
     ctx.globalAlpha = 0.5
     ctx.fillRect(x0 - 1, cy - 0.5, gs + 2, 1)
   }
-  ctx.globalAlpha = blocked ? 0.95 : 1
+  ctx.globalAlpha = (silenced ? 0.95 : 1) * pulse
   ctx.fillStyle = digitCol
   ctx.textAlign = 'left'
   ctx.textBaseline = 'middle'
@@ -928,7 +963,7 @@ function drawCronMark(ctx, cx, cy, n, blocked, theme, currentProfileId) {
 // pages by the pane's usable height, auto-rotating while the pointer
 // rests. Content comes from gwInfo (backend-observed truth); drawn after
 // the popup so it is always on top.
-function drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow) {
+function drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow, tipStart) {
   const gp = gwInfo && gwInfo.profiles ? gwInfo.profiles[tip.slotId] : null
   if (!gp) return
   const mono = theme.mono
@@ -942,16 +977,42 @@ function drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow) {
     const jobs = gp.cron || []
     if (jobs.length) {
       for (const j of jobs) {
-        let word, c
-        if (gp.parked) { word = 'SILENCED'; c = '#e5484d' }
-        else if (j.st === 'paused') { word = 'PAUSED'; c = '#e5484d' }
-        else if (j.on === false) { word = 'OFF'; c = theme.quat }
-        else if (!j.last) { word = 'NEW'; c = theme.quat }
-        else if (j.last === 'ok') { word = 'OK'; c = '#4bdd94' }
-        else { word = 'FAIL' + (j.fs > 1 ? '\u00d7' + j.fs : ''); c = '#e5484d' }
+        const state = getCronJobState(j, gp.parked)
+        const stateMeta = {
+          silenced: { word: 'SILENCED', color: '#e5484d' },
+          running: { word: 'RUNNING', color: '#4bdd94' },
+          scheduled: { word: 'SCHEDULED', color: '#58a6ff' },
+          paused: { word: 'PAUSED', color: theme.quat },
+          disabled: { word: 'OFF', color: theme.quat },
+          completed: { word: 'DONE', color: theme.quat },
+          unknown: { word: 'UNKNOWN', color: theme.quat },
+        }[state]
+        const lastStatus = String(j.last || '').toLowerCase()
+        const lastLabels = {
+          ok: 'OK',
+          delivery_queued: 'QUEUED',
+          error: 'ERROR',
+          delivery_failed: 'DELIVERY FAILED',
+          blocked_config: 'BLOCKED',
+        }
+        const lastLabel = lastStatus ? (lastLabels[lastStatus] || lastStatus.toUpperCase()) : 'never'
+        const failed = ['error', 'delivery_failed', 'blocked_config'].includes(lastStatus)
         const desc = j.d ? String(j.d).replace(/\s+/g, ' ').slice(0, 26) : ''
-        const sub = [j.lts, j.nts, desc].filter(Boolean).join(' \u00b7 ')
-        rows.push({ main: j.n || '?', word, c, sub, sc: gp.parked ? '#e5484d' : theme.quat })
+        const sub = [
+          j.s ? 'Schedule: ' + j.s : '',
+          'Last: ' + lastLabel,
+          j.lts ? 'At: ' + j.lts : '',
+          j.nts ? 'Next: ' + j.nts : '',
+          Number(j.fs) > 0 ? 'Failures: ' + j.fs : '',
+          desc,
+        ].filter(Boolean).join(' \u00b7 ')
+        rows.push({
+          main: j.n || '?',
+          word: stateMeta.word,
+          c: stateMeta.color,
+          sub,
+          sc: failed || gp.parked ? '#e5484d' : theme.quat,
+        })
       }
     } else if (gp.cronJobs > 0) {
       // serving backend predates the cron-detail fields: honest count,
@@ -961,13 +1022,13 @@ function drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow) {
   }
   if (!rows.length) return
   const pal = theme.wet ? { panel: '#1d2129', border: '#cfd6e4' } : { panel: '#f2f3f5', border: '#3a4048' }
-  ctx.save()
   const lh = 11
-  // narrow list: two-line blocks per page = what the pane height can show
-  const per = clamp(Math.floor((H - 2 * PAD - 20) / (2 * lh)), 1, 10)
-  const pages = Math.max(1, Math.ceil(rows.length / per))
-  const page = pages > 1 ? Math.floor((tNow || 0) / 900) % pages : 0
+  // The pane-owned hover timer is passed into this module-level renderer.
+  const paging = getCronTooltipPage(rows.length, H, tNow, tipStart)
+  const { perPage: per, pages, page } = paging
   const shown = rows.slice(page * per, page * per + per)
+  ctx.save()
+  try {
   ctx.font = '8px ' + mono
   let maxW = 0
   for (const r of shown) maxW = Math.max(maxW, ctx.measureText(r.main).width + 8 + ctx.measureText(r.word).width, ctx.measureText(r.sub).width + 8)
@@ -1018,7 +1079,9 @@ function drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow) {
     ctx.fillText('p' + (page + 1) + '/' + pages + ' \u00b7 auto', x + pw - 8, ly + 5)
     ctx.textAlign = 'left'
   }
-  ctx.restore()
+  } finally {
+    ctx.restore()
+  }
 }
 
 
@@ -1033,7 +1096,6 @@ function drawPopup(ctx, slot, px, py, theme, W, H, hoverBtn, hitOut, backendDown
   const labels = [
     { id: 'toggle', label: slot.state === 'active' ? 'Unpark' : 'Park' },
     { id: 'new', label: 'New Chat' },
-    { id: 'last', label: 'Last Chat' },
   ]
   // Confirmed override: only for a live profile whose last activity is
   // inside the backend's recent window, and only for park (wake has no
@@ -1100,21 +1162,11 @@ function drawPopup(ctx, slot, px, py, theme, W, H, hoverBtn, hitOut, backendDown
     const cx = x + pw / 2
     const cy = by + btnH / 2 + 3.5
     const pcol = hov ? pal.btnTextHov : pal.btnText
-    let drew = false
-    if (b.id === 'toggle') {
-      drew = drawIconPixel(ctx, slot.state === 'active' ? ICON_UNPARK : ICON_PARK, cx, cy, btnH * 0.66, pcol)
-    } else if (b.id === 'new') {
-      drew = drawIconPixel(ctx, ICON_NEW_CHAT, cx, cy, btnH * 0.66, pcol)
-    } else if (b.id === 'last') {
-      drew = drawIconPixel(ctx, ICON_LAST_CHAT, cx, cy, btnH * 0.66, pcol)
-    } else if (b.id === 'force') {
-      drew = drawIconPixel(ctx, ICON_FORCE_PARK, cx, cy, btnH * 0.66, pcol)
-    }
-    if (!drew) {
-      ctx.font = '700 10px ' + theme.mono
-      ctx.fillStyle = pcol
-      ctx.fillText(b.label, cx, cy)
-    }
+    ctx.font = '700 10px ' + theme.mono
+    ctx.fillStyle = pcol
+    ctx.textAlign = 'center'
+    ctx.fillText(b.label, cx, cy)
+    ctx.textAlign = 'left'
     btns.push({ id: b.id, x: bx, y: by, w: bw, h: btnH })
   })
   ctx.restore()
@@ -1302,6 +1354,7 @@ const ICON_ZOO = 2
 const ICON_FX = 3
 const ICON_RELOAD = 4
 const ICON_COMPACT = 5
+const ICON_FLEET = 11
 const ICON_PARK = 6
 const ICON_UNPARK = 7
 const ICON_NEW_CHAT = 8
@@ -1388,6 +1441,11 @@ function drawIconPixel(ctx, idx, cx, cy, size, color) {
       ctx.beginPath(); ctx.arc(12, 17, 1.2, 0, Math.PI * 2); ctx.fill()
       ctx.strokeStyle = color
       ctx.lineWidth = 2
+      break
+    case 11: // fleet: three people
+      ctx.beginPath(); ctx.arc(8, 8, 3, 0, Math.PI * 2); ctx.fill()
+      ctx.beginPath(); ctx.arc(16, 8, 3, 0, Math.PI * 2); ctx.fill()
+      ctx.beginPath(); ctx.arc(12, 16, 3, 0, Math.PI * 2); ctx.fill()
       break
   }
   ctx.restore()
@@ -1542,7 +1600,7 @@ function avatarImage(id, appAv) {
       if (!dataUrl) {
         e.failed = true
         e.retryAt = Date.now() + 4000
-        if (!e.logged) { e.logged = true; parkErr('avatar load failed:', id) }
+        // Missing avatar is expected (fallback to orb) — don't spam console
         return
       }
       const img = new Image()
@@ -1569,7 +1627,8 @@ function avatarImage(id, appAv) {
         if (avatarCache.get(key) !== e) { img.onload = null; img.onerror = null; img.removeAttribute('src'); return }
         e.failed = true
         e.retryAt = Date.now() + 4000
-        if (!e.logged) { e.logged = true; parkErr('avatar load failed:', id) }
+        // Image decode failure — log once
+        if (!e.logged) { e.logged = true; parkErr('avatar decode failed:', id) }
         img.onload = null
         img.onerror = null
         img.removeAttribute('src')
@@ -1588,10 +1647,15 @@ function avatarImage(id, appAv) {
 }
 
 async function fetchAvatarDataUrl(id, useApp) {
-  if (!REST) return null
-  const data = await park_rest('/avatar/' + encodeURIComponent(id) + (useApp ? '?app=1' : ''))
-  if (!data || data.ok !== true || !data.dataUrl) return null
-  return data.dataUrl
+  try {
+    if (typeof host.request === 'function') {
+      const result = await host.request('profiles.get_asset', { name: id, asset: 'avatar' })
+      if (result && result.found && result.data) return result.data
+    }
+  } catch (e) {
+    // RPC unavailable — fall back to orb
+  }
+  return null
 }
 
 function pruneProfileVisualCaches(slots) {
@@ -1813,7 +1877,7 @@ function drawCritter(ctx, c, tNow) {
 }
 
 
-function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, creatures, fades, popup, hoverBtn, backendDown, plateFalls, driveUi, gwInfo, zoo, tip, effectsOn, compactOn = false) {
+function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, creatures, fades, popup, hoverBtn, backendDown, plateFalls, driveUi, gwInfo, zoo, tip, tipStart, effectsOn, compactOn = false) {
   const mono = theme.mono
   const activeSlots = slots.filter((s) => s.state === 'active')
   if (hitOut) {
@@ -1849,55 +1913,81 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
     ctx.fillText(value, hx + 10 + lw, 13.5)
     hx += w + 6
   }
-  // GW chip = the ONE total gateway footprint from the backend
-  // (private commit preferred: working set swings under OS trimming).
-  // "≈" prefix = stale payload (poll failing: gateway ensure/starting).
-  // Older callers pass no gwInfo -> honest dash, never a summed fake.
-  const gwVal =
-    gwInfo && (gwInfo.privateMB || gwInfo.rssMB)
-      ? (gwInfo.staleAt ? '≈' : '') + fmtMem(gwInfo.privateMB || gwInfo.rssMB)
-      : '—'
-  if (!compactOn) {
+  // /status is nested under globalMetrics on the lifecycle-roster wrapper.
+  // Read the actual backend sample here; the old root-level lookup always
+  // missed it and rendered an em dash even when RSS/private memory existed.
+  const globalMetrics = gwInfo && gwInfo.globalMetrics ? gwInfo.globalMetrics : gwInfo
+  const memoryMB = globalMetrics && Number.isFinite(globalMetrics.privateMB) && globalMetrics.privateMB > 0
+    ? globalMetrics.privateMB
+    : globalMetrics && Number.isFinite(globalMetrics.rssMB) && globalMetrics.rssMB > 0
+      ? globalMetrics.rssMB
+      : null
+  const gwVal = memoryMB !== null
+    ? (globalMetrics.staleAt ? '≈' : '') + fmtMem(memoryMB)
+    : '—'
+  const realSlots = slots.filter((s) => s && !s.placeholder)
+  const parkedCount = realSlots.filter((s) => s.state === 'parked').length
+  if (compactOn) {
+    // Keep gateway memory and parked/total visible in the compact strip.
+    const compactStat = (label, value) => {
+      ctx.font = '7px ' + mono
+      const labelWidth = ctx.measureText(label).width
+      ctx.font = '600 8px ' + mono
+      const valueWidth = ctx.measureText(value).width
+      ctx.fillStyle = theme.quat
+      ctx.fillText(label, hx, 13.5)
+      ctx.fillStyle = theme.sec
+      ctx.fillText(value, hx + labelWidth + 3, 13.5)
+      hx += labelWidth + valueWidth + 12
+    }
+    compactStat('GW', gwVal)
+    compactStat('PARK', parkedCount + '/' + realSlots.length)
+  } else {
     chip('GW', gwVal)
-    chip('ON', activeSlots.length + '/' + slots.length)
+    chip('ON', activeSlots.length + '/' + realSlots.length)
     // GATE = observed live adapters fleet-wide (up/total) — shown only when
     // the fleet actually has tracked gateways; CRON = jobs silenced by
     // parking, shown only when non-zero (honest, no permanent clutter).
-    const fleet = gwInfo && gwInfo.fleet
+    const fleet = globalMetrics && globalMetrics.fleet
     if (fleet && fleet.gates && fleet.gates.total > 0) chip('GATE', fleet.gates.up + '/' + fleet.gates.total)
     if (fleet && fleet.blockedCron > 0) chip('CRON', '\u2715' + fleet.blockedCron)
   }
   // Tight icon-sized toolbar buttons (solidly visible, 22px).
   const S = 22
   const btnIdle = drawButton(ctx, W - PAD - S, 4, S, 'PARK IDLE >24H', theme, false, hoverBtn === 'parkIdle', ICON_PARK_IDLE)
-  const btnAdd = drawButton(ctx, W - PAD - S - 6 - S, 4, S, '+ CUR', theme, false, hoverBtn === 'addCur', ICON_ADD_CUR)
   // ZOO button: suspends ambient critters. Filled = on, outline = off.
   const zooOn = !!(zoo && zoo.on)
   const btnZooW = S
-  const btnZoo = drawButton(ctx, W - PAD - S - 6 - S - 6 - btnZooW, 4, btnZooW, 'ZOO', theme, zooOn, hoverBtn === 'zoo', ICON_ZOO)
+  const btnZoo = compactOn ? null : drawButton(ctx, W - PAD - S - 6 - S - 6 - btnZooW, 4, btnZooW, 'ZOO', theme, zooOn, hoverBtn === 'zoo', ICON_ZOO)
   // FX button: hides profile discs/orbs/icons + fuel columns. Filled = effects on.
   const btnFxW = S
-  const btnFx = drawButton(ctx, W - PAD - S - 6 - S - 6 - btnZooW - 6 - btnFxW, 4, btnFxW, 'FX', theme, effectsOn, hoverBtn === 'fx', ICON_FX)
+  const btnFx = compactOn ? null : drawButton(ctx, W - PAD - S - 6 - S - 6 - btnZooW - 6 - btnFxW, 4, btnFxW, 'FX', theme, effectsOn, hoverBtn === 'fx', ICON_FX)
   // DRIVE button: pixel spoiler-car glyph; the dot at its left is a radio
   // toggle for the drive palette source — filled dark-goldenrod yellow by
   // default (art-deco gold palette on), profile paint when toggled off.
   const driveUiX = driveUi || { palette: 'gold', profileId: 'default' }
   const driveBtnW = 76
-  const driveBtnX = W - PAD - S - 6 - S - 6 - btnZooW - 6 - btnFxW - 6 - driveBtnW
+  const driveBtnX = compactOn ? 0 : W - PAD - S - 6 - S - 6 - btnZooW - 6 - btnFxW - 6 - driveBtnW
   // RLD = reload visual caches (avatars / baked car sprites / tints) from
   // disk without stopping the render loop (invalidateVisualCaches).
   const btnReloadW = S
-  const btnReload = drawButton(ctx, driveBtnX - 6 - btnReloadW, 4, btnReloadW, 'RLD', theme, false, hoverBtn === 'reload', ICON_RELOAD)
+  const btnReloadX = compactOn ? W - PAD - 2 * S - 6 : driveBtnX - 6 - btnReloadW
+  const btnReload = drawButton(ctx, btnReloadX, 4, btnReloadW, 'RLD', theme, false, hoverBtn === 'reload', ICON_RELOAD)
   // CMP/FULL: toggle compact mode — hides lot geometry, keeps header +
   // metrics + toolbar buttons. Persisted to localStorage.
   const btnCompactW = S
-  const btnCompactX = driveBtnX - 6 - btnReloadW - 6 - btnCompactW
+  const btnCompactX = compactOn ? W - PAD - 3 * S - 12 : driveBtnX - 6 - btnReloadW - 6 - btnCompactW
   const btnCompact = drawButton(ctx, btnCompactX, 4, btnCompactW, compactOn ? 'FULL' : 'CMP', theme, compactOn, hoverBtn === 'compact', ICON_COMPACT)
-  const btnDrive = drawButton(ctx, driveBtnX, 4, driveBtnW, '', theme, false, hoverBtn === 'drive')
+  // FLEET: opens the fleet permissions dialog (only the default controller profile may save).
+  const btnFleetW = S
+  const btnFleetX = compactOn ? W - PAD - 4 * S - 18 : btnCompactX - 6 - btnFleetW
+  const btnFleet = drawButton(ctx, btnFleetX, 4, btnFleetW, 'FLEET', theme, false, hoverBtn === 'fleet', ICON_FLEET)
+  const btnDrive = compactOn ? null : drawButton(ctx, driveBtnX, 4, driveBtnW, '', theme, false, hoverBtn === 'drive')
   const radioRect = { x: driveBtnX + 2, y: 4.5, w: 16, h: 17 }
   const radioCx = driveBtnX + 10
   const radioCy = 13
   const radioCol = driveUiX.palette === 'gold' ? '#D4AF37' : paintFor(driveUiX.profileId || 'default')
+  if (!compactOn) {
   ctx.save()
   ctx.strokeStyle = radioCol
   ctx.lineWidth = 1.4
@@ -1925,20 +2015,23 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
   ctx.textBaseline = 'middle'
   ctx.fillText('DRIVE', driveBtnX + 46, 12.5)
   ctx.restore()
+  }
   if (hitOut) {
-      // radio rect first: handleClick takes the first hit, so the palette
-      // toggle wins inside its sub-rect, the rest of the button drives.
+    if (!compactOn) {
       hitOut.buttons.push(
         { id: 'drivePalette', rect: radioRect, label: 'DRIVE palette' },
         { id: 'drive', rect: btnDrive, label: 'DRIVE' },
-        { id: 'reload', rect: btnReload, label: 'Reload caches' },
         { id: 'zoo', rect: btnZoo, label: 'ZOO effects' },
-        { id: 'fx', rect: btnFx, label: 'FX mode' },
-        { id: 'parkIdle', rect: btnIdle, label: 'PARK IDLE >24H' },
-        { id: 'addCur', rect: btnAdd, label: 'Add current' },
-        { id: 'compact', rect: btnCompact, label: compactOn ? 'Full view' : 'Compact' }
+        { id: 'fx', rect: btnFx, label: 'FX mode' }
       )
     }
+    hitOut.buttons.push(
+      { id: 'reload', rect: btnReload, label: 'Reload caches' },
+      { id: 'parkIdle', rect: btnIdle, label: 'PARK IDLE >24H' },
+      { id: 'compact', rect: btnCompact, label: compactOn ? 'Full view' : 'Compact' },
+      { id: 'fleet', rect: btnFleet, label: 'Fleet Access' }
+    )
+  }
     ctx.restore()
     if (compactOn) return 0
 
@@ -2264,7 +2357,7 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
           cronX = x + BAY_W - 8
           cronY = topRow ? y + 9 : y + rowH - 9
         }
-        const crect = drawCronMark(ctx, cronX, cronY, cj, !!(gp && gp.parked), theme, driveUiX.profileId)
+        const crect = drawCronMark(ctx, cronX, cronY, cj, aggregateCronStatus(gp && gp.cron, gp && gp.parked), theme, tNow)
         if (crect && hitOut) hitOut.crons.set(slot.id, crect)
       }
 
@@ -2312,11 +2405,11 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
     ctx.restore()
   }
   if (popup) {
-    const pSlot = slots.find((s) => s.id === popup.id)
+    const pSlot = popup.slot || slots.find((s) => s.id === popup.id)
     if (pSlot) drawPopup(ctx, pSlot, popup.x, popup.y, theme, W, H, hoverBtn, hitOut, backendDown)
   }
   // hover tooltip on top of everything (gate row / cron mark details)
-  if (tip) drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow)
+  if (tip) drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow, tipStart)
   return maxScroll
 
 }
@@ -2475,7 +2568,6 @@ function pxRect(ctx, x, y, w, h, col, alpha) {
     const img = new Image()
     img.src = DRIVE_CAR_IMAGE_PATH
     img.onload = () => {
-      console.log('[drive] external car image loaded', img.naturalWidth, 'x', img.naturalHeight)
       const sourceW = img.naturalWidth || img.width
       const sourceH = img.naturalHeight || img.height
       const downsample = Math.min(1, 1024 / Math.max(sourceW, sourceH))
@@ -3263,7 +3355,6 @@ function drawDrive(ctx, W, H, theme, tNow, opts, hitOut) {
     )
   }
 
-  ctx.restore()
 
   // One world-locked stream for both grass and roadside objects.
   // rel spans behind the camera (-12m) through the far scene (+108m);
@@ -4057,13 +4148,8 @@ function ParkingPane() {
       typeof gatewayValue === 'object' &&
       (gatewayValue.connected === false || gatewayValue.state === 'down' || gatewayValue.state === 'error'))
 
-  const [slots, setSlots] = useState(() => {
-    try {
-      const saved = ctx_storage_get()
-      if (Array.isArray(saved) && saved.length > 0) return saved
-    } catch (e) { /* storage unavailable: fall through to seed */ }
-    return seedSlots()
-  })
+  // Do not hydrate stale profile identities or activity from local storage.
+  const [slots, setSlots] = useState(() => [])
 
   // Always an even bay count: odd profile counts get a 'P' placeholder bay.
   const displaySlots =
@@ -4072,12 +4158,19 @@ function ParkingPane() {
       : slots
   const slotsRef = useRef(slots)
   const forceRef = useRef(new Map()) // profile -> true when an explicit interrupt was confirmed
+  const modeRef = useRef(new Map()) // profile -> 'bulk_idle' | 'manual'
   slotsRef.current = displaySlots
   const scrollRef = useRef(0)
   const maxScrollRef = useRef(0)
   const animsRef = useRef(new Map())
   const fadesRef = useRef(new Map())
   const popupRef = useRef(null)
+  const tipStartRef = useRef(0)
+  // Tracks the currently hovered bay-target (kind+slotId) so a fresh hover
+  // restarts the tooltip pagination at page 0 (see drawHoverTip). cron/gate
+  // tooltips are hover-only, so this — not tipStartRef's car-click default —
+  // is what drives the auto-rotation page index.
+  const lastTipRef = useRef(null)
   const fallsRef = useRef(new Map())
   const mouseRef = useRef(null)
   const hoverRef = useRef(null)
@@ -4114,6 +4207,10 @@ function ParkingPane() {
   // The pane height is statically registered by Hermes, so this only
   // hides contents — the reserved strip must be resized manually.
   const compactRef = useRef(null)
+  // Fleet Access dialog state (React, DOM overlay).
+  const [fleetAccess, setFleetAccess] = useState(null) // null = closed, object = open with data
+  const [fleetSaving, setFleetSaving] = useState(false)
+  const [fleetError, setFleetError] = useState('')
   if (!compactRef.current) {
     let on = false
     try {
@@ -4263,54 +4360,196 @@ function ParkingPane() {
   // slot's then-current state, so a click queued behind its own
   // inverse correctly toggles back. animWaiters resolve from the
   // rAF loop's finalize() when that car's animation lands.
+  // SDK roster: keep the original active-source profile inventory.
+  // The default profile is the fleet controller when available, but it is
+  // not a prerequisite for discovering or drawing the roster.
+  const controllerRouteRef = useRef(null)
+  const routesByProfileRef = useRef(new Map())
+  const sourceConnectionRef = useRef(null)
+  const controllerRouteErrorRef = useRef('')
+  const rosterErrorRef = useRef('')
+  const statusErrorRef = useRef('')
+  const loadSdkRoster = async () => {
+    if (
+      typeof host.profiles?.list !== 'function' ||
+      typeof host.profileRoutes !== 'function'
+    ) {
+      throw new Error('Hermes 1.1.2 profile routing API unavailable')
+    }
+    const connectionId = host.state?.connectionId?.get?.()
+    if (typeof connectionId !== 'string' || !connectionId.trim()) {
+      throw new Error('Active Hermes connection unavailable; refusing unscoped routing')
+    }
+    const [result, routes] = await Promise.all([
+      host.profiles.list({ connectionId }),
+      host.profileRoutes(connectionId),
+    ])
+    if (!result || !Array.isArray(result.profiles)) {
+      throw new Error('Invalid profiles.list response')
+    }
+    if (!Array.isArray(routes)) {
+      throw new Error('Invalid profileRoutes response')
+    }
+    const matches = routes.filter((route) =>
+      route && route.connectionId === connectionId && route.targetProfile === 'default'
+    )
+    const direct = matches.filter((route) => route.profile === 'default')
+    const controller =
+      direct.length === 1
+        ? direct[0]
+        : direct.length === 0 && matches.length === 1
+          ? matches[0]
+          : null
+    controllerRouteRef.current = controller
+    sourceConnectionRef.current = connectionId
+    // Index routes by profile name so runToggle can route to the target
+    // profile's own route instead of the hardcoded 'default' controller route.
+    routesByProfileRef.current = new Map()
+    for (const r of (routes || [])) {
+      if (r && typeof r.profile === 'string') {
+        routesByProfileRef.current.set(r.profile, r)
+      }
+    }
+    controllerRouteErrorRef.current = controller
+      ? ''
+      : `No unique default lifecycle controller on connection ${connectionId}`
+    // In a multiplexed setup the desktop host may report `name: 'default'` for every
+    // served profile (the connection rides the default controller). Derive the real
+    // profile name from the profile's path (which is unique per profile) so the roster
+    // keeps distinct, server-addressable ids instead of collapsing to 'default'.
+    const profileNameFromPath = (p) => {
+      const path = String((p && p.path) || '')
+      const m = path.match(/[\\\\/]profiles[\\\\/]+([^\\\\/]+)[\\\\/]*$/i)
+      if (m && m[1]) return m[1]
+      return 'default'
+    }
+    const _rosterResult = result.profiles
+      .map((p) => {
+        if (!p) return null
+        const realName =
+          (typeof p.name === 'string' && p.name && p.name !== 'default')
+            ? p.name
+            : profileNameFromPath(p)
+        if (!/^[a-z0-9][a-z0-9_-]*$/.test(realName)) return null
+        return { id: realName, displayName: p.display_name || realName, model: p.model || '', provider: p.provider || '', hasAvatar: Boolean(p.has_avatar) }
+      })
+      .filter(Boolean)
+    // STAGE 2: roster result
+    try {
+      // roster loaded
+    } catch (e) {}
+    return _rosterResult
+  }
   const toggleQueueRef = useRef([])
   const queueWorkerRef = useRef(false)
   const animWaitersRef = useRef(new Map())
-  const refreshStatus = async (freshAppAvatars = false) => {
-    // The pane->host->gateway chain can transiently fail ("gateway
-    // ensure timed out", "Gateway starting (deadline)"): retry with a
-    // short backoff instead of dropping the whole poll cycle.
-    let st = null
-    const path = freshAppAvatars ? '/status?freshAppAvatars=1' : '/status'
-    for (let attempt = 0; attempt < 3; attempt++) {
-      if (!aliveRef.current) return null
-      st = await park_rest(path)
-      if (st && st.profiles) break
-      await sleep(1200 * (attempt + 1))
-    }
-    if (!aliveRef.current) return null
-    if (!st || !st.profiles) {
-      // Keep the LAST GOOD payload but mark it stale — the chip shows
-      // "≈" so the operator knows this figure is aging, never silently
-      // freezing. Slots keep their truth; the next 15s tick retries.
-      if (gwRef.current) gwRef.current = { ...gwRef.current, staleAt: nowSec() }
+  const refreshStatus = async () => {
+    let roster = []
+    try { roster = await loadSdkRoster() } catch (e) {
+      const reason = (e && e.message) ? String(e.message) : String(e)
+      if (rosterErrorRef.current !== reason) {
+        rosterErrorRef.current = reason
+        host.notify({ kind: 'warning', message: `parking: profile roster unavailable — ${reason}` })
+      }
+      if (gwRef.current && gwRef.current.globalMetrics) {
+        gwRef.current = { ...gwRef.current, globalMetrics: {
+          ...gwRef.current.globalMetrics,
+          staleAt: gwRef.current.globalMetrics.staleAt || nowSec(),
+        } }
+      }
       return null
     }
-    gwRef.current = st
+    rosterErrorRef.current = ''
+    if (!aliveRef.current) return null
+    let snapshots = {}
+    let lifecycleStatusError = ''
+    const route = controllerRouteRef.current
+    if (!route || typeof host.requestProfile !== 'function') {
+      lifecycleStatusError = controllerRouteErrorRef.current || 'Lifecycle controller unavailable'
+    } else {
+      try {
+        const response = await host.requestProfile(
+          route,
+          'plugin.agent-parking.lifecycle.status',
+          { profiles: roster.map((p) => p.id) },
+          20000,
+          { spawnPriority: 'background' }
+        )
+        if (response && response.ok === true && response.profiles && typeof response.profiles === 'object') {
+          snapshots = response.profiles
+        } else {
+          lifecycleStatusError = (response && (response.error || response.code)) || 'Lifecycle status returned no profile states'
+        }
+      } catch (e) {
+        lifecycleStatusError = (e && e.message) ? String(e.message) : String(e)
+      }
+    }
+    if (lifecycleStatusError) {
+      if (statusErrorRef.current !== lifecycleStatusError) {
+        statusErrorRef.current = lifecycleStatusError
+        host.notify({ kind: 'warning', message: `parking: lifecycle status unavailable — ${lifecycleStatusError}` })
+      }
+    } else statusErrorRef.current = ''
+    const st = await park_rest('/status')
+    // Merge lifecycle snapshots into gwRef so per-profile data (gates, cron,
+    // cronJobs, parked/served) is available for all authorized profiles.
+    // REST /status is scoped to the default backend only and must not
+    // overwrite the fleet roster.
+    const prevGw = gwRef.current || {}
+    const prevProfiles = (prevGw.profiles && typeof prevGw.profiles === 'object') ? prevGw.profiles : {}
+    const mergedProfiles = { ...prevProfiles }
+    for (const [pid, snap] of Object.entries(snapshots || {})) {
+      const s = snap || {}
+      mergedProfiles[pid] = {
+        ...(mergedProfiles[pid] || {}),
+        parked: s.parked === true,
+        served: s.served === true,
+        state: s.state || 'unknown',
+        mode: s.mode || 'unknown',
+        lastActive: Number.isFinite(s.lastActive) ? s.lastActive : (mergedProfiles[pid] && mergedProfiles[pid].lastActive),
+        cron: Array.isArray(s.cron) ? s.cron : (mergedProfiles[pid] && mergedProfiles[pid].cron) || [],
+        cronJobs: Number.isFinite(s.cronJobs) ? s.cronJobs : (mergedProfiles[pid] && mergedProfiles[pid].cronJobs) || 0,
+        gates: Array.isArray(s.gates) ? s.gates : (mergedProfiles[pid] && mergedProfiles[pid].gates) || [],
+        authorized: s.authorized === true,
+        rssMB: Number.isFinite(s.rssMB) ? s.rssMB : (mergedProfiles[pid] && mergedProfiles[pid].rssMB),
+      }
+    }
+    const nextGw = { ...prevGw, profiles: mergedProfiles }
+    // Keep the last gateway-wide memory sample on transport failures and mark
+    // that sample stale; a successful /status call refreshes it.
+    if (st && st.ok === true) {
+      nextGw.globalMetrics = { ...st, staleAt: null }
+    } else if (prevGw.globalMetrics) {
+      nextGw.globalMetrics = { ...prevGw.globalMetrics, staleAt: prevGw.globalMetrics.staleAt || nowSec() }
+    }
+    gwRef.current = nextGw
+    const local = st && st.profiles ? (st.profiles[currentProfile] || {}) : {}
     setSlots((prev) => {
       const byId = new Map(prev.map((s) => [s.id, s]))
-      const merge = (name) => {
-        const p = st.profiles[name]
-        const old = byId.get(name)
-        // A slot with a queued/running toggle keeps its UI state: the
-        // backend truth flips the moment its REST call lands, ~1-2s
-        // BEFORE the drive animation finishes — reconciling mid-flight
-        // pops the car pose. The queue worker re-syncs after landing.
-        const busy = pendingRef.current.has(name) || animsRef.current.has(name)
-        return {
-          ...(old || {}),
-          id: name,
-          state: busy && old ? old.state : p.parked ? 'parked' : 'active',
-          mode: p.mode || 'multiplex',
-          autoStart: old ? old.autoStart : false,
-          rssMB: p.rssMB || 0,
-          lastActive: p.lastActive ? Math.floor(p.lastActive) : old && old.lastActive ? old.lastActive : null,
-        }
-      }
-      // keep the owner's bay order for known profiles, append new ones
-      const out = prev.filter((s) => st.profiles[s.id]).map((s) => merge(s.id))
-      for (const name of Object.keys(st.profiles)) if (!byId.has(name)) out.push(merge(name))
-      return out.length ? out : prev
+      return roster.map((row) => {
+        const p = snapshots[row.id] || {}
+        const hasSnapshot = Object.prototype.hasOwnProperty.call(snapshots, row.id)
+        const localProfile = st && st.profiles ? st.profiles[row.id] : null
+        const localState = localProfile
+          ? (localProfile.parked ? 'parked' : (localProfile.served ? 'active' : 'unknown'))
+          : 'unknown'
+        const statusError = p.error || (p.authorized === false
+          ? 'Fleet access is disabled or this profile is not in the default controller allow-list'
+          : (!hasSnapshot ? lifecycleStatusError : null))
+        const old = byId.get(row.id)
+        const busy = pendingRef.current.has(row.id) || animsRef.current.has(row.id)
+        const lastValue = Number.isFinite(p.lastActive) ? p.lastActive : (localProfile && localProfile.lastActive)
+        const lastActive = Number.isFinite(lastValue) && lastValue > 0 ? Math.floor(lastValue) : null
+        return { ...(old || {}), id: row.id, displayName: row.displayName,
+          state: busy && old ? old.state : (p.state === 'active' || p.state === 'parked' ? p.state : localState),
+          mode: p.mode || (localProfile && localProfile.mode) || 'unknown', autoStart: false,
+          rssMB: row.id === currentProfile ? (local.rssMB || 0) : 0,
+          lastActive, hasAvatar: row.hasAvatar,
+          cron: Array.isArray(p.cron) ? p.cron : ((localProfile && localProfile.cron) || []),
+          cronJobs: Number.isFinite(p.cronJobs) ? p.cronJobs : ((localProfile && localProfile.cronJobs) || 0),
+          authorized: p.authorized === true || Boolean(localProfile),
+          statusError: typeof statusError === 'string' ? statusError : null }
+      })
     })
     return st
   }
@@ -4328,56 +4567,46 @@ function ParkingPane() {
   // finalize -> next. A second click on a still-QUEUED id cancels it
   // (park+unpark pair nets to zero); a click on the RUNNING id queues
   // its inverse, resolved from fresh state when dequeued.
-  const waitForParkOperation = async (operationId) => {
-    const deadline = Date.now() + 70000
-    while (aliveRef.current && Date.now() < deadline) {
-      const snapshot = await park_rest(`/operations/${encodeURIComponent(operationId)}`)
-      if (!aliveRef.current) return null
-      if (!snapshot || !snapshot.ok || !snapshot.operation) {
-        return { ok: false, error: snapshot && snapshot.error ? snapshot.error : 'operation status unavailable' }
-      }
-      const operation = snapshot.operation
-      if (operation.status === 'completed' || operation.status === 'failed') {
-        return operation.result || { ok: false, error: 'operation finished without a result' }
-      }
-      await sleep(650)
-    }
-    return aliveRef.current
-      ? { ok: false, error: 'park/wake is still running; refresh status before retrying' }
-      : null
-  }
-
   const runToggle = async (id) => {
+    if (id === 'default') {
+      host.notify({ kind: 'warning', message: 'parking: the default profile cannot be parked or woken' })
+      return
+    }
     const slot = slotsRef.current.find((s) => s.id === id)
     if (!slot || slot.placeholder) return
     if (gwDown || slot.health === 'down') {
-      host.notify({ kind: 'warning', message: `parking: ${id} unavailable — backend down, operation blocked` })
+      host.notify({ kind: 'warning', message: `parking: ${id} unavailable — backend down` })
+      return
+    }
+    if (slot.state !== 'active' && slot.state !== 'parked') {
+      host.notify({ kind: 'warning', message: `parking: ${id} is not controllable — ${slot.statusError || 'state is unknown; refusing lifecycle action'}` })
+      refreshStatus()
       return
     }
     const leaving = slot.state === 'active'
-    if (!REST) {
-      host.notify({ kind: 'warning', message: `parking: backend unavailable (ctx.rest missing — enable the agent-parking backend in plugins.enabled) — ${id} NOT ${leaving ? 'parked' : 'woken'}` })
-      return
-    }
-    // NOTE: the field is named `target`, NOT `profile` — the native
-    // dashboard ticket gate rejects any request whose body.profile
-    // differs from the ticket's own profile (403 profile_scope_mismatch),
-    // and this pane legitimately acts on OTHER profiles. Our route's
-    // parameter is a parking target, not a scope selector.
-    // `interrupt` is only ever set by an explicit in-pane confirmation
-    // (popup button), never by a plain toggle: the backend's recent-activity
-    // guard stays the default and the UI cannot bypass it silently.
     const force = forceRef.current.get(id) === true
     forceRef.current.delete(id)
-    const submitted = leaving
-      ? await park_rest('/park', { target: id, interrupt: force })
-      : await park_rest('/wake', { target: id })
-    const res = submitted && submitted.accepted && submitted.operationId
-      ? await waitForParkOperation(submitted.operationId)
-      : submitted
+    const mode = modeRef.current.get(id) || 'manual'
+    modeRef.current.delete(id)
+    // Route through the default controller's own route (the RPC handler is
+    // registered in the default profile's plugin). The operation target is
+    // passed as target_profile so Hermes's routing layer cannot overwrite it.
+    const route = controllerRouteRef.current
+    if (!route || typeof host.requestProfile !== 'function') {
+      host.notify({ kind: 'warning', message: `parking: lifecycle controller unavailable — ${id} was not changed` })
+      return
+    }
+    let res = null
+    try {
+      res = await host.requestProfile(route, 'plugin.agent-parking.lifecycle.submit',
+        { action: leaving ? 'park' : 'wake', target_profile: id, interrupt: force, mode },
+        75000, { spawnPriority: 'foreground' })
+    } catch (e) {
+      res = { ok: false, error: (e && e.message) ? String(e.message) : String(e) }
+    }
     if (!aliveRef.current) return
-    if (!res || !res.ok) {
-      const why = (res && (res.error || res.refused)) || 'backend unreachable'
+    if (res?.ok !== true || res?.verified !== true) {
+      const why = res?.error || res?.code || 'target state was not verified'
       host.notify({ kind: 'warning', message: `parking: ${leaving ? 'park' : 'wake'} ${id} failed — ${why}` })
       refreshStatus()
       return
@@ -4386,13 +4615,9 @@ function ParkingPane() {
     const dur = leaving ? LEAVE_MS : ARRIVE_MS
     const landed = new Promise((resolve) => animWaitersRef.current.set(id, resolve))
     animsRef.current.set(id, { phase, t0: performance.now(), dur, delay: 0 })
-    // Settle when the rAF loop's finalize lands this car. The safety
-    // timeout covers a paused rAF (hidden pane): the queue must never
-    // stall forever — a stale anim entry finalizes on the next frame.
     await Promise.race([landed, sleep(dur + 2500)])
     animWaitersRef.current.delete(id)
     if (!aliveRef.current) return
-    // re-sync slot truth from the backend right after the animation lands
     later(refreshStatus, 500)
   }
 
@@ -4423,9 +4648,12 @@ function ParkingPane() {
       host.notify({ kind: 'warning', message: `parking: ${id} unavailable — backend down, operation blocked` })
       return
     }
-    if (!REST) {
-      const leaving = slot.state === 'active'
-      host.notify({ kind: 'warning', message: `parking: backend unavailable (ctx.rest missing — enable the agent-parking backend in plugins.enabled) — ${id} NOT ${leaving ? 'parked' : 'woken'}` })
+    if (typeof host.requestProfile !== 'function' || !controllerRouteRef.current) {
+      host.notify({ kind: 'warning', message: `parking: source-qualified lifecycle controller unavailable — ${id} was not changed` })
+      return
+    }
+    if (slot.state !== 'active' && slot.state !== 'parked') {
+      host.notify({ kind: 'warning', message: `parking: ${id} is not controllable — ${slot.statusError || 'state is unknown; refusing lifecycle action'}` })
       return
     }
     const q = toggleQueueRef.current
@@ -4435,52 +4663,101 @@ function ParkingPane() {
       q.splice(qi, 1)
       pendingRef.current.delete(id)
       forceRef.current.delete(id)
+      modeRef.current.delete(id)
       return
     }
     if (opts && opts.interrupt) forceRef.current.set(id, true)
+    if (opts && opts.mode) modeRef.current.set(id, opts.mode)
     q.push(id)
     pendingRef.current.add(id)
     pumpQueue()
   }
 
   const parkIdle = () => {
-    if (gwDown) {
-      host.notify({ kind: 'warning', message: 'parking: backend down — bulk park blocked' })
+    const now = nowSec()
+    const candidates = slotsRef.current.filter((slot) => slot && !slot.placeholder && slot.id !== 'default' &&
+      slot.state === 'active' && Number.isFinite(slot.lastActive) && now - slot.lastActive > 24 * 60 * 60 &&
+      !pendingRef.current.has(slot.id))
+    if (!candidates.length) {
+      host.notify({ kind: 'info', message: 'parking: no profiles have a verified idle age greater than 24 hours' })
       return
     }
-    if (!gwRef.current || gwRef.current.staleAt) {
-      // idle ages come from the backend's state.db read; without a fresh
-      // status payload they would be seed-stale — refuse, don't guess.
-      host.notify({ kind: 'warning', message: 'parking: fresh backend status required — bulk park blocked' })
-      return
-    }
-    const t = nowSec()
-    const targets = slotsRef.current.filter(
-      (s) =>
-        !s.placeholder &&
-        s.state === 'active' &&
-        s.id !== currentProfileRef.current &&
-        s.health !== 'down' &&
-        t - (s.lastActive || t) > IDLE_PARK_SEC &&
-        !animsRef.current.has(s.id) &&
-        !pendingRef.current.has(s.id),
-    )
-    targets.forEach((s) => startToggle(s.id))
-    host.notify({
-      kind: 'info',
-      message:
-        targets.length > 0
-          ? `parking: ${targets.length} idle (>24h) profile(s) queued`
-          : 'parking: nothing idle >24h',
-    })
+    for (const slot of candidates) startToggle(slot.id, { mode: 'bulk_idle' })
+    host.notify({ kind: 'info', message: `parking: queued ${candidates.length} verified idle profile(s); the server will recheck each age before stopping` })
   }
 
-  const addCurrent = () => {
-    if (slotsRef.current.some((s) => s.id === currentProfile)) return
-    setSlots((prev) => [
-      ...prev,
-      { id: currentProfile, state: 'parked', autoStart: false, rssMB: 0, lastActive: nowSec() },
-    ])
+  const openFleetAccess = async () => {
+    if (typeof host.requestProfile !== 'function') {
+      host.notify({ kind: 'warning', message: 'parking: fleet controller unavailable' })
+      return
+    }
+    const route = controllerRouteRef.current
+    if (!route) {
+      host.notify({ kind: 'warning', message: 'parking: fleet controller route not resolved — install Agent Parking in the default profile first' })
+      setFleetAccess(null)
+      setFleetError('fleet controller route not resolved (install in default)')
+      return
+    }
+    setFleetError('')
+    setFleetSaving(false)
+    try {
+      const res = await host.requestProfile(route, 'plugin.agent-parking.fleet.access.get', {}, 15000)
+      if (res && res.ok) {
+        const p = res.permissions
+        setFleetAccess({
+          permissions: p,
+          roster: res.roster,
+          controller: res.controller,
+          draft: {
+            view: new Set(p.view_profiles || []),
+            control: new Set(p.control_profiles || []),
+            futureView: !!p.include_future_view,
+            futureControl: !!p.include_future_control,
+          },
+        })
+      } else {
+        setFleetAccess(null)
+        setFleetError(res && res.error ? String(res.error) : (res && res.code ? String(res.code) : 'fleet access read failed'))
+      }
+    } catch (e) {
+      setFleetAccess(null)
+      setFleetError(String((e && (e.message || e)) || 'fleet access read failed').slice(0, 200))
+    }
+  }
+
+  const saveFleetAccess = async () => {
+    if (!fleetAccess || fleetSaving) return
+    setFleetSaving(true)
+    setFleetError('')
+    try {
+      const res = await host.requestProfile(controllerRouteRef.current,
+        'plugin.agent-parking.fleet.access.set',
+        { enabled: true, view_profiles: Array.from(fleetAccess.draft.view), control_profiles: Array.from(fleetAccess.draft.control),
+          include_future_view: fleetAccess.draft.futureView, include_future_control: fleetAccess.draft.futureControl },
+        15000)
+      if (res && res.ok) {
+        const p = res.permissions
+        setFleetAccess({
+          permissions: p,
+          roster: fleetAccess.roster,
+          controller: fleetAccess.controller,
+          draft: {
+            view: new Set(p.view_profiles || []),
+            control: new Set(p.control_profiles || []),
+            futureView: !!p.include_future_view,
+            futureControl: !!p.include_future_control,
+          },
+        })
+        host.notify({ kind: 'info', message: 'parking: fleet permissions saved' })
+        refreshStatus()
+      } else {
+        setFleetError(res && (res.error || res.code) ? String(res.error || res.code) : 'fleet access save failed')
+      }
+    } catch (e) {
+      setFleetError(String((e && (e.message || e)) || 'fleet access save failed').slice(0, 200))
+    } finally {
+      setFleetSaving(false)
+    }
   }
 
   const chatNew = (id) => {
@@ -4501,24 +4778,7 @@ function ParkingPane() {
   }
 
   const chatLast = async (id) => {
-    const s0 = slotsRef.current.find((s) => s.id === id)
-    if (gwDown || (s0 && s0.health === 'down')) {
-      host.notify({ kind: 'warning', message: `parking: ${id} unavailable — backend down, operation blocked` })
-      return
-    }
-    try {
-      const res = await host.request('session.list', { profile: id, limit: 1 })
-      const list = (res && (res.sessions || res.items || res)) || []
-      const first = Array.isArray(list) ? list[0] : null
-      const sid = first && (first.id || first.session_id || first.key)
-      if (sid && host && typeof host.openSession === 'function') {
-        host.openSession(sid, { profile: id })
-        return
-      }
-      throw new Error('no session')
-    } catch (e) {
-      host.notify({ kind: 'info', message: `parking: no recent chat found for ${id}` })
-    }
+    host.notify({ kind: 'info', message: `parking: session access removed (no session API)` })
   }
 
   const handleClick = (x, y) => {
@@ -4547,10 +4807,9 @@ function ParkingPane() {
         const btn = hits.popup.btns.find((b) => inRect(b))
         haptic('tap')
         if (btn) {
-          const id = popup.slotId
+          const id = popup.slot ? popup.slot.id : popup.id
           if (btn.id === 'toggle') startToggle(id)
           else if (btn.id === 'new') chatNew(id)
-          else if (btn.id === 'last') chatLast(id)
           else if (btn.id === 'force') startToggle(id, { interrupt: true })
         }
       }
@@ -4565,7 +4824,9 @@ function ParkingPane() {
     for (const [id, rect] of hits.cars || []) {
       if (inRect(rect)) {
         haptic('tap')
-        popupRef.current = { id, x, y }
+        const displayed = slotsRef.current.find((slot) => slot.id === id)
+        popupRef.current = displayed ? { id, slot: { ...displayed }, x, y } : { id, x, y }
+        tipStartRef.current = performance.now()
         return
       }
     }
@@ -4631,13 +4892,11 @@ function ParkingPane() {
             } else if (b.id === 'reload') {
               try {
                 invalidateVisualCaches()
-                refreshStatus(true)
+                refreshStatus()
                 host.notify({ kind: 'info', message: 'parking: visual caches + app avatar sources reloaded — icons re-read from disk, render kept' })
               } catch (e) { parkErr('reload visual caches THREW:', e && e.stack ? e.stack : String(e)) }
             } else if (b.id === 'parkIdle') {
               parkIdle()
-            } else if (b.id === 'addCur') {
-              addCurrent()
             } else if (b.id === 'compact') {
               compactRef.current.on = !compactRef.current.on
               try {
@@ -4649,6 +4908,8 @@ function ParkingPane() {
                 popupRef.current = null
               }
               host.notify({ kind: 'info', message: `parking: compact mode ${compactRef.current.on ? 'on (lot hidden)' : 'off (full lot)'}` })
+            } else if (b.id === 'fleet') {
+              openFleetAccess()
             }
             return
           }
@@ -4660,6 +4921,7 @@ function ParkingPane() {
 
   useEffect(() => {
     const canvas = canvasRef.current
+    const cv = canvas
     if (!canvas || !canvas.getContext) return undefined
     const ctx = canvas.getContext('2d')
     if (!ctx) return undefined
@@ -4681,21 +4943,11 @@ function ParkingPane() {
       if (canvas.width !== bw) canvas.width = bw
       if (canvas.height !== bh) canvas.height = bh
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      ctx.globalAlpha = 1
+      ctx.globalCompositeOperation = 'source-over'
       ctx.clearRect(0, 0, W, H)
+      const prevHover = hoverRef.current
       hoverRef.current = null
-      if (mouseRef.current) {
-        const m = mouseRef.current
-        if (popupRef.current && hits.popup) {
-          for (const b of hits.popup.btns) {
-            if (m.x >= b.x && m.x <= b.x + b.w && m.y >= b.y && m.y <= b.y + b.h) { hoverRef.current = b.id; break }
-          }
-        }
-        if (!hoverRef.current && hits.buttons) {
-          for (const b of hits.buttons) {
-            if (m.x >= b.rect.x && m.x <= b.rect.x + b.rect.w && m.y >= b.rect.y && m.y <= b.rect.y + b.h) { hoverRef.current = b.id; break }
-          }
-        }
-      }
       // park event: a visible age plate whose slot just parked
       // detaches and rolls off screen
       for (const s of slotsRef.current) {
@@ -4734,6 +4986,14 @@ function ParkingPane() {
           if (tip) break
         }
       }
+      // Restart the tooltip pagination whenever a NEW target is hovered, so
+      // the first page (most recent jobs) is shown immediately instead of a
+      // random auto-rotation page based on wall-clock time.
+      const tipKey = tip ? (tip.kind + ':' + tip.slotId) : null
+      if (tipKey && tipKey !== lastTipRef.current) {
+        tipStartRef.current = tNow
+      }
+      lastTipRef.current = tipKey
       // specific targets (icon rows, columns, cars, buttons, popup) own
       // their hover info — suppress the overall hint over them
       const cv = canvasRef.current
@@ -4752,7 +5012,23 @@ function ParkingPane() {
         if (!over) for (const b of hits.buttons) if (b && inR(b.rect)) { over = true; btnLabel = b.label || ''; break }
         cv.title = over ? btnLabel : LOT_TITLE
       }
-      maxScrollRef.current = drawParking(ctx, W, H, slotsRef.current, scrollRef.current, theme, tNow, animsRef.current, hits, creatures, fadesRef.current, popupRef.current, hoverRef.current, gwDown, fallsRef.current, { palette: driveRef.current.palette, profileId: currentProfileRef.current }, gwRef.current ? { ...gwRef.current, pendingIds: pendingRef.current } : null, zoo, tip, effectsRef.current.on, compactRef.current.on)
+      maxScrollRef.current = drawParking(ctx, W, H, slotsRef.current, scrollRef.current, theme, tNow, animsRef.current, hits, creatures, fadesRef.current, popupRef.current, prevHover, gwDown, fallsRef.current, { palette: driveRef.current.palette, profileId: currentProfileRef.current }, gwRef.current ? { ...gwRef.current, pendingIds: pendingRef.current } : null, zoo, tip, tipStartRef.current, effectsRef.current.on, compactRef.current.on)
+      // Hover detection runs AFTER drawParking so it uses freshly rebuilt
+      // hit targets (fixes laggy hover during pane resize).
+      hoverRef.current = null
+      if (mouseRef.current) {
+        const m = mouseRef.current
+        if (popupRef.current && hits.popup) {
+          for (const b of hits.popup.btns) {
+            if (m.x >= b.x && m.x <= b.x + b.w && m.y >= b.y && m.y <= b.y + b.h) { hoverRef.current = b.id; break }
+          }
+        }
+        if (!hoverRef.current && hits.buttons) {
+          for (const b of hits.buttons) {
+            if (m.x >= b.rect.x && m.x <= b.rect.x + b.rect.w && m.y >= b.rect.y && m.y <= b.rect.y + b.h) { hoverRef.current = b.id; break }
+          }
+        }
+      }
       // pointer cursor over clickable toolbar buttons (and popup buttons)
       if (cv && !driveRef.current.active && m2) {
         let cur = 'default'
@@ -4934,28 +5210,83 @@ function ParkingPane() {
 
   return jsx('div', {
     style: { position: 'relative', width: '100%', height: '100%' },
-    children: jsx('canvas', {
-      ref: canvasRef,
-      tabIndex: 0,
-      'aria-label': 'Agent parking lot',
-      // native title tooltip is managed per-frame in the rAF loop
-      // (shown over empty space only — see LOT_TITLE there)
-      onClick: (e) => {
-              const ox = e.nativeEvent.offsetX
-              const oy = e.nativeEvent.offsetY
-              handleClick(ox, oy)
-            },
-      onPointerDown: (e) => {
-        const cv = canvasRef.current
-        if (cv) { cv.focus({ preventScroll: true }); drawDrive.cameraFocused = true }
-      },
-      onPointerMove: (e) => {
-        const ox = e.nativeEvent.offsetX
-        const oy = e.nativeEvent.offsetY
-        mouseRef.current = { x: ox, y: oy }
-      },
-      style: { position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block' },
-    }),
+    children: [
+      jsx('canvas', {
+        ref: canvasRef,
+        tabIndex: 0,
+        'aria-label': 'Agent parking lot',
+        // native title tooltip is managed per-frame in the rAF loop
+        // (shown over empty space only — see LOT_TITLE there)
+        onClick: (e) => {
+                const ox = e.nativeEvent.offsetX
+                const oy = e.nativeEvent.offsetY
+                handleClick(ox, oy)
+              },
+        onPointerDown: (e) => {
+          const cv = canvasRef.current
+          if (cv) { cv.focus({ preventScroll: true }); drawDrive.cameraFocused = true }
+        },
+        onPointerMove: (e) => {
+          const ox = e.nativeEvent.offsetX
+          const oy = e.nativeEvent.offsetY
+          mouseRef.current = { x: ox, y: oy }
+        },
+        style: { position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block' },
+      }),
+      fleetAccess ? jsx('div', {
+        style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center' },
+        onClick: (e) => { if (e.target === e.currentTarget) setFleetAccess(null) },
+        children: jsx('div', {
+          style: { background: '#1a1a1a', color: '#eee', padding: '16px', borderRadius: '8px', maxWidth: '520px', width: '90%', maxHeight: '80vh', overflow: 'auto', fontFamily: 'monospace' },
+          children: [
+            jsx('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }, children: [
+              jsx('h3', { style: { margin: 0 }, children: 'Fleet Access' }),
+              jsx('button', { onClick: () => setFleetAccess(null), style: { background: 'transparent', color: '#eee', border: 'none', cursor: 'pointer', fontSize: '18px' }, children: '×' }),
+            ]}),
+            jsx('div', { style: { fontSize: '12px', marginBottom: '8px', color: '#aaa' }, children: 'Controller: default' }),
+            (fleetAccess.roster || []).filter((p) => p !== 'default').map((p) => {
+              const v = fleetAccess.draft.view.has(p)
+              const c = fleetAccess.draft.control.has(p)
+              return jsx('div', { key: p, style: { display: 'flex', alignItems: 'center', gap: '8px', padding: '4px 0', borderBottom: '1px solid #333' }, children: [
+                jsx('span', { style: { flex: 1 }, children: p }),
+                jsx('label', { children: [jsx('input', { type: 'checkbox', checked: v, onChange: () => {
+                  const d = fleetAccess.draft
+                  const nv = new Set(d.view)
+                  if (nv.has(p)) nv.delete(p); else nv.add(p)
+                  // Control implies View: if removing View, also remove Control
+                  const nc = new Set(d.control)
+                  if (!nv.has(p)) nc.delete(p)
+                  setFleetAccess({ ...fleetAccess, draft: { ...d, view: nv, control: nc } })
+                } }), ' View'] }),
+                jsx('label', { children: [jsx('input', { type: 'checkbox', checked: c, onChange: () => {
+                  const d = fleetAccess.draft
+                  const nc = new Set(d.control)
+                  if (nc.has(p)) nc.delete(p); else nc.add(p)
+                  const nv = new Set(d.view)
+                  nc.forEach((x) => nv.add(x))
+                  setFleetAccess({ ...fleetAccess, draft: { ...d, view: nv, control: nc } })
+                } }), ' Control'] }),
+              ]})
+            }),
+            jsx('div', { style: { marginTop: '12px', display: 'flex', gap: '12px', fontSize: '12px' }, children: [
+              jsx('label', { children: [jsx('input', { type: 'checkbox', checked: fleetAccess.draft.futureView, onChange: (e) => {
+                const d = fleetAccess.draft
+                setFleetAccess({ ...fleetAccess, draft: { ...d, futureView: e.target.checked } })
+              } }), ' Future profiles get View'] }),
+              jsx('label', { children: [jsx('input', { type: 'checkbox', checked: fleetAccess.draft.futureControl, onChange: (e) => {
+                const d = fleetAccess.draft
+                setFleetAccess({ ...fleetAccess, draft: { ...d, futureControl: e.target.checked } })
+              } }), ' Future profiles get Control'] }),
+            ]}),
+            fleetError ? jsx('div', { style: { color: '#f88', marginTop: '8px', fontSize: '12px' }, children: fleetError }) : null,
+            jsx('div', { style: { marginTop: '12px', display: 'flex', gap: '8px', justifyContent: 'flex-end' }, children: [
+              jsx('button', { onClick: () => setFleetAccess(null), style: { padding: '6px 12px', cursor: 'pointer' }, children: 'Close' }),
+              jsx('button', { onClick: saveFleetAccess, disabled: fleetSaving, style: { padding: '6px 12px', cursor: fleetSaving ? 'wait' : 'pointer', background: '#4a9', color: '#fff', border: 'none', borderRadius: '4px' }, children: fleetSaving ? 'Saving…' : 'Save' }),
+            ]}),
+          ],
+        }),
+      }) : null,
+    ],
   })
 }
 

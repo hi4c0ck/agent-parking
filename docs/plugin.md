@@ -10,6 +10,8 @@ This doc walks through the plugin stage by stage. Each stage has a description o
 what you see and what it does, plus **media placeholders** — drop a screenshot,
 video, or GIF where indicated once you capture it.
 
+**Requirements:** Hermes Agent **1.1.2 or newer** (Plugin SDK RPC and profile-routing APIs).
+
 ---
 
 ## Stage 1 — The lot at idle
@@ -34,7 +36,7 @@ while the gateway is live and the bay is empty it just sits there.
 ## Stage 2 — Toolbar
 
 **What you see.** A row of compact controls along the top-right of the pane:
-`PARK IDLE >24H`, `+ CUR`, a `ZOO` toggle, an `FX` toggle, an `RLD` button
+`PARK IDLE >24H`, a `ZOO` toggle, an `FX` toggle, an `RLD` button
 (reloads the pane's visual caches — avatars, baked car sprites, gate tints —
 re-read from disk without stopping the render loop), and a `DRIVE` button
 with a small radio dot to its left.
@@ -45,7 +47,6 @@ with a small radio dot to its left.
 - **ZOO** (filled = critters on, outline = off) toggles ambient critters
   (cats/dogs/birds) strolling the lot.
 - **PARK IDLE >24H** bulk-parks profiles idle over 24 hours (staggered).
-- **+ CUR** adds the current profile as a new bay.
 - **RLD** clears the pane's visual caches (decoded avatars, baked car
   sprites/shades, gate tints); the next frames re-read `avatar.png` from disk
   and re-bake the rest. The rAF render loop is never stopped — a missing
@@ -82,15 +83,14 @@ RSS on stop.
 
 **What you see.** Clicking a car (or an empty disc) opens a small pixel popup
 anchored at the click point: the profile name, a memory/idle line, and three
-buttons — **Park/Unpark**, **New Chat**, **Last Chat**. The first button reads
+buttons — **Park/Unpark** and **New Chat**. The first button reads
 **Park** when the bay is empty.
 
-**What it does.** Quick actions without driving the car animation: park/unpark,
-`host.newChat(profile)`, or `session.list` → `host.openSession` for the last
-chat. Clicking outside the popup closes it.
+**What you do.** Quick actions without driving the car animation: park/unpark,
+and `host.newChat(profile)`. Clicking outside the popup closes it.
 
-> **MEDIA — screenshot:** popup open on a bay, showing name/memory line and all
-> three buttons. Save as `docs/media/stage-4-popup.png`.
+> **MEDIA — screenshot:** popup open on a bay, showing name/memory line and both
+> buttons. Save as `docs/media/stage-4-popup.png`.
 
 ---
 
