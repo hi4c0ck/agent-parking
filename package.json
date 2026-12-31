@@ -1,6 +1,6 @@
 {
   "name": "agent-parking",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "type": "module",
   "scripts": {
     "test": "node tools/run-unit-tests.mjs",
