@@ -176,3 +176,93 @@ def test_default_never_in_grants(plugin_module, tmp_path):
     cfg = plugin_module._load_fleet_access(services)
     assert "default" not in cfg["view_profiles"]
     assert "default" not in cfg["control_profiles"]
+
+
+def test_v2_string_profile_list_fails_closed(plugin_module, tmp_path):
+    """A string is not interpreted as an iterable list of profile names."""
+    config = {
+        "version": 2, "enabled": True,
+        "view_profiles": "alpha", "control_profiles": [],
+        "include_future_view": True, "include_future_control": True,
+    }
+    services = make_context(tmp_path, ["alpha", "a", "l", "p", "h"], config=config)
+    cfg = plugin_module._load_fleet_access(services)
+    assert cfg["view_profiles"] == []
+    assert cfg["control_profiles"] == []
+    assert cfg["include_future_view"] is False
+    assert cfg["include_future_control"] is False
+
+
+def test_v2_invalid_profile_entry_fails_closed(plugin_module, tmp_path):
+    """One malformed grant entry invalidates the whole policy."""
+    config = {
+        "version": 2, "enabled": True,
+        "view_profiles": ["alpha", 7], "control_profiles": [],
+        "include_future_view": False, "include_future_control": False,
+    }
+    services = make_context(tmp_path, ["alpha"], config=config)
+    cfg = plugin_module._load_fleet_access(services)
+    assert cfg["view_profiles"] == []
+    assert cfg["control_profiles"] == []
+    assert cfg["enabled"] is False
+
+
+def test_unsupported_policy_version_fails_closed(plugin_module, tmp_path):
+    """Unknown policy versions are not treated as legacy version 1."""
+    config = {"version": 3, "enabled": True, "allowed_profiles": ["alpha"]}
+    services = make_context(tmp_path, ["alpha"], config=config)
+    cfg = plugin_module._load_fleet_access(services)
+    assert cfg["view_profiles"] == []
+    assert cfg["control_profiles"] == []
+    assert cfg["enabled"] is False
+
+
+def test_legacy_wildcard_migration_fails_closed(plugin_module, tmp_path):
+    """Legacy wildcard access is discarded and persisted as a closed v2 policy."""
+    config = {"version": 1, "enabled": True, "allowed_profiles": ["*"]}
+    services = make_context(tmp_path, ["alpha", "beta"], config=config)
+    cfg = plugin_module._load_fleet_access(services)
+    assert cfg["view_profiles"] == []
+    assert cfg["control_profiles"] == []
+    assert cfg["include_future_view"] is False
+    assert cfg["include_future_control"] is False
+    saved = json.loads((Path(services.data_dir) / "fleet-control.json").read_text(encoding="utf-8"))
+    assert saved["version"] == 2
+    assert saved["enabled"] is False
+
+
+def test_legacy_explicit_allowlist_migrates(plugin_module, tmp_path):
+    """Explicit legacy names migrate; stale roster names are pruned."""
+    config = {"version": 1, "enabled": True, "allowed_profiles": ["alpha", "stale"]}
+    services = make_context(tmp_path, ["alpha"], config=config)
+    cfg = plugin_module._load_fleet_access(services)
+    assert cfg["view_profiles"] == ["alpha"]
+    assert cfg["control_profiles"] == ["alpha"]
+    assert cfg["include_future_view"] is False
+    assert cfg["include_future_control"] is False
+
+
+def test_future_control_implies_future_view(plugin_module, tmp_path):
+    """A future profile with Control must also receive View."""
+    config = {
+        "version": 2, "enabled": True,
+        "view_profiles": [], "control_profiles": [],
+        "include_future_view": False, "include_future_control": True,
+    }
+    services = make_context(tmp_path, ["alpha"], config=config)
+    cfg = plugin_module._load_fleet_access(services)
+    assert cfg["include_future_control"] is True
+    assert cfg["include_future_view"] is True
+
+
+def test_fleet_access_set_future_control_implies_view(plugin_module, tmp_path):
+    """The setter persists a View grant whenever future Control is enabled."""
+    services = make_context(tmp_path, ["alpha"])
+    ctx = types.SimpleNamespace(services=services)
+    result = plugin_module.fleet_access_set(
+        ctx,
+        {"enabled": True, "include_future_view": False, "include_future_control": True},
+    )
+    assert result["ok"] is True
+    assert result["permissions"]["include_future_control"] is True
+    assert result["permissions"]["include_future_view"] is True

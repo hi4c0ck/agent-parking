@@ -1,5 +1,7 @@
 # Applying this documentation pack
 
+> **Historical preparation note.** This file records an earlier documentation overlay prepared against the commit and version below; it is not the current release manifest or deployment guide. Use `README.md`, `plugin.yaml` and the current `docs/` pages for active project state.
+
 Prepared against `hi4c0ck/agent-parking`, branch `fix/runtime-cleanup`, HEAD `99bc2b2a13e789534542ce494562a591bdaa03be`, project version `0.2.2`.
 
 This is an overlay pack, not a full source checkout. Extract its contents into the repository root and review the replacements before committing.

@@ -27,30 +27,24 @@ def _names(services: Any) -> set[str]:
             if isinstance(n, str) and PROFILE_RE.fullmatch(n)}
 
 
-def _allowlist(services: Any) -> set[str]:
-    try:
-        value = json.loads((Path(services.data_dir) / "fleet-control.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError, TypeError):
-        # No explicit fleet-control.json: allow all roster profiles by default so
-        # the plugin works out of the box without manual allow-list configuration.
-        return _names(services) - {"default"}
-    if not isinstance(value, dict) or value.get("enabled") is not True:
-        return set()
-    names = value.get("allowed_profiles")
-    if not isinstance(names, list):
-        return set()
-    if "*" in names:
-        # Wildcard expands dynamically to all SDK roster names except default
-        return _names(services) - {"default"}
-    return {n for n in names if isinstance(n, str) and PROFILE_RE.fullmatch(n)}
-
-
 # Fleet access permission helpers (version 2 schema)
 FLEET_ACCESS_VERSION = 2
 
 
 def _fleet_access_path(services: Any) -> Path:
     return Path(services.data_dir) / "fleet-control.json"
+
+
+def _closed_fleet_access(*, enabled: bool = False) -> dict[str, Any]:
+    """Return a policy with no grants and no implicit future access."""
+    return {
+        "version": FLEET_ACCESS_VERSION,
+        "enabled": enabled,
+        "view_profiles": [],
+        "control_profiles": [],
+        "include_future_view": False,
+        "include_future_control": False,
+    }
 
 
 def _load_fleet_access(services: Any) -> dict[str, Any]:
@@ -64,86 +58,82 @@ def _load_fleet_access(services: Any) -> dict[str, Any]:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):
-        # Missing or unreadable config: fail-closed.
-        return {
-            "version": FLEET_ACCESS_VERSION,
-            "enabled": True,
-            "view_profiles": [],
-            "control_profiles": [],
-            "include_future_view": False,
-            "include_future_control": False,
-        }
+        return _closed_fleet_access(enabled=True)
     if not isinstance(raw, dict):
-        # Malformed config: fail-closed.
-        return {
-            "version": FLEET_ACCESS_VERSION,
-            "enabled": False,
-            "view_profiles": [],
-            "control_profiles": [],
-            "include_future_view": False,
-            "include_future_control": False,
-        }
+        return _closed_fleet_access()
 
-    # Migration from version 1 (legacy)
-    if raw.get("version") != FLEET_ACCESS_VERSION:
+    version = raw.get("version")
+    is_legacy = "version" not in raw or (type(version) is int and version == 1)
+    if is_legacy:
         legacy_names = raw.get("allowed_profiles", [])
         legacy_enabled = raw.get("enabled", False)
-        if isinstance(legacy_names, list) and "*" in legacy_names:
-            # Wildcard previously granted all profiles; fail-closed now.
-            migrated = {
-                "version": FLEET_ACCESS_VERSION,
-                "enabled": False,
-                "view_profiles": [],
-                "control_profiles": [],
-                "include_future_view": False,
-                "include_future_control": False,
-            }
-        elif isinstance(legacy_names, list):
-            migrated_names = [n for n in legacy_names
-                              if isinstance(n, str) and PROFILE_RE.fullmatch(n)]
-            migrated = {
-                "version": FLEET_ACCESS_VERSION,
-                "enabled": bool(legacy_enabled),
-                "view_profiles": migrated_names,
-                "control_profiles": migrated_names,
-                "include_future_view": False,
-                "include_future_control": False,
-            }
+        if (
+            type(legacy_enabled) is not bool
+            or not isinstance(legacy_names, list)
+            or any(
+                not isinstance(name, str)
+                or (name != "*" and not PROFILE_RE.fullmatch(name))
+                for name in legacy_names
+            )
+            or "*" in legacy_names
+        ):
+            migrated = _closed_fleet_access()
         else:
+            roster = _names(services)
+            names = sorted({
+                name for name in legacy_names
+                if name in roster and name != "default"
+            })
             migrated = {
                 "version": FLEET_ACCESS_VERSION,
-                "enabled": False,
-                "view_profiles": [],
-                "control_profiles": [],
+                "enabled": legacy_enabled,
+                "view_profiles": names,
+                "control_profiles": names,
                 "include_future_view": False,
                 "include_future_control": False,
             }
         _save_fleet_access(services, migrated)
         return migrated
 
-    # Version 2 format - normalize and validate.
-    enabled = raw.get("enabled") is True
-    view_profiles = [n for n in (raw.get("view_profiles") or [])
-                     if isinstance(n, str) and PROFILE_RE.fullmatch(n)]
-    control_profiles = [n for n in (raw.get("control_profiles") or [])
-                       if isinstance(n, str) and PROFILE_RE.fullmatch(n)]
-    # Control implies View.
-    for cp in control_profiles:
-        if cp not in view_profiles:
-            view_profiles.append(cp)
-    include_future_view = raw.get("include_future_view") is True
-    include_future_control = raw.get("include_future_control") is True
-    # Prune grants for profiles no longer in roster.
+    if type(version) is not int or version != FLEET_ACCESS_VERSION:
+        return _closed_fleet_access()
+
+    enabled = raw.get("enabled", False)
+    view_value = raw.get("view_profiles", [])
+    control_value = raw.get("control_profiles", [])
+    future_view = raw.get("include_future_view", False)
+    future_control = raw.get("include_future_control", False)
+    if (
+        type(enabled) is not bool
+        or not isinstance(view_value, list)
+        or not isinstance(control_value, list)
+        or type(future_view) is not bool
+        or type(future_control) is not bool
+    ):
+        return _closed_fleet_access()
+    if any(
+        not isinstance(name, str) or not PROFILE_RE.fullmatch(name)
+        for name in view_value + control_value
+    ):
+        return _closed_fleet_access()
+
     roster = _names(services)
-    view_profiles = [n for n in view_profiles if n in roster and n != "default"]
-    control_profiles = [n for n in control_profiles if n in roster and n != "default"]
+    control_profiles = sorted({
+        name for name in control_value
+        if name in roster and name != "default"
+    })
+    view_profiles = sorted({
+        name for name in view_value
+        if name in roster and name != "default"
+    } | set(control_profiles))
+    future_view = future_view or future_control
     return {
         "version": FLEET_ACCESS_VERSION,
         "enabled": enabled,
         "view_profiles": view_profiles,
         "control_profiles": control_profiles,
-        "include_future_view": include_future_view,
-        "include_future_control": include_future_control,
+        "include_future_view": future_view,
+        "include_future_control": future_control,
     }
 
 
@@ -691,7 +681,10 @@ def fleet_access_set(ctx: Any, params: dict[str, Any] | None = None) -> dict[str
             "enabled": params.get("enabled") is True,
             "view_profiles": [],
             "control_profiles": [],
-            "include_future_view": params.get("include_future_view") is True,
+            "include_future_view": (
+                params.get("include_future_view") is True
+                or params.get("include_future_control") is True
+            ),
             "include_future_control": params.get("include_future_control") is True,
         }
 

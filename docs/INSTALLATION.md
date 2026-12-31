@@ -1,6 +1,6 @@
 # Installation and deployment
 
-This guide describes the supported repository deployment path for Agent Parking `0.2.2`.
+This guide describes the supported repository deployment path for Agent Parking `0.3.0`.
 
 ## Before you start
 

@@ -5,7 +5,7 @@
 - **Name:** Agent Parking
 - **Slug / ID:** `agent-parking`
 - **Kind:** Hermes Desktop pane + Hermes Agent SDK plugin + read-only dashboard status API
-- **Version:** `0.2.2`
+- **Version:** `0.3.0`
 - **Maintainer:** `hi4c0ck`
 - **License:** MIT
 - **Repository:** <https://github.com/hi4c0ck/agent-parking>
@@ -73,7 +73,7 @@ Fleet permissions are stored in the Agent Parking plugin data directory as `flee
 }
 ```
 
-View permits read-only status/activity/adapter/cron visibility. Control permits park/wake and implies View. The default profile cannot be parked. When the file is absent, the current implementation grants View and Control to all current and future non-default profiles; configure restrictive grants when least privilege is required.
+View permits read-only status/activity/adapter/cron visibility. Control permits park/wake and implies View, including for future profiles. The default profile cannot be parked. Access is fail-closed: a missing/unreadable file yields no grants and disables future access; malformed or unsupported schemas yield no access. Legacy version 1 explicit profile lists migrate only when structurally valid; wildcard `*` grants are discarded. New profiles receive no access unless the corresponding future flag is explicitly enabled.
 
 ## Operational notes
 
@@ -90,3 +90,8 @@ See `docs/media/` for screenshots, GIFs and video. See [docs/plugin.md](docs/plu
 ## Tags
 
 `hermes`, `desktop`, `profiles`, `fleet-management`, `productivity`, `parking`, `analytics`
+
+
+## Installation disclosure
+
+Disclosure — Local-only: reads the Hermes SDK profile roster, profile configuration and gateway state, read-only session databases, cron metadata and avatar assets through the supported `profiles.get_asset` RPC; may inspect local gateway process identity and memory; writes `fleet-control.json` and `audit.jsonl` under the Agent Parking plugin data directory; explicit park/wake requests invoke the local Hermes CLI with a target-scoped `HERMES_HOME`, fixed arguments, `shell=False` and a 45-second timeout; cron previews expose the first 60 characters of prompts or scripts; no third-party network calls, telemetry or stored credentials; parking a multiplexed profile unserves its adapters and suppresses future cron dispatch while already-dispatched work may continue. A standalone profile's own gateway process is stopped when parked.

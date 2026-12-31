@@ -1,4 +1,4 @@
-"""Agent Parking backend — real gateway lifecycle for the desktop pane.
+"""Agent Parking dashboard API — read-only status for the desktop pane.
 
 Mounted by the dashboard plugin host at /api/plugins/agent-parking/…
 (reached from the desktop pane via ctx.rest). Stdlib + FastAPI only:
@@ -23,16 +23,12 @@ try:
     import ctypes.wintypes as _wt  # Windows-only; absent on POSIX (RSS uses /proc)
 except (ImportError, AttributeError):
     _wt = None
-import base64
 import datetime
-import hashlib
 import json
 import math
 import os
 import re
-import shutil
 import sqlite3
-import subprocess
 import time
 from pathlib import Path
 
@@ -50,16 +46,9 @@ _BULK_IDLE_SEC = 24 * 60 * 60
 # the ground truth (the host rescans and unserves within ~30s anyway).
 _CLI_TIMEOUT_SEC = 45
 
-# Park/wake work runs after the 202 response, outside the proxy request.
-# (REST lifecycle operation queue retired in WP1/WP3: Desktop uses the RPC
-# lifecycle path via host.requestProfile; the dashboard only serves /status
-# and /audit. See __init__.py for the authoritative lifecycle controller.)
-
-# Do NOT use FastAPI's response-attached background queue here. Hermes
-# serves hosted plugin APIs through httpx.ASGITransport and awaits the
-# complete ASGI app call; Starlette runs attached jobs before it returns.
-# A slow gateway CLI would
-# therefore keep the hosted request open and hit Hermes' 60s proxy deadline.
+# Lifecycle authorization, park/wake commands and audit writes are handled
+# by the Agent SDK RPCs in __init__.py. This dashboard router deliberately
+# exposes only the read-only /status endpoint scoped to the served profile.
 # ---------------------------------------------------------------- home / profiles
 
 def _served_profile_context():
@@ -465,36 +454,9 @@ def status():
     return _status()
 
 
-def _is_under_home(child: Path, home: Path) -> bool:
-    """True only if `child` resolves to a path inside `home` — the single
-    defense against path traversal when serving avatar files."""
-    try:
-        child.resolve().relative_to(home.resolve())
-        return True
-    except ValueError:
-        return False
-
-
-def _image_mime(data: bytes) -> str:
-    """Best-effort image MIME from magic bytes (avatars are expected PNG)."""
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    if data.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg"
-    if data[:6] in (b"GIF87a", b"GIF89a"):
-        return "image/gif"
-    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
-        return "image/webp"
-    if data.startswith(b"BM"):
-        return "image/bmp"
-    return "image/png"
-
-
 def _entry(profile: str):
     """Read one profile's live state without running the full dashboard
-    status pipeline (LevelDB avatar scan/materialization, fleet
-    aggregation, etc.). Park/wake verification must stay cheap and
-    bounded.
+    status pipeline. Park/wake verification must stay cheap and bounded.
     """
     served_name, served_home = _served_profile_context()
     home = served_home
