@@ -963,8 +963,24 @@ function drawCronMark(ctx, cx, cy, n, status, theme, tNow) {
 // pages by the pane's usable height, auto-rotating while the pointer
 // rests. Content comes from gwInfo (backend-observed truth); drawn after
 // the popup so it is always on top.
+let __cpTipKey = null
+let __cpBoundsKey = null
+let __cpHoverKey = null
 function drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow, tipStart) {
   const gp = gwInfo && gwInfo.profiles ? gwInfo.profiles[tip.slotId] : null
+  const __tipKey = tip.kind + ':' + tip.slotId
+  if (__tipKey !== __cpTipKey) {
+    __cpTipKey = __tipKey
+    console.log('[cp-debug] drawHoverTip', {
+      kind: tip.kind, slotId: tip.slotId,
+      gpExists: !!gp,
+      cronJobs: gp && gp.cronJobs,
+      cronLen: gp && gp.cron ? gp.cron.length : 'n/a',
+      parked: gp && gp.parked,
+      tipStart: tipStart,
+      W: W, H: H,
+    })
+  }
   if (!gp) return
   const mono = theme.mono
   const rows = []
@@ -1039,6 +1055,10 @@ function drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow, tipStart) {
   const x = clamp(tip.x, PAD, Math.max(PAD, W - pw - PAD))
   let y = tip.y + tip.h + 4
   if (y + ph > H - PAD) y = Math.max(PAD, tip.y - ph - 4)
+  if (__cpBoundsKey !== __tipKey) {
+    __cpBoundsKey = __tipKey
+    console.log('[cp-debug] tip bounds', { x: x, y: y, pw: pw, ph: ph, tipX: tip.x, tipY: tip.y, tipH: tip.h, H: H, W: W })
+  }
   ctx.fillStyle = 'rgba(0,0,0,0.4)'
   ctx.fillRect(x + 3, y + 4, pw, ph)
   ctx.fillStyle = pal.panel
@@ -4881,6 +4901,20 @@ function ParkingPane() {
       const tipKey = tip ? (tip.kind + ':' + tip.slotId) : null
       if (tipKey && tipKey !== lastTipRef.current) {
         tipStartRef.current = tNow
+        if (tipKey !== __cpHoverKey) {
+          __cpHoverKey = tipKey
+          const cronRect = hits && hits.crons ? hits.crons.get(tip.slotId) : null
+          console.log('[cp-debug] hover resolve', {
+            tipKey: tipKey,
+            pointer: m2 ? { x: m2.x, y: m2.y } : null,
+            cronRect: cronRect || null,
+            cronsCount: hits && hits.crons ? hits.crons.size : 0,
+          })
+        }
+      }
+      if (!tipKey && __cpHoverKey !== null) {
+        __cpHoverKey = null
+        console.log('[cp-debug] hover resolve: cleared (no tip)')
       }
       lastTipRef.current = tipKey
       // specific targets (icon rows, columns, cars, buttons, popup) own
@@ -5054,6 +5088,7 @@ function ParkingPane() {
         draw(ts)
       } catch (e) {
         const msg = (e && e.stack) ? e.stack : String(e)
+        console.error('[agent-parking] draw loop exception:', msg)
         try { if (cv) cv.title = msg.slice(0, 200) } catch (_) {}
       }
     }
