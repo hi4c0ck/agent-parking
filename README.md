@@ -71,7 +71,7 @@ By default (no `fleet-control.json` present), all profiles in the Hermes SDK ros
 - Unknown profile names are rejected; grants for removed profiles are pruned.
 - The default profile itself cannot be parked or granted permissions.
 
-An absent file allows all roster profiles. Setting `"enabled": false` denies all cross-profile access, and an omitted target is also denied. The default profile itself cannot be parked.
+**Installation requirement:** the agent-side component must be installed in the `default` profile for fleet management to work. Installing Agent Parking from a non-default profile does not automatically provision the default controller — open **FLEET** from the default profile (or verify the default profile route exists) before relying on cross-profile access. An absent file allows all roster profiles. Setting `"enabled": false` denies all cross-profile access, and an omitted target is also denied. The default profile itself cannot be parked.
 
 ## Interactions
 
