@@ -1,11 +1,13 @@
 name: CI
+
 on: [push, pull_request]
+
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -15,21 +17,27 @@ jobs:
       - run: npm ci
       - run: npm run test:unit
       - run: npm run version:check
+
   python-test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: pip install pytest fastapi httpx
+      - run: pip install -r requirements-dev.txt
       - run: python -m pytest --rootdir=. --import-mode=importlib -q
         working-directory: tests
+
   build:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -38,12 +46,15 @@ jobs:
           node-version: '20'
       - run: npm ci
       - run: npm run build
-      # The generated desktop/plugin.js must match the committed sources;
-      # a stale bundle means a source change was not rebuilt.
-      - run: git diff --exit-code -- desktop/plugin.js
-        name: Verify generated bundle is up to date
+      - name: Verify generated bundle is up to date
+        run: git diff --exit-code -- desktop/plugin.js
+
   deploy:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         shell: bash
@@ -55,7 +66,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.x'
-      - run: pip install pyyaml
+      - run: pip install -r requirements-deploy.txt
       - name: deploy.sh --help
         run: sh tools/deploy.sh --help
       - name: Create isolated Hermes home with a default profile
@@ -65,12 +76,12 @@ jobs:
           mkdir -p "$HERMES_HOME"
           printf 'plugins:\n  enabled: []\n' > "$HERMES_HOME/config.yaml"
           echo "HERMES_HOME=$HERMES_HOME" >> "$GITHUB_ENV"
-      - name: deploy.sh --dry-run (must not create destinations)
+      - name: deploy.sh --dry-run must not create destinations
         run: |
           sh tools/deploy.sh --dry-run
           test ! -e "$HERMES_HOME/desktop-plugins" || { echo "dry-run created desktop-plugins"; exit 1; }
           test ! -e "$HERMES_HOME/plugins/agent-parking/desktop/plugin.js" || { echo "dry-run created plugin bundle"; exit 1; }
-      - name: deploy.sh --check on absent deployment (must fail, create nothing)
+      - name: deploy.sh --check on absent deployment must fail without writes
         run: |
           set +e
           sh tools/deploy.sh --check
@@ -95,11 +106,10 @@ jobs:
         run: |
           count=$(grep -c 'agent-parking' "$HERMES_HOME/config.yaml")
           if [ "$count" -ne 1 ]; then echo "expected 1 agent-parking entry, got $count"; exit 1; fi
-      - name: Second deployment (idempotency)
-        run: sh tools/deploy.sh
-      - name: Verify no duplicate config entries after second deploy
+      - name: Second deployment must be idempotent
         run: |
+          sh tools/deploy.sh
           count=$(grep -c 'agent-parking' "$HERMES_HOME/config.yaml")
-          if [ "$count" -ne 1 ]; then echo "duplicate agent-parking entry after redeploy: $count"; exit 1; fi
-      - name: deploy.sh --check after deployment (must succeed)
+          if [ "$count" -ne 1 ]; then echo "duplicate config entry after second deploy: $count"; exit 1; fi
+      - name: deploy.sh --check after deployment
         run: sh tools/deploy.sh --check

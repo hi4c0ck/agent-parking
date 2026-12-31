@@ -1,7 +1,7 @@
 {
   "name": "agent-parking",
   "label": "Agent Parking",
-  "description": "Backend for the Agent Parking desktop pane: real served/parked state, gateway RSS, per-profile last activity, and a read-only audit view. Lifecycle control (park/wake) is handled by the Agent SDK RPC plugin (__init__.py), which calls the hermes CLI; this backend only serves metrics and audit.",
+  "description": "Backend for the Agent Parking desktop pane: read-only served/parked status, gateway memory, per-profile last activity, adapter state and cron preview. Lifecycle control (park/wake) is handled by the Agent SDK RPC plugin (__init__.py), which calls the Hermes CLI. Lifecycle attempts are written to a local JSONL audit file in the Agent Parking plugin data directory.",
   "version": "0.2.2",
   "icon": "Car",
   "tab": { "hidden": true },
