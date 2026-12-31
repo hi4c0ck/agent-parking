@@ -88,7 +88,7 @@ The API reads profile activity from `state.db` using a read-only connection and 
 
 The default profile is the controller for cross-profile fleet operations. Non-default profiles do not receive cross-profile authority by virtue of loading the pane themselves. The target must exist in the SDK roster, must not be `default`, and must pass the configured Control permission.
 
-Version 2 policy separates View and Control grants. Control implies View. The file can include explicit profile lists and independent flags for future profiles. The FLEET dialog is the preferred editor. With no file present, the current implementation defaults to all current/future non-default roster profiles having View and Control; administrators who need least privilege should create a restrictive policy.
+Version 2 policy separates View and Control grants. Control implies View, including when future-profile Control is enabled. The file can include explicit profile lists and independent flags for future profiles. The FLEET dialog is the preferred editor. When the file is absent or unreadable, the implementation returns empty View/Control grants and disables future access. Malformed or unsupported schemas fail closed. Legacy version 1 named-profile grants are migrated only when structurally valid; legacy wildcard grants are discarded. New profiles receive no access unless the corresponding future-access flag is explicitly enabled.
 
 ## Lifecycle semantics
 

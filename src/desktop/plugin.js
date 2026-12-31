@@ -1563,14 +1563,10 @@ function drawOrb(ctx, slot, cx, cy, r) {
 }
 
 const avatarCache = new Map()
-// Avatar loads are re-issued after failure (retryAt backoff) and after
-// invalidateVisualCaches() (RLD button): the file:// URL stays PLAIN —
-// a query string broke in-app file loads (all discs fell back to orbs).
-// App-chosen avatars (sheet tile / custom upload materialized by the
-// backend to profiles/<id>/assets/app-avatar.png) take precedence over
-// the classic avatar.png when the /status payload lists the profile in
-// appAvatars — the key gets an '@app' suffix so both variants can be
-// cached at once and RLD/re-resolve can switch between them.
+// Avatar images are fetched through Hermes' supported profiles.get_asset
+// Desktop RPC. The pane does not open profile files via file:// URLs or
+// materialize avatar assets in profile homes. RLD drops the visual cache
+// so the next draw requests the asset again; missing images use the orb.
 //
 
 function avatarImage(id, appAv) {
@@ -1589,10 +1585,8 @@ function avatarImage(id, appAv) {
     avatarCache.set(key, e)
   }
   if (!e.pending) {
-    // Avatars are served by the local plugin backend (dashboard/plugin_api.py
-    // GET /avatar/<id>) which resolves the real Hermes home itself — the pane
-    // never builds a user-specific file:// URL. Falls back to the orb on any
-    // failure (backend off, avatar missing, transport error).
+    // Fetch avatar bytes through the supported Desktop SDK RPC. The dashboard
+    // API does not serve avatar files; failures fall back to the color orb.
     e.pending = true
     fetchAvatarDataUrl(id, useApp).then((dataUrl) => {
       if (avatarCache.get(key) !== e) return

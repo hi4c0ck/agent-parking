@@ -1,6 +1,8 @@
 # Applying this documentation pack
 
-Prepared against `hi4c0ck/agent-parking`, branch `fix/runtime-cleanup`, HEAD `99bc2b2a13e789534542ce494562a591bdaa03be`, project version `0.2.2`.
+> **Historical preparation note.** This file records an earlier documentation overlay prepared against the commit and version below; it is not the current release manifest or deployment guide. Use `README.md`, `plugin.yaml` and the current `docs/` pages for active project state.
+
+Prepared against `hi4c0ck/agent-parking`, branch `fix/runtime-cleanup`, HEAD `0a67c6bed3aa70a39c4ec040fe95d30aea0c7c15`, project version `0.3.0`.
 
 This is an overlay pack, not a full source checkout. Extract its contents into the repository root and review the replacements before committing.
 
@@ -33,7 +35,7 @@ This is an overlay pack, not a full source checkout. Extract its contents into t
 1. Review the proposed macOS CI lanes on their first run. They are added to the workflow file but have not been executed as part of preparing this pack.
 2. The workflow currently does not exercise Windows Git Bash deployment; the documentation calls that out rather than claiming coverage.
 3. The deployment script does not read `.env` files. The environment guide documents the actual `HERMES_HOME`, `HERMES_PYTHON` and legacy `HERMES_PY` inputs instead.
-4. Check the latest Hermes minimum version and SDK contract before publishing a release; the docs reflect the current repository manifests (`0.2.2`, Hermes `>=1.1.2`).
+4. Check the latest Hermes minimum version and SDK contract before publishing a release; the docs reflect the current repository manifests (`0.3.0`, Hermes `>=1.1.2`).
 5. The existing `docs/plugin.md` and `docs/media/` are retained in the repository and are linked from the new README; they are not duplicated in this overlay.
 
 No GitHub branches, files, commits, releases or settings were modified while preparing this pack.

@@ -37,8 +37,8 @@ while the gateway is live and the bay is empty it just sits there.
 
 **What you see.** A row of compact controls along the top-right of the pane:
 `PARK IDLE >24H`, a `ZOO` toggle, an `FX` toggle, an `RLD` button
-(reloads the pane's visual caches — avatars, baked car sprites, gate tints —
-re-read from disk without stopping the render loop), and a `DRIVE` button
+(reloads the pane's visual caches — avatars, baked car sprites and gate tints —
+refreshed through the supported SDK without stopping the render loop), and a `DRIVE` button
 with a small radio dot to its left.
 
 **What it does.**
@@ -47,10 +47,10 @@ with a small radio dot to its left.
 - **ZOO** (filled = critters on, outline = off) toggles ambient critters
   (cats/dogs/birds) strolling the lot.
 - **PARK IDLE >24H** bulk-parks profiles idle over 24 hours (staggered).
-- **RLD** clears the pane's visual caches (decoded avatars, baked car
-  sprites/shades, gate tints); the next frames re-read `avatar.png` from disk
-  and re-bake the rest. The rAF render loop is never stopped — a missing
-  image simply falls back to the orb/glyph for a few frames.
+- **RLD** clears the pane's visual caches (avatars, baked car sprites/shades
+  and gate tints). The next draw requests the profile avatar again through
+  Hermes' supported `profiles.get_asset` RPC; the render loop is never stopped,
+  and a missing or unavailable image falls back to the orb/glyph.
 - **DRIVE** switches the pane to the driving scene (Stage 5).
 
 Active toggles are filled with the theme accent; inactive ones are outline-only.
@@ -163,12 +163,15 @@ stages 3/4.
 worker runs them strictly sequentially (backend call → drive animation →
 finalize → next). A click on a still-queued bay cancels its pending toggle; a
 click on the running bay queues its inverse. The 15 s status poll never flips a
-busy bay's state mid-animation. Park/wake call the native
-`hermes -p <profile> gateway stop/start` and animate only on a verified ok;
-without the backend the toggle refuses with a warn instead of faking a park.
-`PARK IDLE >24H` uses the real last-activity ages and never parks the current
-profile; the backend additionally refuses profiles active within 120 s unless
-`interrupt` is passed.
+busy bay's state mid-animation. Park/wake invoke the local
+`hermes gateway stop|start` CLI with `HERMES_HOME` scoped to the validated target,
+The invocation uses `shell=False` and a 45-second timeout. A normal completion is successful only
+when the CLI exits zero and the backend observes the requested state; after a
+timeout, the backend still checks the observed state before reporting success.
+`PARK IDLE >24H` rechecks inactivity before every stop, skips unknown activity
+ages and never parks the current profile. Manual parking of a profile active
+within 120 seconds is refused unless the user explicitly confirms Force Park
+(interrupt); bulk idle parking never interrupts active work.
 
 > **MEDIA — video:** rapid double-clicks on one bay (cancel + queue) and a
 > simultaneous PARK IDLE + manual wake, showing the queue serializing and the
@@ -205,7 +208,9 @@ and unserve are the whole effect.
   the bottom of the screen; the fall triggers exactly once per loss event.
 - Car/disc identity colors come from `ui_meta` in each `profile.yaml`
   (`hermes-bots` color) — same color in the chat list, the orb, and the car
-  paint. Real `assets/avatar.png` pictures are drawn into discs when loadable;
-  orb fallback otherwise.
+  paint. Profile avatar images are requested through Hermes' supported
+  `profiles.get_asset` RPC and drawn into discs when available; the pane does
+  not read avatar files directly or write/materialize avatars in profile homes.
+  Failed or missing avatar requests fall back to the color orb.
 - Ambient critters stroll the lot with a walk -> sit -> scratch/peck ->
   walk-elsewhere state machine.

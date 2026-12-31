@@ -4,7 +4,7 @@
 
 Each profile is rendered as a parking bay with a pixel car, profile identity, gateway indicators and quick actions. The pane also includes a full-window 8-bit Drive mode.
 
-> **Current repository version:** `0.2.2`  
+> **Current repository version:** `0.3.0`  
 > **Minimum Hermes version:** `1.1.2`  
 > **License:** MIT  
 > **Repository:** <https://github.com/hi4c0ck/agent-parking>
@@ -116,9 +116,9 @@ Example version 2 configuration:
 - **Control** permits park/wake and implies View.
 - `include_future_*` controls whether newly created profiles receive the corresponding permission.
 - The `default` profile is never a park/wake target.
-- Legacy version 1 `allowed_profiles` files are migrated to version 2 on read.
+- Legacy version 1 `allowed_profiles` files are migrated to version 2 on read; wildcard grants and malformed legacy policies fail closed.
 
-**Default access is broad:** when `fleet-control.json` is absent, unreadable or invalid JSON, the current roster (excluding `default`) is granted View and Control, and future roster profiles are included. Create a valid restrictive configuration or use the FLEET dialog when least-privilege access is required; validate hand-edited JSON before restarting/reloading the plugin. A non-default profile is not a fleet controller for other profiles.
+**Default access is fail-closed:** when `fleet-control.json` is absent or unreadable, no non-default profile receives View or Control and future-profile access is disabled. Malformed or unsupported policies grant no access. Explicitly grant permissions through the FLEET dialog or a valid version 2 file; Control implies View, including for future-profile grants. Legacy version 1 named-profile grants are migrated only when structurally valid; the legacy wildcard `*` is discarded. A non-default profile is never a fleet controller for other profiles.
 
 ## User interface
 

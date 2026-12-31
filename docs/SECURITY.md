@@ -30,7 +30,7 @@ Fleet policy is an authorization boundary, not a convenience filter:
 - The default profile is excluded as a target regardless of policy.
 - Cross-profile control is performed by the default-profile controller.
 
-**Default policy is permissive:** when `fleet-control.json` is absent, unreadable or invalid JSON, all current and future non-default profiles are granted View and Control. Operators requiring least privilege must create a valid restrictive policy. Use the FLEET dialog rather than hand-editing JSON where possible, and validate JSON before deployment/reload.
+**Default policy is fail-closed:** when `fleet-control.json` is absent or unreadable, no non-default profile receives View or Control and future access is disabled. Malformed or unsupported schemas grant no access. Version 2 profile lists must be arrays of valid profile names and future-access flags must be booleans; malformed field types fail closed rather than being partially interpreted. Control implies View, including for future profiles. Legacy version 1 named-profile grants are migrated only when structurally valid, and the legacy wildcard `*` is discarded. Operators must explicitly grant permissions through the FLEET dialog or a valid version 2 policy.
 
 ## Installation integrity
 

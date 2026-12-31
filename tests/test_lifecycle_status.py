@@ -97,10 +97,9 @@ def test_lifecycle_status_unauthorized_target(plugin_module, tmp_path, monkeypat
     assert snapshot_called["called"] is False
 
 
-def test_lifecycle_status_no_fleet_control_defaults_allow_all(plugin_module, tmp_path, monkeypatch):
-    """Zero-config: when fleet-control.json is absent, all roster profiles are
-    allowed by default so the plugin works out of the box without manual
-    allow-list configuration."""
+def test_lifecycle_status_no_fleet_control_defaults_fail_closed(plugin_module, tmp_path, monkeypatch):
+    """Zero-config: when fleet-control.json is absent, no profiles are allowed
+    (fail-closed). Access must be explicitly granted."""
     root = tmp_path / "hermes"
     default_home = root / "profiles" / "default"
     worker_home = root / "profiles" / "worker"
@@ -125,8 +124,9 @@ def test_lifecycle_status_no_fleet_control_defaults_allow_all(plugin_module, tmp
     })
     result = plugin_module.lifecycle_status(ctx, {"profiles": ["worker"]})
     assert result["ok"] is True
+    # Fail-closed: _has_view returns False → PermissionError → authorized: False.
     assert "worker" in result["profiles"]
-    assert result["profiles"]["worker"].get("authorized") is True
+    assert result["profiles"]["worker"]["authorized"] is False
 
 
 def test_lifecycle_status_unknown_profile(plugin_module, tmp_path, monkeypatch):
