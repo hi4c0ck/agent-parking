@@ -4946,20 +4946,8 @@ function ParkingPane() {
       ctx.globalAlpha = 1
       ctx.globalCompositeOperation = 'source-over'
       ctx.clearRect(0, 0, W, H)
+      const prevHover = hoverRef.current
       hoverRef.current = null
-      if (mouseRef.current) {
-        const m = mouseRef.current
-        if (popupRef.current && hits.popup) {
-          for (const b of hits.popup.btns) {
-            if (m.x >= b.x && m.x <= b.x + b.w && m.y >= b.y && m.y <= b.y + b.h) { hoverRef.current = b.id; break }
-          }
-        }
-        if (!hoverRef.current && hits.buttons) {
-          for (const b of hits.buttons) {
-            if (m.x >= b.rect.x && m.x <= b.rect.x + b.rect.w && m.y >= b.rect.y && m.y <= b.rect.y + b.h) { hoverRef.current = b.id; break }
-          }
-        }
-      }
       // park event: a visible age plate whose slot just parked
       // detaches and rolls off screen
       for (const s of slotsRef.current) {
@@ -5024,7 +5012,23 @@ function ParkingPane() {
         if (!over) for (const b of hits.buttons) if (b && inR(b.rect)) { over = true; btnLabel = b.label || ''; break }
         cv.title = over ? btnLabel : LOT_TITLE
       }
-      maxScrollRef.current = drawParking(ctx, W, H, slotsRef.current, scrollRef.current, theme, tNow, animsRef.current, hits, creatures, fadesRef.current, popupRef.current, hoverRef.current, gwDown, fallsRef.current, { palette: driveRef.current.palette, profileId: currentProfileRef.current }, gwRef.current ? { ...gwRef.current, pendingIds: pendingRef.current } : null, zoo, tip, tipStartRef.current, effectsRef.current.on, compactRef.current.on)
+      maxScrollRef.current = drawParking(ctx, W, H, slotsRef.current, scrollRef.current, theme, tNow, animsRef.current, hits, creatures, fadesRef.current, popupRef.current, prevHover, gwDown, fallsRef.current, { palette: driveRef.current.palette, profileId: currentProfileRef.current }, gwRef.current ? { ...gwRef.current, pendingIds: pendingRef.current } : null, zoo, tip, tipStartRef.current, effectsRef.current.on, compactRef.current.on)
+      // Hover detection runs AFTER drawParking so it uses freshly rebuilt
+      // hit targets (fixes laggy hover during pane resize).
+      hoverRef.current = null
+      if (mouseRef.current) {
+        const m = mouseRef.current
+        if (popupRef.current && hits.popup) {
+          for (const b of hits.popup.btns) {
+            if (m.x >= b.x && m.x <= b.x + b.w && m.y >= b.y && m.y <= b.y + b.h) { hoverRef.current = b.id; break }
+          }
+        }
+        if (!hoverRef.current && hits.buttons) {
+          for (const b of hits.buttons) {
+            if (m.x >= b.rect.x && m.x <= b.rect.x + b.rect.w && m.y >= b.rect.y && m.y <= b.rect.y + b.h) { hoverRef.current = b.id; break }
+          }
+        }
+      }
       // pointer cursor over clickable toolbar buttons (and popup buttons)
       if (cv && !driveRef.current.active && m2) {
         let cur = 'default'
@@ -5177,7 +5181,6 @@ function ParkingPane() {
         draw(ts)
       } catch (e) {
         const msg = (e && e.stack) ? e.stack : String(e)
-        console.error('PARKING RENDER ERROR:', msg)
         try { if (cv) cv.title = msg.slice(0, 200) } catch (_) {}
       }
     }

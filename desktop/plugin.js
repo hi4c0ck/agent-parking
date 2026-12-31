@@ -5450,26 +5450,8 @@ function ParkingPane() {
       ctx.globalAlpha = 1;
       ctx.globalCompositeOperation = "source-over";
       ctx.clearRect(0, 0, W, H);
+      const prevHover = hoverRef.current;
       hoverRef.current = null;
-      if (mouseRef.current) {
-        const m = mouseRef.current;
-        if (popupRef.current && hits.popup) {
-          for (const b of hits.popup.btns) {
-            if (m.x >= b.x && m.x <= b.x + b.w && m.y >= b.y && m.y <= b.y + b.h) {
-              hoverRef.current = b.id;
-              break;
-            }
-          }
-        }
-        if (!hoverRef.current && hits.buttons) {
-          for (const b of hits.buttons) {
-            if (m.x >= b.rect.x && m.x <= b.rect.x + b.rect.w && m.y >= b.rect.y && m.y <= b.rect.y + b.h) {
-              hoverRef.current = b.id;
-              break;
-            }
-          }
-        }
-      }
       for (const s of slotsRef.current) {
         const show = !s.placeholder && s.state === "active" && (s.lastActive || 0) > 0;
         if (!show && hits.plates && hits.plates.has(s.id) && !fallsRef.current.has(s.id)) {
@@ -5535,7 +5517,27 @@ function ParkingPane() {
         }
         cv2.title = over ? btnLabel : LOT_TITLE;
       }
-      maxScrollRef.current = drawParking(ctx, W, H, slotsRef.current, scrollRef.current, theme, tNow, animsRef.current, hits, creatures, fadesRef.current, popupRef.current, hoverRef.current, gwDown, fallsRef.current, { palette: driveRef.current.palette, profileId: currentProfileRef.current }, gwRef.current ? { ...gwRef.current, pendingIds: pendingRef.current } : null, zoo, tip, tipStartRef.current, effectsRef.current.on, compactRef.current.on);
+      maxScrollRef.current = drawParking(ctx, W, H, slotsRef.current, scrollRef.current, theme, tNow, animsRef.current, hits, creatures, fadesRef.current, popupRef.current, prevHover, gwDown, fallsRef.current, { palette: driveRef.current.palette, profileId: currentProfileRef.current }, gwRef.current ? { ...gwRef.current, pendingIds: pendingRef.current } : null, zoo, tip, tipStartRef.current, effectsRef.current.on, compactRef.current.on);
+      hoverRef.current = null;
+      if (mouseRef.current) {
+        const m = mouseRef.current;
+        if (popupRef.current && hits.popup) {
+          for (const b of hits.popup.btns) {
+            if (m.x >= b.x && m.x <= b.x + b.w && m.y >= b.y && m.y <= b.y + b.h) {
+              hoverRef.current = b.id;
+              break;
+            }
+          }
+        }
+        if (!hoverRef.current && hits.buttons) {
+          for (const b of hits.buttons) {
+            if (m.x >= b.rect.x && m.x <= b.rect.x + b.rect.w && m.y >= b.rect.y && m.y <= b.rect.y + b.h) {
+              hoverRef.current = b.id;
+              break;
+            }
+          }
+        }
+      }
       if (cv2 && !driveRef.current.active && m2) {
         let cur = "default";
         for (const b of hits.buttons) {
@@ -5687,7 +5689,6 @@ function ParkingPane() {
         draw(ts);
       } catch (e) {
         const msg = e && e.stack ? e.stack : String(e);
-        console.error("PARKING RENDER ERROR:", msg);
         try {
           if (cv) cv.title = msg.slice(0, 200);
         } catch (_) {
