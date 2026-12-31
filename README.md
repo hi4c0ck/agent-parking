@@ -41,7 +41,7 @@ of existing job definitions — no cron data is modified or transmitted.
 
 ## Installation disclosures
 
-Agent Parking is local-only. Its dashboard reads the currently served profile's gateway state, read-only `state.db`, cron metadata and passive process-status/memory information. Cross-profile status and lifecycle operations work out of the box for every profile in the Hermes SDK roster when running as the default controller profile. An optional `fleet-control.json` under the Agent Parking plugin data directory of the default profile can restrict the set (or disable it entirely with `"enabled": false`). Every target is checked against the Hermes SDK profile roster before it is read or controlled.
+Agent Parking is local-only. Its dashboard reads the currently served profile's gateway state, read-only `state.db`, cron metadata and passive process-status/memory information. Cross-profile status and lifecycle operations work out of the box for every profile in the Hermes SDK roster when running as the default controller profile. Fleet permissions live in `fleet-control.json` under the Agent Parking plugin data directory of the default profile (v2 schema) or can be managed from the pane's **FLEET** dialog. Every target is checked against the Hermes SDK profile roster before it is read or controlled.
 
 Avatars use Hermes' supported `profiles.get_asset` RPC and fall back to the built-in orb/glyph when unavailable. The plugin does not read Desktop Local Storage LevelDB, materialize avatar files, or write into other profiles. Cron previews show the first line of each job's `prompt` or `script`, truncated to 60 characters.
 
@@ -49,18 +49,27 @@ Park/wake invokes the native local Hermes CLI (`gateway stop` / `gateway start`)
 
 The audit log is stored under the SDK-provided plugin data directory, outside the installed plugin directory. There are no third-party network calls, telemetry, stored credentials, or separate background daemon. Parking takes a profile's adapters out of service and excludes future cron dispatch; work already dispatched may continue. Multiplex parking does not stop the shared gateway process or promise RAM reclamation.
 
-### Optional fleet restriction
+### Fleet permissions (v2)
 
-By default (no `fleet-control.json` present), all profiles in the Hermes SDK roster are accessible. To restrict or disable cross-profile access, create `fleet-control.json` in the Agent Parking plugin data directory for the default-profile controller:
+By default (no `fleet-control.json` present), all profiles in the Hermes SDK roster are accessible. Permissions can be managed from the pane's **FLEET** dialog (default profile only) or by editing `fleet-control.json` directly. The v2 schema:
 
 ```json
 {
+  "version": 2,
   "enabled": true,
-  "allowed_profiles": ["plugin-studio", "another-profile"]
+  "view_profiles": ["plugin-studio", "another-profile"],
+  "control_profiles": ["plugin-studio"],
+  "include_future_view": false,
+  "include_future_control": false
 }
 ```
 
-Use `"enabled": false` to disable cross-profile access entirely, or `"*"` as a shorthand for all roster profiles except `default`.
+- **View** grants read access to status, activity, adapters, and cron previews.
+- **Control** grants park/wake and implies View.
+- Legacy v1 files (`allowed_profiles`) are migrated to v2 automatically on first read; `["*"]` migrates to include-future View+Control.
+- Use `"enabled": false` to disable cross-profile access entirely.
+- Unknown profile names are rejected; grants for removed profiles are pruned.
+- The default profile itself cannot be parked or granted permissions.
 
 An absent file allows all roster profiles. Setting `"enabled": false` denies all cross-profile access, and an omitted target is also denied. The default profile itself cannot be parked.
 
