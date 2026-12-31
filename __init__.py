@@ -31,7 +31,9 @@ def _allowlist(services: Any) -> set[str]:
     try:
         value = json.loads((Path(services.data_dir) / "fleet-control.json").read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):
-        return set()
+        # No explicit fleet-control.json: allow all roster profiles by default so
+        # the plugin works out of the box without manual allow-list configuration.
+        return _names(services) - {"default"}
     if not isinstance(value, dict) or value.get("enabled") is not True:
         return set()
     names = value.get("allowed_profiles")

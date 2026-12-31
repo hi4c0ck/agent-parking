@@ -97,6 +97,38 @@ def test_lifecycle_status_unauthorized_target(plugin_module, tmp_path, monkeypat
     assert snapshot_called["called"] is False
 
 
+def test_lifecycle_status_no_fleet_control_defaults_allow_all(plugin_module, tmp_path, monkeypatch):
+    """Zero-config: when fleet-control.json is absent, all roster profiles are
+    allowed by default so the plugin works out of the box without manual
+    allow-list configuration."""
+    root = tmp_path / "hermes"
+    default_home = root / "profiles" / "default"
+    worker_home = root / "profiles" / "worker"
+    default_home.mkdir(parents=True)
+    worker_home.mkdir(parents=True)
+    data_dir = tmp_path / "plugin-data"
+    data_dir.mkdir()
+    # Note: no fleet-control.json is created here.
+    services = SimpleNamespace(
+        profile="default",
+        profile_home=default_home,
+        data_dir=data_dir,
+        profiles=SimpleNamespace(names=["default", "worker"]),
+    )
+    services.process_env = lambda: {"PATH": ""}
+    ctx = SimpleNamespace(services=services)
+    monkeypatch.setattr(plugin_module, "_snapshot", lambda s, n, h: {
+        "state": "active", "mode": "multiplex", "lastActive": 1000,
+        "cronJobs": 2, "cron": [{"n": "job1"}], "rssMB": None,
+        "parked": False, "served": True, "gates": [{"p": "telegram", "s": "up"}],
+        "authorized": True,
+    })
+    result = plugin_module.lifecycle_status(ctx, {"profiles": ["worker"]})
+    assert result["ok"] is True
+    assert "worker" in result["profiles"]
+    assert result["profiles"]["worker"].get("authorized") is True
+
+
 def test_lifecycle_status_unknown_profile(plugin_module, tmp_path, monkeypatch):
     ctx = make_context(tmp_path)
     result = plugin_module.lifecycle_status(ctx, {"profiles": ["nonexistent"]})
