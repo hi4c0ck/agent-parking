@@ -1942,26 +1942,8 @@ function drawCronMark(ctx, cx, cy, n, status, theme, tNow) {
   ctx.restore();
   return { x: x0 - 2, y: cy - 8, w: total + 4, h: 16 };
 }
-var __cpTipKey = null;
-var __cpBoundsKey = null;
-var __cpHoverKey = null;
 function drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow, tipStart) {
   const gp = gwInfo && gwInfo.profiles ? gwInfo.profiles[tip.slotId] : null;
-  const __tipKey = tip.kind + ":" + tip.slotId;
-  if (__tipKey !== __cpTipKey) {
-    __cpTipKey = __tipKey;
-    console.log("[cp-debug] drawHoverTip", {
-      kind: tip.kind,
-      slotId: tip.slotId,
-      gpExists: !!gp,
-      cronJobs: gp && gp.cronJobs,
-      cronLen: gp && gp.cron ? gp.cron.length : "n/a",
-      parked: gp && gp.parked,
-      tipStart,
-      W,
-      H
-    });
-  }
   if (!gp) return;
   const mono = theme.mono;
   const rows = [];
@@ -2033,10 +2015,6 @@ function drawHoverTip(ctx, tip, W, H, theme, gwInfo, tNow, tipStart) {
     const x = clamp2(tip.x, PAD, Math.max(PAD, W - pw - PAD));
     let y = tip.y + tip.h + 4;
     if (y + ph > H - PAD) y = Math.max(PAD, tip.y - ph - 4);
-    if (__cpBoundsKey !== __tipKey) {
-      __cpBoundsKey = __tipKey;
-      console.log("[cp-debug] tip bounds", { x, y, pw, ph, tipX: tip.x, tipY: tip.y, tipH: tip.h, H, W });
-    }
     ctx.fillStyle = "rgba(0,0,0,0.4)";
     ctx.fillRect(x + 3, y + 4, pw, ph);
     ctx.fillStyle = pal.panel;
@@ -5400,20 +5378,6 @@ function ParkingPane() {
       const tipKey = tip ? tip.kind + ":" + tip.slotId : null;
       if (tipKey && tipKey !== lastTipRef.current) {
         tipStartRef.current = tNow;
-        if (tipKey !== __cpHoverKey) {
-          __cpHoverKey = tipKey;
-          const cronRect = hits && hits.crons ? hits.crons.get(tip.slotId) : null;
-          console.log("[cp-debug] hover resolve", {
-            tipKey,
-            pointer: m2 ? { x: m2.x, y: m2.y } : null,
-            cronRect: cronRect || null,
-            cronsCount: hits && hits.crons ? hits.crons.size : 0
-          });
-        }
-      }
-      if (!tipKey && __cpHoverKey !== null) {
-        __cpHoverKey = null;
-        console.log("[cp-debug] hover resolve: cleared (no tip)");
       }
       lastTipRef.current = tipKey;
       const cv2 = canvasRef.current;
@@ -5593,7 +5557,6 @@ function ParkingPane() {
         draw(ts);
       } catch (e) {
         const msg = e && e.stack ? e.stack : String(e);
-        console.error("[agent-parking] draw loop exception:", msg);
         try {
           if (cv) cv.title = msg.slice(0, 200);
         } catch (_) {
