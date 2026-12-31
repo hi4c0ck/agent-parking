@@ -1354,6 +1354,7 @@ const ICON_ZOO = 2
 const ICON_FX = 3
 const ICON_RELOAD = 4
 const ICON_COMPACT = 5
+const ICON_FLEET = 11
 const ICON_PARK = 6
 const ICON_UNPARK = 7
 const ICON_NEW_CHAT = 8
@@ -1440,6 +1441,11 @@ function drawIconPixel(ctx, idx, cx, cy, size, color) {
       ctx.beginPath(); ctx.arc(12, 17, 1.2, 0, Math.PI * 2); ctx.fill()
       ctx.strokeStyle = color
       ctx.lineWidth = 2
+      break
+    case 11: // fleet: three people
+      ctx.beginPath(); ctx.arc(8, 8, 3, 0, Math.PI * 2); ctx.fill()
+      ctx.beginPath(); ctx.arc(16, 8, 3, 0, Math.PI * 2); ctx.fill()
+      ctx.beginPath(); ctx.arc(12, 16, 3, 0, Math.PI * 2); ctx.fill()
       break
   }
   ctx.restore()
@@ -1950,6 +1956,9 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
   const btnCompactW = S
   const btnCompactX = driveBtnX - 6 - btnReloadW - 6 - btnCompactW
   const btnCompact = drawButton(ctx, btnCompactX, 4, btnCompactW, compactOn ? 'FULL' : 'CMP', theme, compactOn, hoverBtn === 'compact', ICON_COMPACT)
+  // FLEET: opens the fleet permissions dialog (only the default controller profile may save).
+  const btnFleetW = S
+  const btnFleet = drawButton(ctx, btnCompactX - 6 - btnFleetW, 4, btnFleetW, 'FLEET', theme, false, hoverBtn === 'fleet', ICON_FLEET)
   const btnDrive = drawButton(ctx, driveBtnX, 4, driveBtnW, '', theme, false, hoverBtn === 'drive')
   const radioRect = { x: driveBtnX + 2, y: 4.5, w: 16, h: 17 }
   const radioCx = driveBtnX + 10
@@ -1992,7 +2001,8 @@ function drawParking(ctx, W, H, slots, scrollX, theme, tNow, anims, hitOut, crea
         { id: 'zoo', rect: btnZoo, label: 'ZOO effects' },
         { id: 'fx', rect: btnFx, label: 'FX mode' },
         { id: 'parkIdle', rect: btnIdle, label: 'PARK IDLE >24H' },
-        { id: 'compact', rect: btnCompact, label: compactOn ? 'Full view' : 'Compact' }
+        { id: 'compact', rect: btnCompact, label: compactOn ? 'Full view' : 'Compact' },
+        { id: 'fleet', rect: btnFleet, label: 'Fleet Access' }
       )
     }
     ctx.restore()
@@ -4170,6 +4180,10 @@ function ParkingPane() {
   // The pane height is statically registered by Hermes, so this only
   // hides contents — the reserved strip must be resized manually.
   const compactRef = useRef(null)
+  // Fleet Access dialog state (React, DOM overlay).
+  const [fleetAccess, setFleetAccess] = useState(null) // null = closed, object = open with data
+  const [fleetSaving, setFleetSaving] = useState(false)
+  const [fleetError, setFleetError] = useState('')
   if (!compactRef.current) {
     let on = false
     try {
@@ -4640,6 +4654,80 @@ function ParkingPane() {
     host.notify({ kind: 'info', message: `parking: queued ${candidates.length} verified idle profile(s); the server will recheck each age before stopping` })
   }
 
+  const openFleetAccess = async () => {
+    if (typeof host.requestProfile !== 'function') {
+      host.notify({ kind: 'warning', message: 'parking: fleet controller unavailable' })
+      return
+    }
+    const route = controllerRouteRef.current
+    if (!route) {
+      host.notify({ kind: 'warning', message: 'parking: fleet controller route not resolved — install Agent Parking in the default profile first' })
+      setFleetAccess(null)
+      setFleetError('fleet controller route not resolved (install in default)')
+      return
+    }
+    setFleetError('')
+    setFleetSaving(false)
+    try {
+      const res = await host.requestProfile(route, 'plugin.agent-parking.fleet.access.get', {}, 15000)
+      if (res && res.ok) {
+        const p = res.permissions
+        setFleetAccess({
+          permissions: p,
+          roster: res.roster,
+          controller: res.controller,
+          draft: {
+            view: new Set(p.view_profiles || []),
+            control: new Set(p.control_profiles || []),
+            futureView: !!p.include_future_view,
+            futureControl: !!p.include_future_control,
+          },
+        })
+      } else {
+        setFleetAccess(null)
+        setFleetError(res && res.error ? String(res.error) : (res && res.code ? String(res.code) : 'fleet access read failed'))
+      }
+    } catch (e) {
+      setFleetAccess(null)
+      setFleetError(String((e && (e.message || e)) || 'fleet access read failed').slice(0, 200))
+    }
+  }
+
+  const saveFleetAccess = async () => {
+    if (!fleetAccess || fleetSaving) return
+    setFleetSaving(true)
+    setFleetError('')
+    try {
+      const res = await host.requestProfile(controllerRouteRef.current,
+        'plugin.agent-parking.fleet.access.set',
+        { enabled: true, view_profiles: Array.from(fleetAccess.draft.view), control_profiles: Array.from(fleetAccess.draft.control),
+          include_future_view: fleetAccess.draft.futureView, include_future_control: fleetAccess.draft.futureControl },
+        15000)
+      if (res && res.ok) {
+        const p = res.permissions
+        setFleetAccess({
+          permissions: p,
+          roster: fleetAccess.roster,
+          controller: fleetAccess.controller,
+          draft: {
+            view: new Set(p.view_profiles || []),
+            control: new Set(p.control_profiles || []),
+            futureView: !!p.include_future_view,
+            futureControl: !!p.include_future_control,
+          },
+        })
+        host.notify({ kind: 'info', message: 'parking: fleet permissions saved' })
+        refreshStatus()
+      } else {
+        setFleetError(res && (res.error || res.code) ? String(res.error || res.code) : 'fleet access save failed')
+      }
+    } catch (e) {
+      setFleetError(String((e && (e.message || e)) || 'fleet access save failed').slice(0, 200))
+    } finally {
+      setFleetSaving(false)
+    }
+  }
+
   const chatNew = (id) => {
     const s0 = slotsRef.current.find((s) => s.id === id)
     if (gwDown || (s0 && s0.health === 'down')) {
@@ -4788,6 +4876,8 @@ function ParkingPane() {
                 popupRef.current = null
               }
               host.notify({ kind: 'info', message: `parking: compact mode ${compactRef.current.on ? 'on (lot hidden)' : 'off (full lot)'}` })
+            } else if (b.id === 'fleet') {
+              openFleetAccess()
             }
             return
           }
@@ -5083,28 +5173,83 @@ function ParkingPane() {
 
   return jsx('div', {
     style: { position: 'relative', width: '100%', height: '100%' },
-    children: jsx('canvas', {
-      ref: canvasRef,
-      tabIndex: 0,
-      'aria-label': 'Agent parking lot',
-      // native title tooltip is managed per-frame in the rAF loop
-      // (shown over empty space only — see LOT_TITLE there)
-      onClick: (e) => {
-              const ox = e.nativeEvent.offsetX
-              const oy = e.nativeEvent.offsetY
-              handleClick(ox, oy)
-            },
-      onPointerDown: (e) => {
-        const cv = canvasRef.current
-        if (cv) { cv.focus({ preventScroll: true }); drawDrive.cameraFocused = true }
-      },
-      onPointerMove: (e) => {
-        const ox = e.nativeEvent.offsetX
-        const oy = e.nativeEvent.offsetY
-        mouseRef.current = { x: ox, y: oy }
-      },
-      style: { position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block' },
-    }),
+    children: [
+      jsx('canvas', {
+        ref: canvasRef,
+        tabIndex: 0,
+        'aria-label': 'Agent parking lot',
+        // native title tooltip is managed per-frame in the rAF loop
+        // (shown over empty space only — see LOT_TITLE there)
+        onClick: (e) => {
+                const ox = e.nativeEvent.offsetX
+                const oy = e.nativeEvent.offsetY
+                handleClick(ox, oy)
+              },
+        onPointerDown: (e) => {
+          const cv = canvasRef.current
+          if (cv) { cv.focus({ preventScroll: true }); drawDrive.cameraFocused = true }
+        },
+        onPointerMove: (e) => {
+          const ox = e.nativeEvent.offsetX
+          const oy = e.nativeEvent.offsetY
+          mouseRef.current = { x: ox, y: oy }
+        },
+        style: { position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block' },
+      }),
+      fleetAccess ? jsx('div', {
+        style: { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center' },
+        onClick: (e) => { if (e.target === e.currentTarget) setFleetAccess(null) },
+        children: jsx('div', {
+          style: { background: '#1a1a1a', color: '#eee', padding: '16px', borderRadius: '8px', maxWidth: '520px', width: '90%', maxHeight: '80vh', overflow: 'auto', fontFamily: 'monospace' },
+          children: [
+            jsx('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }, children: [
+              jsx('h3', { style: { margin: 0 }, children: 'Fleet Access' }),
+              jsx('button', { onClick: () => setFleetAccess(null), style: { background: 'transparent', color: '#eee', border: 'none', cursor: 'pointer', fontSize: '18px' }, children: '×' }),
+            ]}),
+            jsx('div', { style: { fontSize: '12px', marginBottom: '8px', color: '#aaa' }, children: 'Controller: default' }),
+            (fleetAccess.roster || []).filter((p) => p !== 'default').map((p) => {
+              const v = fleetAccess.draft.view.has(p)
+              const c = fleetAccess.draft.control.has(p)
+              return jsx('div', { key: p, style: { display: 'flex', alignItems: 'center', gap: '8px', padding: '4px 0', borderBottom: '1px solid #333' }, children: [
+                jsx('span', { style: { flex: 1 }, children: p }),
+                jsx('label', { children: [jsx('input', { type: 'checkbox', checked: v, onChange: () => {
+                  const d = fleetAccess.draft
+                  const nv = new Set(d.view)
+                  if (nv.has(p)) nv.delete(p); else nv.add(p)
+                  // Control implies View: if removing View, also remove Control
+                  const nc = new Set(d.control)
+                  if (!nv.has(p)) nc.delete(p)
+                  setFleetAccess({ ...fleetAccess, draft: { ...d, view: nv, control: nc } })
+                } }), ' View'] }),
+                jsx('label', { children: [jsx('input', { type: 'checkbox', checked: c, onChange: () => {
+                  const d = fleetAccess.draft
+                  const nc = new Set(d.control)
+                  if (nc.has(p)) nc.delete(p); else nc.add(p)
+                  const nv = new Set(d.view)
+                  nc.forEach((x) => nv.add(x))
+                  setFleetAccess({ ...fleetAccess, draft: { ...d, view: nv, control: nc } })
+                } }), ' Control'] }),
+              ]})
+            }),
+            jsx('div', { style: { marginTop: '12px', display: 'flex', gap: '12px', fontSize: '12px' }, children: [
+              jsx('label', { children: [jsx('input', { type: 'checkbox', checked: fleetAccess.draft.futureView, onChange: (e) => {
+                const d = fleetAccess.draft
+                setFleetAccess({ ...fleetAccess, draft: { ...d, futureView: e.target.checked } })
+              } }), ' Future profiles get View'] }),
+              jsx('label', { children: [jsx('input', { type: 'checkbox', checked: fleetAccess.draft.futureControl, onChange: (e) => {
+                const d = fleetAccess.draft
+                setFleetAccess({ ...fleetAccess, draft: { ...d, futureControl: e.target.checked } })
+              } }), ' Future profiles get Control'] }),
+            ]}),
+            fleetError ? jsx('div', { style: { color: '#f88', marginTop: '8px', fontSize: '12px' }, children: fleetError }) : null,
+            jsx('div', { style: { marginTop: '12px', display: 'flex', gap: '8px', justifyContent: 'flex-end' }, children: [
+              jsx('button', { onClick: () => setFleetAccess(null), style: { padding: '6px 12px', cursor: 'pointer' }, children: 'Close' }),
+              jsx('button', { onClick: saveFleetAccess, disabled: fleetSaving, style: { padding: '6px 12px', cursor: fleetSaving ? 'wait' : 'pointer', background: '#4a9', color: '#fff', border: 'none', borderRadius: '4px' }, children: fleetSaving ? 'Saving…' : 'Save' }),
+            ]}),
+          ],
+        }),
+      }) : null,
+    ],
   })
 }
 

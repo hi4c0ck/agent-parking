@@ -64,7 +64,9 @@ def make_context(tmp_path):
 
 
 def test_sdk_rpc_names_are_registered(plugin_module):
-    assert set(plugin_module._test_rpc_handlers) == {"lifecycle.status", "lifecycle.submit"}
+    assert set(plugin_module._test_rpc_handlers) >= {
+        "lifecycle.status", "lifecycle.submit", "fleet.access.get", "fleet.access.set"
+    }
 
 
 def test_lifecycle_submit_does_not_claim_success_when_state_did_not_change(

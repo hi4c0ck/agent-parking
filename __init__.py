@@ -45,7 +45,142 @@ def _allowlist(services: Any) -> set[str]:
     return {n for n in names if isinstance(n, str) and PROFILE_RE.fullmatch(n)}
 
 
-def _target_home(services: Any, name: Any) -> Path:
+# Fleet access permission helpers (version 2 schema)
+FLEET_ACCESS_VERSION = 2
+
+
+def _fleet_access_path(services: Any) -> Path:
+    return Path(services.data_dir) / "fleet-control.json"
+
+
+def _load_fleet_access(services: Any) -> dict[str, Any]:
+    """Load and migrate fleet access config to version 2."""
+    path = _fleet_access_path(services)
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        all_profiles = sorted(_names(services) - {"default"})
+        return {
+            "version": FLEET_ACCESS_VERSION,
+            "enabled": True,
+            "view_profiles": all_profiles,
+            "control_profiles": all_profiles,
+            "include_future_view": True,
+            "include_future_control": True,
+        }
+    if not isinstance(raw, dict):
+        return {
+            "version": FLEET_ACCESS_VERSION,
+            "enabled": False,
+            "view_profiles": [],
+            "control_profiles": [],
+            "include_future_view": False,
+            "include_future_control": False,
+        }
+
+    # Migration from version 1 (legacy)
+    if raw.get("version") != FLEET_ACCESS_VERSION:
+        legacy_names = raw.get("allowed_profiles", [])
+        legacy_enabled = raw.get("enabled", False)
+        if isinstance(legacy_names, list) and "*" in legacy_names:
+            all_profiles = sorted(_names(services) - {"default"})
+            migrated = {
+                "version": FLEET_ACCESS_VERSION,
+                "enabled": bool(legacy_enabled),
+                "view_profiles": all_profiles,
+                "control_profiles": all_profiles,
+                "include_future_view": True,
+                "include_future_control": True,
+            }
+        elif isinstance(legacy_names, list):
+            migrated_names = [n for n in legacy_names
+                              if isinstance(n, str) and PROFILE_RE.fullmatch(n)]
+            migrated = {
+                "version": FLEET_ACCESS_VERSION,
+                "enabled": bool(legacy_enabled),
+                "view_profiles": migrated_names,
+                "control_profiles": migrated_names,
+                "include_future_view": False,
+                "include_future_control": False,
+            }
+        else:
+            migrated = {
+                "version": FLEET_ACCESS_VERSION,
+                "enabled": False,
+                "view_profiles": [],
+                "control_profiles": [],
+                "include_future_view": False,
+                "include_future_control": False,
+            }
+        _save_fleet_access(services, migrated)
+        return migrated
+
+    # Version 2 format - normalize and validate.
+    enabled = raw.get("enabled") is True
+    view_profiles = [n for n in (raw.get("view_profiles") or [])
+                     if isinstance(n, str) and PROFILE_RE.fullmatch(n)]
+    control_profiles = [n for n in (raw.get("control_profiles") or [])
+                       if isinstance(n, str) and PROFILE_RE.fullmatch(n)]
+    # Control implies View.
+    for cp in control_profiles:
+        if cp not in view_profiles:
+            view_profiles.append(cp)
+    include_future_view = raw.get("include_future_view") is True
+    include_future_control = raw.get("include_future_control") is True
+    # Prune grants for profiles no longer in roster.
+    roster = _names(services)
+    view_profiles = [n for n in view_profiles if n in roster]
+    control_profiles = [n for n in control_profiles if n in roster]
+    return {
+        "version": FLEET_ACCESS_VERSION,
+        "enabled": enabled,
+        "view_profiles": view_profiles,
+        "control_profiles": control_profiles,
+        "include_future_view": include_future_view,
+        "include_future_control": include_future_control,
+    }
+
+
+def _save_fleet_access(services: Any, config: dict[str, Any]) -> None:
+    """Atomically persist fleet access config."""
+    path = _fleet_access_path(services)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _has_view(services: Any, name: str) -> bool:
+    if name == "default":
+        return True
+    if services.profile != "default":
+        return False
+    cfg = _load_fleet_access(services)
+    if not cfg.get("enabled"):
+        return False
+    if name in cfg.get("view_profiles", []):
+        return True
+    if cfg.get("include_future_view") and name in _names(services):
+        return True
+    return False
+
+
+def _has_control(services: Any, name: str) -> bool:
+    if name == "default":
+        return False
+    if services.profile != "default":
+        return False
+    cfg = _load_fleet_access(services)
+    if not cfg.get("enabled"):
+        return False
+    if name in cfg.get("control_profiles", []):
+        return True
+    if cfg.get("include_future_control") and name in _names(services):
+        return True
+    return False
+
+
+def _target_home(services: Any, name: Any, *, require_control: bool = False) -> Path:
     if not isinstance(name, str) or not PROFILE_RE.fullmatch(name):
         raise ValueError("invalid profile name")
     if name == "default":
@@ -55,8 +190,14 @@ def _target_home(services: Any, name: Any) -> Path:
     if name == services.profile:
         home = Path(services.profile_home).expanduser().resolve()
     else:
-        if services.profile != "default" or name not in _allowlist(services):
+        if services.profile != "default":
             raise PermissionError("fleet access is disabled or this profile is not allow-listed")
+        if require_control:
+            if not _has_control(services, name):
+                raise PermissionError("Control permission denied for this profile")
+        else:
+            if not _has_view(services, name):
+                raise PermissionError("View permission denied for this profile")
         profiles_root = (_root(services) / "profiles").resolve()
         home = (profiles_root / name).resolve()
         if home.parent != profiles_root:
@@ -407,7 +548,7 @@ def lifecycle_submit(ctx: Any, params: dict[str, Any] | None = None) -> dict[str
             raise ValueError("interrupt must be boolean")
         if action == "wake" and (mode != "manual" or interrupt):
             raise ValueError("wake does not accept bulk or interrupt options")
-        home = _target_home(services, target_profile)
+        home = _target_home(services, target_profile, require_control=True)
         expected = "parked" if action == "park" else "active"
         before = _observed_state(services, target_profile, home)
         if before == expected:
@@ -500,6 +641,105 @@ def lifecycle_submit(ctx: Any, params: dict[str, Any] | None = None) -> dict[str
                       "code": result.get("code"), "returncode": result.get("returncode"),
                       "elapsedSec": round(time.monotonic() - started, 3)})
     return result
+
+
+@plugin.rpc("fleet.access.get")
+def fleet_access_get(ctx: Any, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Read current fleet permissions and profile roster. Only the default
+    controller profile may call this."""
+    services = ctx.services
+    try:
+        if services.profile != "default":
+            return _err("fleet_access_denied", "Only the default profile may read fleet permissions")
+        config = _load_fleet_access(services)
+        roster = sorted(_names(services))
+        return {
+            "ok": True,
+            "permissions": config,
+            "roster": roster,
+            "controller": "default",
+        }
+    except Exception as exc:  # noqa: BLE001
+        return _err("fleet_access_error", str(exc)[:180])
+
+
+@plugin.rpc("fleet.access.set")
+def fleet_access_set(ctx: Any, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Validate and persist fleet access permissions. Only the default profile
+    may call this. Writes are atomic and malformed input fails closed."""
+    services = ctx.services
+    params = params if isinstance(params, dict) else {}
+    operation_id, started = str(uuid.uuid4()), time.monotonic()
+    try:
+        if services.profile != "default":
+            return _err("fleet_access_denied", "Only the default profile may change fleet permissions")
+
+        # Build a new v2 config from the provided permissions.
+        new_config: dict[str, Any] = {
+            "version": FLEET_ACCESS_VERSION,
+            "enabled": params.get("enabled") is True,
+            "view_profiles": [],
+            "control_profiles": [],
+            "include_future_view": params.get("include_future_view") is True,
+            "include_future_control": params.get("include_future_control") is True,
+        }
+
+        roster = _names(services)
+        raw_view = params.get("view_profiles") or []
+        raw_control = params.get("control_profiles") or []
+        if not isinstance(raw_view, list) or not isinstance(raw_control, list):
+            return _err("invalid_fleet_request", "view_profiles and control_profiles must be lists")
+
+        # Validate every name against the live roster.
+        for name in list(raw_view) + list(raw_control):
+            if not isinstance(name, str) or not PROFILE_RE.fullmatch(name):
+                return _err("invalid_profile_name", f"Invalid profile name: {name!r}")
+            if name not in roster:
+                return _err("unknown_profile", f"Profile {name!r} is not in the Hermes SDK roster")
+            if name == "default":
+                return _err("default_not_grantable", "The default profile cannot be granted fleet permissions")
+
+        # Normalize: Control implies View.
+        view_set = {n for n in raw_view if PROFILE_RE.fullmatch(str(n)) and str(n) in roster}
+        control_set = {n for n in raw_control if PROFILE_RE.fullmatch(str(n)) and str(n) in roster}
+        for cp in control_set:
+            view_set.add(cp)
+        new_config["view_profiles"] = sorted(view_set)
+        new_config["control_profiles"] = sorted(control_set)
+
+        # Ensure at least the default profile always has access (for the controller itself).
+        new_config["view_profiles"] = sorted(set(new_config["view_profiles"]) | {"default"})
+        # Persist atomically.
+        _save_fleet_access(services, new_config)
+
+        # Audit.
+        _audit(services, {
+            "ts": time.time(),
+            "operationId": operation_id,
+            "action": "fleet_access_set",
+            "profile": None,
+            "ok": True,
+            "view_profiles": new_config["view_profiles"],
+            "control_profiles": new_config["control_profiles"],
+            "include_future_view": new_config["include_future_view"],
+            "include_future_control": new_config["include_future_control"],
+            "elapsedSec": round(time.monotonic() - started, 3),
+        })
+        return {"ok": True, "permissions": _load_fleet_access(services)}
+    except _Refusal as refusal:
+        return refusal.result
+    except PermissionError as exc:
+        result = _err("fleet_access_denied", str(exc))
+        _audit(services, {"ts": time.time(), "operationId": operation_id,
+                          "action": "fleet_access_set", "ok": False,
+                          "code": "fleet_access_denied", "elapsedSec": round(time.monotonic() - started, 3)})
+        return result
+    except (AttributeError, OSError, TypeError, ValueError) as exc:
+        result = _err("invalid_fleet_request", str(exc)[:180])
+        _audit(services, {"ts": time.time(), "operationId": operation_id,
+                          "action": "fleet_access_set", "ok": False,
+                          "code": "invalid_fleet_request", "elapsedSec": round(time.monotonic() - started, 3)})
+        return result
 
 
 class _Refusal(Exception):
