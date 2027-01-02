@@ -1215,6 +1215,7 @@ var HEADER_H = 24;
 var PAD = 8;
 var ZOO_STORAGE_KEY = "zoo.v1";
 var EFFECTS_STORAGE_KEY = "fx.v1";
+var DRIVE_MODE_STORAGE_KEY = "drive-mode.v1";
 var GATE_ICON_B64 = "iVBORw0KGgoAAAANSUhEUgAAAQAAAAAgCAYAAAD9qabkAAAD6ElEQVR4nO1dy27sIAzNRLPvpgv+/+uy6OZ+wa1mkQohHn7bEI40qiYh2MEPjDHT1+GI6+ff//T99fr89aD/od26l/PUa9eDRB+1vqB9Yp+xkAOFZyv6l5EeaugCtd/zMMaH+ftzBEXJG4VXiT4sYcVfT/YWPHjSjqgL5g6ghOfsj6Et0Zb6rtjnojvYaAZ4OYxVFPmcUWZ9blhkEQZChBZFsBh4G4DnmF1BaUs58VE/akZHYd4iH3Ab/00ndwZR14DYNR+mPeSdyzGThHcO6HJ22KVMRnkbrrxKeu9DCFIDaSEUb6FLwCpiyuloyCbqDOwBqaXjKLLIZeqeA8hRm5VX8/gzoSYHy6Xahj5UtiO4BqlhqK2waBQuab5j/j2iY4qwZbY6krEesJcAGAZ7BmStXNg+JWe6HXlsRMVb04D2LLEmtlz1ALUbSuRQm9RAOYDVjd97GywqajzOwPfKSN9fr1ZupnWvh1OjYm9mJSkHkTKweft7DCnC2WgrfE1WtfvcMUyDPqTpS9TKYLaHT48y3W0IG1g9wRrafY2ja2nQR+8+hb5FoVxJ4z3zbL0SMF6bkkDFFg3l97VrASBYVU8v4tod8gykroBVB0Bl7AiMMgKiREW19haRlVb/ra1TbUCcU6td7x6W/gXkY3QtIk7K2lSzNHQ1cNb+kcbX0wlQz2dI1dIfDN4iybCGvwhAaq0SAdGjDOsx1qysLL/vZOdcODEC5CoS9XmoYt1tynVrVFAPTGm27wGTj5hh/Dc6OQDqyTEt5OFUK+tKCbl6iRKL45izoeUE9rkBPWhuxXcrAT2OyvZ4gFy/cUcB0Y1P8qQXpj1nhtY+tPUkJOfj6OhKQE4YT32mllHv8cilC+Gr9jkehujOdTYkofMxmHqCUMeBKSF6L8TWUFDtyrPZwM3Ce45ZCigvrhPAFhORHECUfWCrPjDvHVGptNGqexg9J1GtR8WscroaEx4110Te+sPWAlAr0aJAuq7bGxHzOx5r4Ejvb8GL2BIAw+is3tYC5SwovcSo5Slq+/eHMbx2DaLsVqQgNsHKAWjst2sm1CwTmJpOAJqAxCi7pUJ61pNo8YSBZzRc0mBV/0HDSGhiw6LEGLs1yFWMES1MOIpVnIjLFihPlrs6kej36GKW21D+yb8KXAsjsSfXZls3PwEY5bHGE+inyvjnkSF0QqlNpuq7AJwBsiraqR1v7fEURWm8t8ueYHxR0NNPqr627on9XwAOrCv2olQJQpWaU0Q1o+F5nTxsYeYk4aifU7pD6Owa4Qcmekk3SaHXZlBvpdas+pSENw8pwBhoQqUScPVBewIiyDACD8fi+AUl8+/31oXfgQAAAABJRU5ErkJggg==";
 var GATE_ICON_IDX = { telegram: 0, email: 1, discord: 2, slack: 3, whatsapp: 4, signal: 5, matrix: 6 };
 var GATE_COLORS = {
@@ -4789,6 +4790,14 @@ function ParkingPane() {
     return "gold";
   });
   const driveRef = useRef({ active: false, enteredAt: 0 });
+  try {
+    const saved = ctx_storage_get_key(DRIVE_MODE_STORAGE_KEY);
+    if (saved === true || saved === "1") {
+      driveRef.current.active = true;
+      driveRef.current.enteredAt = performance.now();
+    }
+  } catch (e) {
+  }
   driveRef.current.palette = drivePalette;
   const currentProfileRef = useRef(currentProfile);
   currentProfileRef.current = currentProfile;
@@ -5289,6 +5298,11 @@ function ParkingPane() {
           driveRef.current.active = false;
           drawDrive.cameraFocused = false;
           clearDriveKeys();
+          try {
+            ctx_storage_set_key(DRIVE_MODE_STORAGE_KEY, false);
+          } catch (e) {
+            parkErr("drive mode storage set threw:", e && e.stack ? e.stack : String(e));
+          }
         }
         return;
       }
@@ -5355,6 +5369,11 @@ function ParkingPane() {
             driveRef.current.active = true;
             driveRef.current.enteredAt = performance.now();
             popupRef.current = null;
+            try {
+              ctx_storage_set_key(DRIVE_MODE_STORAGE_KEY, true);
+            } catch (e) {
+              parkErr("drive mode storage set threw:", e && e.stack ? e.stack : String(e));
+            }
             const cv = canvasRef.current;
             if (cv) {
               cv.focus({ preventScroll: true });

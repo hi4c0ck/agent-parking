@@ -83,6 +83,7 @@ const HEADER_H = 24
 const PAD = 8
 const ZOO_STORAGE_KEY = 'zoo.v1'
 const EFFECTS_STORAGE_KEY = 'fx.v1'
+const DRIVE_MODE_STORAGE_KEY = 'drive-mode.v1'
 // Gate-icon strip (Agnes pixel-art, 8 cells × 32px, white silhouette on
 // transparent): telegram, email, discord, slack, whatsapp, signal, matrix,
 // gear(generic). Loaded once into an offscreen canvas; drawParking skips
@@ -4224,6 +4225,13 @@ function ParkingPane() {
     return 'gold'
   })
   const driveRef = useRef({ active: false, enteredAt: 0 })
+  try {
+    const saved = ctx_storage_get_key(DRIVE_MODE_STORAGE_KEY)
+    if (saved === true || saved === '1') {
+      driveRef.current.active = true
+      driveRef.current.enteredAt = performance.now()
+    }
+  } catch (e) { /* default: drive off */ }
   driveRef.current.palette = drivePalette
   const currentProfileRef = useRef(currentProfile)
   currentProfileRef.current = currentProfile
@@ -4787,6 +4795,7 @@ function ParkingPane() {
       driveRef.current.active = false
       drawDrive.cameraFocused = false
       clearDriveKeys()
+      try { ctx_storage_set_key(DRIVE_MODE_STORAGE_KEY, false) } catch (e) { parkErr('drive mode storage set threw:', e && e.stack ? e.stack : String(e)) }
       }
       return
     }
@@ -4863,6 +4872,7 @@ function ParkingPane() {
               driveRef.current.active = true
               driveRef.current.enteredAt = performance.now()
               popupRef.current = null
+              try { ctx_storage_set_key(DRIVE_MODE_STORAGE_KEY, true) } catch (e) { parkErr('drive mode storage set threw:', e && e.stack ? e.stack : String(e)) }
               // Give the scene focus so keyboard commands reach the drive controls.
               const cv = canvasRef.current
               if (cv) { cv.focus({ preventScroll: true }); drawDrive.cameraFocused = true }
