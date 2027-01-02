@@ -4790,15 +4790,17 @@ function ParkingPane() {
     return "gold";
   });
   const driveRef = useRef({ active: false, enteredAt: 0 });
-  try {
-    const saved = ctx_storage_get_key(DRIVE_MODE_STORAGE_KEY);
-    console.log("[agent-parking] drive-mode storage read:", saved, typeof saved);
-    if (saved === true || saved === "1" || saved === 1) {
-      driveRef.current.active = true;
-      driveRef.current.enteredAt = performance.now();
+  const driveModeInitializedRef = useRef(false);
+  if (!driveModeInitializedRef.current) {
+    driveModeInitializedRef.current = true;
+    try {
+      const saved = ctx_storage_get_key(DRIVE_MODE_STORAGE_KEY);
+      if (saved === true || saved === "1" || saved === 1) {
+        driveRef.current.active = true;
+        driveRef.current.enteredAt = performance.now();
+      }
+    } catch (e) {
     }
-  } catch (e) {
-    console.log("[agent-parking] drive-mode storage read error:", e);
   }
   driveRef.current.palette = drivePalette;
   const currentProfileRef = useRef(currentProfile);
@@ -5373,7 +5375,6 @@ function ParkingPane() {
             popupRef.current = null;
             try {
               ctx_storage_set_key(DRIVE_MODE_STORAGE_KEY, true);
-              console.log("[agent-parking] drive-mode storage set: true");
             } catch (e) {
               parkErr("drive mode storage set threw:", e && e.stack ? e.stack : String(e));
             }
